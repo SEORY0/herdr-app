@@ -3,6 +3,7 @@
     "Cargo.lock",
     "Cargo.toml",
     "crates/ghostty-sys/Cargo.toml",
+    "crates/herdr-bot-daemon/Cargo.toml",
     "crates/herdr-shell/Cargo.toml",
     "crates/herdr-shell/LICENSE-APACHE",
     "crates/herdr-shell/rquickjs-compat/Cargo.toml",

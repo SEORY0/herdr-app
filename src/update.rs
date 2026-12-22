@@ -10,6 +10,10 @@
 //! builds) sets `HERDR_APP_RELEASE`. `scripts/install-macos` makes a
 //! Herdr.app too, so the install's shape alone can't tell.
 //!
+//! This fork defaults `settings.json`'s `updates` to `"off"` so an upstream
+//! Herdr release cannot replace a customized build. Automatic and Notify
+//! still work when a person turns them on.
+//!
 //! The core is checked on the same clock (`core/latest.json`): a newer core
 //! of the same generation is offered (also applied after an app update), unless
 //! a package manager owns it. Within a generation a newer core only adds.
@@ -976,6 +980,7 @@ mod tests {
     #[test]
     fn automatic_download_keeps_the_version_without_notifying() {
         let mut state = State {
+            mode: UpdateMode::Auto,
             offer: Some(AppRelease { version: "99.0.0".into(), url: String::new(), sha: String::new() }),
             downloading: true,
             ..State::default()
@@ -1128,6 +1133,7 @@ mod tests {
 
         let auto_root = work.join("auto-install");
         let auto = Updater::default();
+        auto.set_mode(UpdateMode::Auto);
         assert!(matches!(auto.next_action(Instant::now()), Action::Check { manual: false }));
         assert_eq!(auto.check(Some(&auto_root), true, &releases, false), EVERY);
         assert_eq!(request_paths(), ["/app/latest.json", "/app/99.0.0/changelog.md", "/app.tar.gz", "/core/latest.json"]);

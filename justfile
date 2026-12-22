@@ -59,7 +59,7 @@ test-base *args:
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p herdr-app -p herdr-shell
+    cargo test --locked -p herdr-app -p herdr-shell -p herdr-bot-daemon
     bash scripts/test-base
 
 [macos]
@@ -67,7 +67,7 @@ test:
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p herdr-app -p herdr-shell
+    cargo test --locked -p herdr-app -p herdr-shell -p herdr-bot-daemon
 
 docs-generate: build
     bun scripts/docs.ts generate
