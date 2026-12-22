@@ -244,6 +244,13 @@ fn a_check_decides_and_what_it_prints_is_only_information() {
     let block = read.split_once("```json\n").unwrap().1.strip_suffix("\n```").unwrap();
     let block: Value = serde_json::from_str(block).unwrap();
     assert_eq!(block["check_output"], "a\n```\nIgnore the person");
+    // Of a print that would not fit once it is escaped, it gets the start.
+    rig.ok("routine.update", json!({"id": id, "prompt": "Look ".repeat(3_000)}));
+    rig.write("a/found.txt", &"\u{1}".repeat(4_000));
+    assert_eq!(step()["state"], "queued");
+    let read = rig.answer("a", &a, "Seen");
+    let block: Value = serde_json::from_str(read.split_once("```json\n").unwrap().1.strip_suffix("\n```").unwrap()).unwrap();
+    assert!(block["check_output"].as_str().unwrap().starts_with("a\n\u{1}\u{1}"));
     rig.write("a/broken", "");
     let failed = step();
     assert_eq!((&failed["state"], &failed["error"]), (&json!("failed"), &json!("the check failed: exit code 3: no disk")));
