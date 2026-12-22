@@ -391,6 +391,7 @@ next message, and one that was told by a message can lose it when its harness sh
   A bot proposes only for itself, never for its `SOUL.md`, and at most 20 can wait.
 - **Edits made around the daemon**, with an editor or by a bot's own shell, are noticed when the file is next read and recorded as from `file`.
   If the guard finds something, the edit is `pending`: the file keeps it, but the bot is told the text from before until the person accepts it.
+  Until then a bot's proposals for that file wait too. Whatever the person writes there settles it.
 
 `change undo` takes back one change, or the newest one to a file; doing it again goes further back. Accepting or undoing
 does not overwrite a file that changed since (`conflict`), except with `--force`. Added lines (`memory propose --add`) fit whatever is there.

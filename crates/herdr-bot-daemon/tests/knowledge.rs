@@ -121,6 +121,8 @@ fn planted_text_is_held_back_from_the_bot() {
     assert_eq!(rig.say("a", &t, "hi"), "hi");
     let context = rig.ok("context.show", json!({"bot": "a"}));
     assert_eq!(context["held"], json!(["memory", "skill:odd"]));
+    let shown = rig.ok("memory.show", json!({"bot": "a"}));
+    assert_eq!((&shown["text"], &shown["held"]), (&json!(""), &json!(true)));
     assert_eq!(rig.ask("skill.show", json!({"bot": "a", "name": "odd"})), Err("held".into()));
     let waiting = rig.ok("change.list", json!({"bot": "a", "state": "pending"}));
     for change in waiting["changes"].as_array().unwrap() {
