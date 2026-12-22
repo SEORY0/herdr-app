@@ -624,7 +624,7 @@ When a run ends, or a bot suggests a routine, the person is told once. While the
 | `routine.run` | `id`, `caller` | `run` |
 | `routine.stop` | `id`, `caller` | `stopped`, how many |
 | `routine.delete` | `id`, `caller` | `deleted` |
-| `routine.preview` | `when`, `time_zone` | `next`, `event`, `time_zone` |
+| `routine.preview` | `when`, `time_zone` | `next`, `local`, `event`, `time_zone` |
 | `routine.notices` | | `notices`, each given once |
 
 ```sh

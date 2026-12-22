@@ -284,8 +284,11 @@ impl Service {
         let zone_name = params.optional::<String>("time_zone")?.unwrap_or_else(schedule::local_zone);
         let zone = schedule::zone(&zone_name)?;
         let times = std::iter::successors(when.next(self.now(), &zone), |at| when.next(*at, &zone));
-        let next: Vec<_> = times.take(3).map(time::rfc3339).collect();
-        Ok(json!({ "next": next, "event": matches!(when, When::Event(_)), "time_zone": zone_name }))
+        let times: Vec<u64> = times.take(3).collect();
+        let next: Vec<_> = times.iter().map(|at| time::rfc3339(*at)).collect();
+        // By the clock the routine goes by, which need not be the reader's.
+        let local: Vec<_> = times.iter().map(|at| schedule::local_day_time(*at, &zone)).collect();
+        Ok(json!({ "next": next, "local": local, "event": matches!(when, When::Event(_)), "time_zone": zone_name }))
     }
 
     /// What the person's screen should say, each thing once however many windows ask.

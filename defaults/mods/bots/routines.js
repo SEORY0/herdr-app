@@ -103,8 +103,8 @@ export class RoutinesPage {
     cx.spawn(async (cx) => {
       let next;
       try {
-        const { next: times = [], event, time_zone } = await this.host.botd(["routine", "preview", when]);
-        next = { text: event ? "Each time that happens. It starts at most every 5 minutes." : `Next: ${times.map((at) => clock(at)).join(", ")} (${time_zone})` };
+        const { local = [], event, time_zone } = await this.host.botd(["routine", "preview", when]);
+        next = { text: event ? "Each time that happens. It starts at most every 5 minutes." : `Next: ${local.join(", ")} (${time_zone})` };
       } catch (e) {
         next = { text: e.message, bad: true };
       }

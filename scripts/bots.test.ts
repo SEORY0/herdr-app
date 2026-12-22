@@ -646,7 +646,7 @@ test("a routine is made once its time makes sense", async () => {
     props: { bot: "ada" },
     answers: {
       "routine list": ok({ routines: [] }), "routine create": ok({}),
-      "routine preview": (args: string[]) => args[2] === "soon" ? no("invalid", "cannot read it") : ok({ next: ["2026-01-02T00:00:00Z"], event: false, time_zone: "UTC" }),
+      "routine preview": (args: string[]) => args[2] === "soon" ? no("invalid", "cannot read it") : ok({ next: ["2026-01-02T00:00:00Z"], local: ["Fri 2026-01-02 09:00"], event: false, time_zone: "Asia/Seoul" }),
     },
   });
   await s.click("bots-tab-routines");
@@ -659,7 +659,7 @@ test("a routine is made once its time makes sense", async () => {
   expect(s.text()).toContain("cannot read it");
   expect(off()).toBe(true);
   await type("daily 09:00");
-  expect(s.text()).toContain("Next: 2026-01-02");
+  expect(s.text()).toContain("Next: Fri 2026-01-02 09:00 (Asia/Seoul)");
   await s.click("bots-routine-quiet");
   await s.click("bots-routine-create");
   expect(s.calls).toContainEqual(["routine", "create", "ada", " --look", "--when=daily 09:00", "--quiet"]);

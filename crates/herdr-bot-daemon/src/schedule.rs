@@ -308,6 +308,12 @@ pub fn local_zone() -> String {
     TimeZone::system().iana_name().unwrap_or("UTC").to_owned()
 }
 
+/// `Tue 2026-12-22 09:00`.
+pub fn local_day_time(ms: u64, zone: &TimeZone) -> String {
+    let at = Timestamp::from_millisecond(ms as i64).unwrap_or_default();
+    zone.to_datetime(at).strftime("%a %Y-%m-%d %H:%M").to_string()
+}
+
 /// `2026-12-22 09:00 Asia/Seoul`.
 pub fn local_time(ms: u64, zone: &TimeZone) -> String {
     let at = Timestamp::from_millisecond(ms as i64).unwrap_or_default();
