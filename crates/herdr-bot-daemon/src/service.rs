@@ -19,11 +19,17 @@ use crate::core::{BOT_LABEL, CoreClient, CoreError, Launch, SEEN_LABEL, Status, 
 use crate::ipc::{Endpoint, Request, Response};
 use crate::paths::BotHome;
 use crate::registry;
-use crate::store::{Event, Kind, Message, NewMessage, State, Store};
+use crate::replies;
+use crate::rooms::{NewRoomMessage, Room, RoomMessage, Target, delivery_key};
+use crate::shell::quoted;
+use crate::store::{
+    Event, Kind, Message, NewMessage, State, Store, new_message_id, validate_message_id,
+    validate_text,
+};
 use crate::time;
 
 /// The sender of messages that come from the person.
-pub const USER: &str = "user";
+pub const USER: &str = crate::mentions::USER;
 const DEFAULT_HISTORY: usize = 100;
 const PROBE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -180,6 +186,9 @@ pub struct Service {
     launching: Mutex<()>,
     /// The last word on core, for `status`, which must answer at once.
     core_health: Mutex<Value>,
+    /// This program, for the commands that prompts tell bots to run. Asked for
+    /// once: after an update Linux says the running file is deleted.
+    program: String,
 }
 
 impl Service {
@@ -203,7 +212,8 @@ impl Service {
             thread::sleep(Duration::from_millis(20));
         };
         registry::write_index(home)?;
-        Ok(Self {
+        let program = std::env::current_exe().map(|exe| exe.to_string_lossy().into_owned());
+        let service = Self {
             home: home.clone(),
             store: Mutex::new(store),
             core,
@@ -211,7 +221,16 @@ impl Service {
             flushing: Slots::default(),
             launching: Mutex::default(),
             core_health: Mutex::new(json!({ "state": "unknown" })),
-        })
+            program: program.unwrap_or_else(|_| "herdr-botd".into()),
+        };
+        // Deliveries of room messages that a crash kept from being queued.
+        {
+            let mut store = service.store();
+            for (room, message, bot) in store.rooms.unrouted() {
+                service.route(&mut store, &room, &message, &bot)?;
+            }
+        }
+        Ok(service)
     }
 
     pub fn home(&self) -> &BotHome {
@@ -252,11 +271,22 @@ impl Service {
             "bot.delete" => self.bot_delete(params),
             "bot.status" => self.bot_status(params),
             "bot.start" => self.bot_start(params),
+            "bot.reply" => self.bot_reply(params),
             "message.send" => self.message_send(params),
             "dm" => self.dm(params),
             "queue.list" => self.queue_list(params),
             "queue.flush" => self.queue_flush(params),
             "history.list" => self.history_list(params),
+            "room.create" => self.room_create(params),
+            "room.list" => self.room_list(params),
+            "room.show" => self.room_show(params),
+            "room.update" => self.room_update(params),
+            "room.delete" => self.room_delete(params),
+            "room.member.add" => self.room_member_add(params),
+            "room.member.remove" => self.room_member_remove(params),
+            "room.member.stop" => self.room_member_stop(params),
+            "room.send" => self.room_send(params),
+            "room.history" => self.room_history(params),
             "core.status" => Ok(json!({ "core": self.probe_core() })),
             other => Err(ServiceError::new("unknown_op", format!("unknown op {other:?}"))),
         }
@@ -271,6 +301,7 @@ impl Service {
             "home": self.home.root(),
             "endpoint": Endpoint::for_home(&self.home).display(),
             "bots": bots.len(),
+            "rooms": store.rooms.list().count(),
             "problems": problems,
             "queue": store.counts(None),
             "core": *self.core_health.lock().unwrap(),
@@ -296,7 +327,7 @@ impl Service {
         let mut config = BotConfig::new(id.clone(), name.unwrap_or(id))?;
         apply_settings(&mut config, &params)?;
         let mut store = self.store();
-        store.finish_deletion(&config.id)?;
+        store.finish_deletion(&config.id, self.now())?;
         let config = registry::create(&self.home, config, self.now())?;
         Ok(json!({ "bot": self.bot_json(&config)? }))
     }
@@ -308,6 +339,7 @@ impl Service {
         for config in &configs {
             let mut bot = self.bot_json(config)?;
             bot["queue"] = json!(store.counts(Some(&config.id)));
+            bot["message_count"] = json!(store.message_count(&config.id));
             bots.push(bot);
         }
         Ok(json!({ "bots": bots, "problems": problems }))
@@ -319,6 +351,7 @@ impl Service {
         let store = self.store();
         let mut bot = self.bot_json(&registry::load(&self.home, &id)?)?;
         bot["queue"] = json!(store.counts(Some(&id)));
+        bot["message_count"] = json!(store.message_count(&id));
         Ok(json!({ "bot": bot }))
     }
 
@@ -367,8 +400,9 @@ impl Service {
         }
         let mut store = self.store();
         registry::move_to_trash(&self.home, &id)?;
-        store.remove_bot(&id)?;
+        store.remove_bot(&id, self.now())?;
         registry::empty_trash(&self.home, &id)?;
+        replies::forget(&self.home, &id);
         Ok(json!({ "deleted": id, "killed_terminal": killed }))
     }
 
@@ -424,8 +458,13 @@ impl Service {
             Some(dir) => dir.clone(),
             None => self.home.bot(&config.id).map_err(failed)?.dir,
         };
+        let mut argv = config.argv().map_err(failed)?;
+        if config.command.is_none() {
+            let args = replies::launch_args(&self.home, &config.harness, &config.id, &self.program);
+            argv.extend(args.map_err(failed)?);
+        }
         let address = self.core.start(&Launch {
-            argv: config.argv().map_err(failed)?,
+            argv,
             cwd,
             labels,
         })?;
@@ -472,6 +511,17 @@ impl Service {
         self.enqueue(&params, "to", Kind::Dm, from)
     }
 
+    /// What a bot answered, for its transcript. Nothing is typed anywhere.
+    fn bot_reply(&self, params: Params) -> Reply {
+        params.only(&["bot", "text", "message_id"])?;
+        let bot = params.text("bot")?;
+        let mut store = self.store();
+        registry::load(&self.home, &bot)?;
+        let id = params.optional("message_id")?;
+        let (id, new) = store.reply(&bot, id, params.text("text")?, self.now())?;
+        Ok(json!({ "bot": bot, "message_id": id, "duplicate": !new }))
+    }
+
     fn enqueue(&self, params: &Params, to: &str, kind: Kind, from: String) -> Reply {
         let bot = params.text(to)?;
         let deliver = params.flag("deliver")?;
@@ -498,7 +548,7 @@ impl Service {
         Ok(json!({ "message": message, "duplicate": duplicate, "delivery": delivery }))
     }
 
-    /// Without `all`: what is not delivered.
+    /// Without `all`: what is waiting or failed.
     fn queue_list(&self, params: Params) -> Reply {
         params.only(&["bot", "all"])?;
         let all = params.flag("all")?;
@@ -507,7 +557,7 @@ impl Service {
         let messages: Vec<&Message> = bots
             .iter()
             .flat_map(|bot| store.messages(bot))
-            .filter(|m| all || m.state != State::Delivered)
+            .filter(|m| all || !matches!(m.state, State::Delivered | State::Cancelled))
             .collect();
         Ok(json!({ "messages": messages }))
     }
@@ -575,6 +625,202 @@ impl Service {
         Ok(bots.into_iter().map(|b| b.id).collect())
     }
 
+    // Rooms
+
+    fn room_create(&self, params: Params) -> Reply {
+        params.only(&["id", "name", "members", "default_host", "max_hops", "max_replies_per_turn"])?;
+        let id = params.text("id")?;
+        let name = params.optional::<String>("name")?;
+        let mut room = Room::new(id.clone(), name.unwrap_or(id));
+        for bot in params.optional::<Vec<String>>("members")?.unwrap_or_default() {
+            if !room.has(&bot) {
+                room.members.push(bot);
+            }
+        }
+        apply_room_settings(&mut room, &params)?;
+        room.validate()?;
+        let mut store = self.store();
+        for bot in &room.members {
+            registry::load(&self.home, bot)?;
+        }
+        let room = store.rooms.create(room, self.now())?;
+        Ok(json!({ "room": room_json(&store, &room)? }))
+    }
+
+    fn room_list(&self, params: Params) -> Reply {
+        params.only(&[])?;
+        let store = self.store();
+        let rooms = store.rooms.list().map(|room| room_json(&store, room));
+        let rooms = rooms.collect::<Result<Vec<_>, _>>()?;
+        Ok(json!({ "rooms": rooms, "problems": store.rooms.problems() }))
+    }
+
+    fn room_show(&self, params: Params) -> Reply {
+        params.only(&["id"])?;
+        let store = self.store();
+        let room = store.rooms.get(&params.text("id")?)?;
+        Ok(json!({ "room": room_json(&store, room)? }))
+    }
+
+    /// Fields left out stay; a null `default_host` clears it.
+    fn room_update(&self, params: Params) -> Reply {
+        params.only(&["id", "name", "default_host", "max_hops", "max_replies_per_turn"])?;
+        let id = params.text("id")?;
+        let mut store = self.store();
+        let mut room = store.rooms.get(&id)?.clone();
+        if let Some(name) = params.optional("name")? {
+            room.name = name;
+        }
+        apply_room_settings(&mut room, &params)?;
+        let room = store.rooms.update(&id, self.now(), |known| *known = room)?;
+        Ok(json!({ "room": room_json(&store, &room)? }))
+    }
+
+    fn room_delete(&self, params: Params) -> Reply {
+        params.only(&["id"])?;
+        let id = params.text("id")?;
+        let mut store = self.store();
+        // First, so that a crash in between leaves a room that can be deleted again.
+        for bot in store.pending_bots() {
+            store.cancel_room(&bot, &id, "the room was deleted", self.now())?;
+        }
+        store.rooms.delete(&id)?;
+        Ok(json!({ "deleted": id }))
+    }
+
+    /// Joining twice is fine.
+    fn room_member_add(&self, params: Params) -> Reply {
+        params.only(&["room", "bot"])?;
+        let (id, bot) = (params.text("room")?, params.text("bot")?);
+        let mut store = self.store();
+        let mut room = store.rooms.get(&id)?.clone();
+        registry::load(&self.home, &bot)?;
+        if !room.has(&bot) {
+            room = store.rooms.update(&id, self.now(), |room| room.members.push(bot))?;
+        }
+        Ok(json!({ "room": room_json(&store, &room)? }))
+    }
+
+    /// What the room still has queued for the bot is taken back.
+    fn room_member_remove(&self, params: Params) -> Reply {
+        params.only(&["room", "bot"])?;
+        let (id, bot) = (params.text("room")?, params.text("bot")?);
+        let mut store = self.store();
+        // First, so that a crash in between leaves a member that can be removed again.
+        let cancelled = store.cancel_room(&bot, &id, "the bot left the room", self.now())?;
+        let room = store.rooms.leave(&id, &bot, self.now())?;
+        Ok(json!({ "room": room_json(&store, &room)?, "cancelled": cancelled }))
+    }
+
+    /// Takes back what waits. A turn already under way goes on: `terminal` says
+    /// where, for whoever wants to interrupt it there.
+    fn room_member_stop(&self, params: Params) -> Reply {
+        params.only(&["room", "bot"])?;
+        let (id, bot) = (params.text("room")?, params.text("bot")?);
+        let cancelled = {
+            let mut store = self.store();
+            store.rooms.get(&id)?;
+            registry::load(&self.home, &bot)?;
+            store.cancel_room(&bot, &id, "stopped", self.now())?
+        };
+        // The cancelling is done whether or not core answers.
+        let terminal = self.find_terminal(&bot).ok().flatten();
+        Ok(json!({ "room": id, "bot": bot, "cancelled": cancelled, "terminal": terminal }))
+    }
+
+    /// Records a message, then queues it for every member it reaches. Sent
+    /// again with the same `message_id` or `client_id`, it only finishes what
+    /// was missing.
+    fn room_send(&self, params: Params) -> Reply {
+        params.only(&["room", "text", "from", "hop", "turn_id", "message_id", "client_id"])?;
+        let id = params.text("room")?;
+        let now = self.now();
+        let given = params.optional::<String>("message_id")?;
+        let new = NewRoomMessage {
+            message_id: given.unwrap_or_else(|| new_message_id(now)),
+            client_id: params.optional("client_id")?,
+            from: params.optional("from")?.unwrap_or_else(|| USER.into()),
+            text: params.text("text")?,
+            hop: params.optional("hop")?.unwrap_or(0),
+            turn_id: params.optional("turn_id")?,
+        };
+        validate_text(&new.text)?;
+        for key in [Some(&new.message_id), new.client_id.as_ref(), new.turn_id.as_ref()] {
+            key.map_or(Ok(()), |key| validate_message_id(key))?;
+        }
+        let mut store = self.store();
+        let known = store.rooms.known(&id, &new)?.cloned();
+        let duplicate = known.is_some();
+        let message = match known {
+            Some(message) => message,
+            None => store.rooms.post(&id, new, now)?,
+        };
+        for target in message.targets.iter().filter(|t| t.missing()) {
+            self.route(&mut store, &id, &message.message_id, &target.bot)?;
+        }
+        let messages = store.rooms.messages(&id)?.iter();
+        let message = messages.rev().find(|m| m.message_id == message.message_id);
+        let message = message_json(&store, message.expect("it was just recorded"))?;
+        let of = |blocked: bool| {
+            let targets = message["targets"].as_array().into_iter().flatten();
+            targets.filter(move |t| (t["state"] == "blocked") == blocked).cloned().collect::<Vec<_>>()
+        };
+        Ok(json!({ "routed": of(false), "blocked": of(true), "message": message, "duplicate": duplicate }))
+    }
+
+    /// Queues one target's delivery, under a key that makes doing it twice harmless.
+    fn route(&self, store: &mut Store, room: &str, message_id: &str, bot: &str) -> io::Result<()> {
+        let now = self.now();
+        let known = store.rooms.messages(room)?.iter().rfind(|m| m.message_id == message_id);
+        let Some(message) = known.cloned() else {
+            return Ok(());
+        };
+        let definition = store.rooms.get(room)?.clone();
+        let outcome = if !definition.has(bot) {
+            // Since the message was recorded.
+            Err("the bot left the room".into())
+        } else if let Err(e) = registry::load(&self.home, bot) {
+            Err(e.to_string())
+        } else {
+            let home = self.home.root().to_string_lossy().into_owned();
+            let hop = message.hop.saturating_add(1).to_string();
+            let reply = [
+                &self.program, "--home", &home, "room", "send", room, "--from", bot, "--hop", &hop,
+                "--turn-id", &message.turn_id, "--",
+            ];
+            let reply = reply.map(quoted).join(" ") + " '<your reply>'";
+            let new = NewMessage {
+                bot: bot.to_owned(),
+                kind: Kind::Room,
+                from: message.from,
+                text: store.rooms.prompt(room, message_id, bot, &reply)?,
+                message_id: None,
+                client_id: Some(delivery_key(&definition, message_id, bot)),
+            };
+            match store.enqueue(new, now) {
+                Ok((delivery, _)) => Ok(delivery.message_id),
+                // It would be refused every time.
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput => Err(e.to_string()),
+                Err(e) => return Err(e),
+            }
+        };
+        store.rooms.routed(room, message_id, bot, outcome, now)
+    }
+
+    fn room_history(&self, params: Params) -> Reply {
+        params.only(&["room", "limit", "before"])?;
+        let id = params.text("room")?;
+        let limit = params.optional("limit")?.unwrap_or(DEFAULT_HISTORY);
+        let before = params.optional::<u64>("before")?;
+        let store = self.store();
+        let room = store.rooms.get(&id)?;
+        let older = store.rooms.messages(&id)?.iter();
+        let older: Vec<_> = older.filter(|m| before.is_none_or(|before| m.seq < before)).collect();
+        let page = older[older.len().saturating_sub(limit)..].iter();
+        let page = page.map(|m| message_json(&store, m)).collect::<Result<Vec<_>, _>>()?;
+        Ok(json!({ "room": room_json(&store, room)?, "messages": page }))
+    }
+
     // Delivery
 
     /// Delivers the bot's next message if its terminal is idle or done. At most
@@ -614,13 +860,22 @@ impl Service {
             return Ok(flushed);
         }
 
-        let address = terminal.address.clone();
-        self.record(&message, Event::Delivering, |m| {
-            m.state = State::Delivering;
-            m.attempts += 1;
-            m.next_attempt_ms = None;
-            m.terminal = Some(address);
-        })?;
+        {
+            let now = self.now();
+            let mut store = self.store();
+            // Cancelled while the terminal was looked up.
+            let known = store.get(bot, &message.message_id);
+            if known.is_none_or(|m| m.state != State::Queued) {
+                flushed.outcome = Outcome::Empty;
+                return Ok(flushed);
+            }
+            store.change(bot, &message.message_id, Event::Delivering, now, |m| {
+                m.state = State::Delivering;
+                m.attempts += 1;
+                m.next_attempt_ms = None;
+                m.terminal = Some(terminal.address.clone());
+            })?;
+        }
         // The store is not locked meanwhile: hc waits for a person to finish typing.
         match self.core.send(&terminal, &prompt(&message)) {
             Ok(()) => {
@@ -708,7 +963,8 @@ impl Service {
         })
     }
 
-    /// Records a change. Fails if the message is gone, so nothing is typed for it.
+    /// Records a change, unless the message was cancelled meanwhile. Fails if it
+    /// is gone, so nothing is typed for it.
     fn record(
         &self,
         message: &Message,
@@ -716,8 +972,11 @@ impl Service {
         change: impl FnOnce(&mut Message),
     ) -> Result<(), ServiceError> {
         let now = self.now();
-        self.store()
-            .change(&message.bot, &message.message_id, event, now, change)?;
+        let mut store = self.store();
+        let known = store.get(&message.bot, &message.message_id);
+        if known.is_none_or(|m| m.state != State::Cancelled) {
+            store.change(&message.bot, &message.message_id, event, now, change)?;
+        }
         Ok(())
     }
 
@@ -755,7 +1014,7 @@ impl Service {
 /// What the bot reads. A dm says who wrote it.
 fn prompt(message: &Message) -> String {
     match message.kind {
-        Kind::Message => message.text.clone(),
+        Kind::Message | Kind::Room | Kind::Reply => message.text.clone(),
         Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
     }
 }
@@ -840,6 +1099,58 @@ fn apply_settings(config: &mut BotConfig, params: &Params) -> Result<(), Service
         }
     }
     Ok(())
+}
+
+fn apply_room_settings(room: &mut Room, params: &Params) -> Result<(), ServiceError> {
+    if params.has("default_host") {
+        room.default_host = params.optional("default_host")?;
+    }
+    if let Some(hops) = params.optional("max_hops")? {
+        room.max_hops = hops;
+    }
+    if let Some(replies) = params.optional("max_replies_per_turn")? {
+        room.max_replies_per_turn = replies;
+    }
+    Ok(())
+}
+
+fn room_json(store: &Store, room: &Room) -> Reply {
+    let mut json = to_json(room)?;
+    let messages = store.rooms.messages(&room.id)?;
+    json["message_count"] = json!(messages.len());
+    json["last_message_at"] = json!(messages.last().map(|m| &m.created_at));
+    Ok(json)
+}
+
+/// A room message with each target's delivery as it is now.
+fn message_json(store: &Store, message: &RoomMessage) -> Reply {
+    let mut json = to_json(message)?;
+    json["targets"] = message.targets.iter().map(|t| target_json(store, t)).collect();
+    Ok(json)
+}
+
+/// `state` is the delivery's, else `blocked` (with a `reason`), `pending`
+/// before it is queued, or `lost` when there is none.
+fn target_json(store: &Store, target: &Target) -> Value {
+    let delivery = target.delivery_id.as_ref().and_then(|id| store.get(&target.bot, id));
+    let state = match delivery {
+        Some(delivery) => json!(delivery.state),
+        None if target.blocked.is_some() => json!("blocked"),
+        None if target.missing() => json!("pending"),
+        None => json!("lost"),
+    };
+    let mut json = json!({ "bot": target.bot, "state": state });
+    if let Some(reason) = target.blocked {
+        json["reason"] = json!(reason);
+    }
+    if let Some(id) = &target.delivery_id {
+        json["delivery_id"] = json!(id);
+    }
+    let error = target.error.as_ref().or(delivery.and_then(|d| d.last_error.as_ref()));
+    if let Some(error) = error {
+        json["last_error"] = json!(error);
+    }
+    json
 }
 
 fn to_json(value: &impl Serialize) -> Reply {

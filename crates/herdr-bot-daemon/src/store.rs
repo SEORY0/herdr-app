@@ -7,23 +7,30 @@
 //! Each append is synced before it is acknowledged. A line cut short by a crash
 //! was never acknowledged and is dropped on open.
 //!
+//! Rooms live beside the logs in `<home>/.state/rooms` (see `rooms`).
+//!
 //! One process owns the store at a time (`.state/lock`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 
-use crate::files::FileLock;
+use crate::files::{FileLock, append_line, read_lines};
 use crate::paths::{BotHome, validate_bot_id};
+use crate::mentions::USER;
 use crate::registry;
+use crate::replies::MAX_REPLY_BYTES;
+use crate::rooms::{Rooms, delivery_prefix};
 use crate::time;
 
 /// `hc send` takes the text as one argument, and Windows caps a command line at 32,767 characters.
 pub const MAX_TEXT_BYTES: usize = 24_000;
 const MAX_KEY_BYTES: usize = 128;
+/// A room delivery's key holds a room id, a message id and a bot id.
+const MAX_ROOM_KEY_BYTES: usize = 320;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +39,8 @@ pub enum State {
     Delivering,
     Delivered,
     Failed,
+    /// Taken back before it was typed.
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +50,10 @@ pub enum Kind {
     Message,
     /// From another bot.
     Dm,
+    /// From a room, with its context (see `rooms`).
+    Room,
+    /// What the bot answered in its terminal (see `replies`).
+    Reply,
 }
 
 /// What a history line records.
@@ -57,10 +70,15 @@ pub enum Event {
     /// An attempt failed; another follows after a backoff.
     Retrying,
     Failed,
+    Cancelled,
+    /// Taken back while it was being typed: not queued again if that fails.
+    Revoked,
     /// Found half-delivered after a restart and queued again.
     Recovered,
     /// This bot wrote a dm to `message.bot`.
     Sent,
+    /// This bot ended a turn with these words, for the person.
+    Replied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +106,9 @@ pub struct Message {
     /// The terminal of the last attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// Why it is cancelled instead of being queued again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -119,6 +140,7 @@ pub struct Counts {
     pub delivering: usize,
     pub delivered: usize,
     pub failed: usize,
+    pub cancelled: usize,
 }
 
 #[derive(Default)]
@@ -128,11 +150,14 @@ struct Log {
     messages: Vec<Message>,
     /// Ids of the dms this bot wrote.
     sent: HashSet<String>,
+    /// Ids of what this bot answered.
+    replies: HashSet<String>,
 }
 
 pub struct Store {
     home: BotHome,
     logs: BTreeMap<String, Log>,
+    pub rooms: Rooms,
     _lock: FileLock,
 }
 
@@ -147,16 +172,18 @@ impl Store {
             return Ok(None);
         };
         create_private_dir(&state.join("messages"))?;
+        create_private_dir(&state.join("rooms"))?;
         let mut store = Self {
             home: home.clone(),
             logs: BTreeMap::new(),
+            rooms: Rooms::open(state.join("rooms"))?,
             _lock: lock,
         };
         for id in registry::trashed(home)? {
             // The log of an id in use again is the new bot's: creating it
             // dropped the old one (see `finish_deletion`).
             if !registry::exists(home, &id)? {
-                store.remove_bot(&id)?;
+                store.remove_bot(&id, now)?;
             }
             registry::empty_trash(home, &id)?;
         }
@@ -185,28 +212,11 @@ impl Store {
     }
 
     fn replay(&self, bot: &str) -> io::Result<Log> {
-        let path = self.path(bot);
-        let file = OpenOptions::new().read(true).write(true).open(&path)?;
         let mut log = Log::default();
-        let mut reader = BufReader::new(&file);
-        let (mut line, mut whole, mut number) = (Vec::new(), 0u64, 0);
-        while reader.read_until(b'\n', &mut line)? > 0 {
-            if line.last() != Some(&b'\n') {
-                file.set_len(whole)?;
-                file.sync_all()?;
-                break;
-            }
-            whole += line.len() as u64;
-            number += 1;
-            match serde_json::from_slice::<HistoryEntry>(&line) {
-                Ok(entry) => log.apply(bot, entry),
-                Err(e) => eprintln!(
-                    "herdr-botd: skipping {}:{number}: {e}",
-                    path.display()
-                ),
-            }
-            line.clear();
-        }
+        read_lines(&self.path(bot), |line| {
+            log.apply(bot, serde_json::from_slice(line)?);
+            Ok(())
+        })?;
         Ok(log)
     }
 
@@ -237,22 +247,10 @@ impl Store {
             event,
             message,
         };
-        if !matches!(event, Event::Queued | Event::Sent) {
+        if !matches!(event, Event::Queued | Event::Sent | Event::Replied) {
             entry.message.text = String::new();
         }
-        let mut line = serde_json::to_vec(&entry)?;
-        line.push(b'\n');
-        let path = self.path(bot);
-        let new = !path.exists();
-        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-        let before = file.metadata()?.len();
-        if let Err(e) = file.write_all(&line).and_then(|()| file.sync_data()) {
-            let _ = file.set_len(before);
-            return Err(e);
-        }
-        if new {
-            crate::files::sync_dir(&self.home.state_dir().join("messages"));
-        }
+        append_line(&self.path(bot), &serde_json::to_vec(&entry)?)?;
         let log = self.logs.entry(bot.to_owned()).or_default();
         log.apply(bot, entry);
         Ok(())
@@ -264,7 +262,8 @@ impl Store {
         validate_bot_id(&new.bot)?;
         validate_text(&new.text)?;
         for key in [&new.message_id, &new.client_id].into_iter().flatten() {
-            validate_key(key)?;
+            let room = new.kind == Kind::Room;
+            validate_key(key, if room { MAX_ROOM_KEY_BYTES } else { MAX_KEY_BYTES })?;
         }
         let known = self.messages(&new.bot).iter().find(|m| {
             new.message_id.as_ref() == Some(&m.message_id)
@@ -288,6 +287,7 @@ impl Store {
                     next_attempt_ms: None,
                     last_error: None,
                     terminal: None,
+                    revoked: None,
                     created_at: at.clone(),
                     updated_at: at,
                 };
@@ -308,12 +308,45 @@ impl Store {
         Ok((message, duplicate))
     }
 
-    /// Records one change to a message.
+    /// Records what `bot` answered. It is for reading only and never queued.
+    /// `false` if that id is recorded already.
+    pub fn reply(&mut self, bot: &str, id: Option<String>, text: String, now: u64) -> io::Result<(String, bool)> {
+        validate_bot_id(bot)?;
+        validate_length(&text, MAX_REPLY_BYTES)?;
+        let id = id.unwrap_or_else(|| new_message_id(now));
+        validate_message_id(&id)?;
+        if self.logs.get(bot).is_some_and(|log| log.replies.contains(&id)) {
+            return Ok((id, false));
+        }
+        let at = time::rfc3339(now);
+        let message = Message {
+            message_id: id.clone(),
+            client_id: None,
+            bot: USER.into(),
+            kind: Kind::Reply,
+            from: bot.to_owned(),
+            text,
+            state: State::Delivered,
+            attempts: 0,
+            launches: 0,
+            next_attempt_ms: None,
+            last_error: None,
+            terminal: None,
+            revoked: None,
+            created_at: at.clone(),
+            updated_at: at,
+        };
+        self.append(bot, Event::Replied, message, now)?;
+        Ok((id, true))
+    }
+
+    /// Records one change to a message. One that would queue a revoked message
+    /// again, or give up on it, cancels it.
     pub fn change(
         &mut self,
         bot: &str,
         message_id: &str,
-        event: Event,
+        mut event: Event,
         now: u64,
         change: impl FnOnce(&mut Message),
     ) -> io::Result<Message> {
@@ -324,6 +357,12 @@ impl Store {
             )
         })?;
         change(&mut message);
+        if matches!(message.state, State::Queued | State::Failed) && message.revoked.is_some() {
+            event = Event::Cancelled;
+            message.state = State::Cancelled;
+            message.next_attempt_ms = None;
+            message.last_error = message.revoked.clone();
+        }
         message.updated_at = time::rfc3339(now);
         self.append(bot, event, message.clone(), now)?;
         Ok(message)
@@ -367,6 +406,7 @@ impl Store {
                     State::Delivering => &mut counts.delivering,
                     State::Delivered => &mut counts.delivered,
                     State::Failed => &mut counts.failed,
+                    State::Cancelled => &mut counts.cancelled,
                 } += 1;
             }
         }
@@ -395,18 +435,50 @@ impl Store {
     }
 
     /// Before an id is used again: drops what a deletion that failed halfway left of it.
-    pub fn finish_deletion(&mut self, bot: &str) -> io::Result<()> {
+    pub fn finish_deletion(&mut self, bot: &str, now: u64) -> io::Result<()> {
         // A log beside a live bot is that bot's own, whatever is in the trash.
         let live = registry::exists(&self.home, bot)?;
         if !live && registry::trashed(&self.home)?.iter().any(|id| id == bot) {
-            self.remove_bot(bot)?;
+            self.remove_bot(bot, now)?;
             // Only the log could reach the new bot. Opening the store tries the rest again.
             let _ = registry::empty_trash(&self.home, bot);
         }
         Ok(())
     }
 
-    pub fn remove_bot(&mut self, bot: &str) -> io::Result<()> {
+    /// How many messages the bot's transcript has, to it and from it.
+    pub fn message_count(&self, bot: &str) -> usize {
+        self.logs.get(bot).map_or(0, |log| log.messages.len() + log.sent.len() + log.replies.len())
+    }
+
+    /// Takes back what a room has queued for a bot, and returns that. What is
+    /// being typed now cannot be, but is not queued again if it fails.
+    pub fn cancel_room(&mut self, bot: &str, room: &str, why: &str, now: u64) -> io::Result<Vec<String>> {
+        let prefix = delivery_prefix(room);
+        let from_room = |m: &&Message| {
+            m.kind == Kind::Room
+                && m.client_id.as_ref().is_some_and(|key| key.starts_with(&prefix))
+        };
+        let ids = |state: State, messages: &[Message]| -> Vec<String> {
+            let found = messages.iter().filter(from_room).filter(|m| m.state == state);
+            found.filter(|m| m.revoked.is_none()).map(|m| m.message_id.clone()).collect()
+        };
+        let waiting = ids(State::Queued, self.messages(bot));
+        for id in ids(State::Delivering, self.messages(bot)) {
+            self.change(bot, &id, Event::Revoked, now, |m| m.revoked = Some(why.to_owned()))?;
+        }
+        for id in &waiting {
+            self.change(bot, id, Event::Cancelled, now, |m| {
+                m.state = State::Cancelled;
+                m.next_attempt_ms = None;
+                m.last_error = Some(why.to_owned());
+            })?;
+        }
+        Ok(waiting)
+    }
+
+    pub fn remove_bot(&mut self, bot: &str, now: u64) -> io::Result<()> {
+        self.rooms.forget_bot(bot, now)?;
         self.logs.remove(bot);
         match fs::remove_file(self.path(bot)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -419,8 +491,13 @@ impl Log {
     fn apply(&mut self, bot: &str, entry: HistoryEntry) {
         self.next_seq = entry.seq + 1;
         let mut message = entry.message;
-        if entry.event == Event::Sent {
-            self.sent.insert(message.message_id);
+        let said = match entry.event {
+            Event::Sent => Some(&mut self.sent),
+            Event::Replied => Some(&mut self.replies),
+            _ => None,
+        };
+        if let Some(said) = said {
+            said.insert(message.message_id);
             return;
         }
         debug_assert_eq!(message.bot, bot);
@@ -440,11 +517,15 @@ impl Log {
     }
 }
 
-fn validate_text(text: &str) -> io::Result<()> {
+pub fn validate_text(text: &str) -> io::Result<()> {
+    validate_length(text, MAX_TEXT_BYTES)
+}
+
+fn validate_length(text: &str, max: usize) -> io::Result<()> {
     let problem = if text.trim().is_empty() {
         "a message needs text".to_owned()
-    } else if text.len() > MAX_TEXT_BYTES {
-        format!("a message can have at most {MAX_TEXT_BYTES} bytes")
+    } else if text.len() > max {
+        format!("a message can have at most {max} bytes")
     } else if text.contains('\0') {
         "a message cannot contain NUL".to_owned()
     } else {
@@ -453,11 +534,16 @@ fn validate_text(text: &str) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::InvalidInput, problem))
 }
 
-fn validate_key(key: &str) -> io::Result<()> {
-    if key.is_empty() || key.len() > MAX_KEY_BYTES || key.chars().any(char::is_control) {
+/// An id a caller gives a message.
+pub fn validate_message_id(id: &str) -> io::Result<()> {
+    validate_key(id, MAX_KEY_BYTES)
+}
+
+fn validate_key(key: &str, max: usize) -> io::Result<()> {
+    if key.is_empty() || key.len() > max || key.chars().any(char::is_control) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("a message id has 1-{MAX_KEY_BYTES} printable bytes"),
+            format!("a message id has 1-{max} printable bytes"),
         ));
     }
     Ok(())
@@ -482,6 +568,8 @@ fn create_private_dir(dir: &std::path::Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
+    use std::io::Write;
 
     fn home() -> (tempfile::TempDir, BotHome) {
         let tmp = tempfile::tempdir().unwrap();

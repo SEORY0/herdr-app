@@ -7,7 +7,7 @@ This repository is a fork of [herdrdev/herdr-app](https://github.com/herdrdev/he
 Two layers stay separate:
 
 1. **Built-in mods** in the Herdr window: bots sidebar, chat UI, `@mention` rooms, and other surfaces the person sees.
-2. **`herdr-botd`**, a persistent Rust daemon in `crates/herdr-bot-daemon`. It owns the bot registry and the idle-only delivery queue, and later routines and external channel listeners.
+2. **`herdr-botd`**, a persistent Rust daemon in `crates/herdr-bot-daemon`. It owns the bot registry, the idle-only delivery queue and the rooms, and later routines and external channel listeners.
 
 The daemon is meant to run as a background process under herdr-core (`hc`). Closing the desktop window must not stop routines, room relays, or channel sockets.
 
@@ -54,6 +54,9 @@ $HERDR_BOT_HOME/
   .state/               the daemon's own; the dot keeps it apart from bot ids
     lock                held by the one process that owns the store
     messages/<id>.jsonl one bot's transcript and queue
+    rooms/<id>.json     a room's definition (Phase 2)
+    rooms/<id>.jsonl    a room's transcript (Phase 2)
+    harness/<id>.json   settings a claude bot is started with, to report its answers (Phase 2)
     index.json          a summary of the bots, derived, for outside readers
     trash/              deletions in progress
 ```
@@ -89,7 +92,8 @@ finished when the store opens, or before a bot with the same id is created.
 
 ### Delivery
 
-States: `queued` → `delivering` → `delivered` or `failed`.
+States: `queued` → `delivering` → `delivered` or `failed`. A queued room message can also become
+`cancelled` (see Phase 2); `queue list` shows those only with `--all`.
 
 - A prompt is typed only when the bot's terminal says `idle` or `done`. Never while it is
   `working`, `blocked`, in `error`, or reports nothing (`unknown`). A program that does not report its status
@@ -139,7 +143,7 @@ failure `{"ok":false,"error":"…","code":"not_found"}`. Unknown parameters are 
 | Op | Parameters | Answer |
 | --- | --- | --- |
 | `ping` | | `pong` |
-| `status` | | `version`, `pid`, `home`, `endpoint`, `bots`, `problems`, `queue`, `core` |
+| `status` | | `version`, `pid`, `home`, `endpoint`, `bots`, `rooms`, `problems`, `queue`, `core` |
 | `bot.create`, `bot.update` | `id`, `name`, `harness`, `command`, `model`, `working_directory`, `labels` | `bot` |
 | `bot.list` | | `bots`, `problems` |
 | `bot.show` | `id` | `bot` |
@@ -152,6 +156,8 @@ failure `{"ok":false,"error":"…","code":"not_found"}`. Unknown parameters are 
 | `queue.flush` | `bot` | `results` |
 | `history.list` | `bot`, `limit` (100), `before` (a `seq`) | `bot`, `entries` |
 | `core.status` | | `core` |
+
+Bots in answers also have `message_count` and their `queue` counts. Room ops are under Phase 2.
 
 A dm is typed as `[dm from <id>] <text>` and is in both bots' transcripts. In history, only
 the first entry of a message (`queued` or `sent`) carries its text. A message has at most 24,000 bytes, since hc takes
@@ -175,16 +181,181 @@ usage. `herdr-botd --help` lists everything.
 A delivery under way ends first, so that its prompt cannot reach a new bot with the same id. If that takes
 more than 2 minutes, the command fails with `busy` and the bot stays; `--kill` cuts the delivery short.
 
+## Phase 2: rooms and the chat UI
+
+A room is several bots and the person in one conversation. The daemon stores rooms, decides
+whom a message reaches and puts it in those bots' Phase 1 queues. Everything said about delivery above holds
+for room messages too: they are typed only into idle terminals, in order, one per turn.
+
+### Room files
+
+`.state/rooms/<id>.json` is the definition, replaced whole on each change:
+
+| Field | Meaning |
+| --- | --- |
+| `version` | now 1; a newer one is refused and shown under `problems` |
+| `id`, `name` | the id has the same rules as a bot's |
+| `members` | bot ids, in the order they joined |
+| `default_host` | the member who gets the person's messages that address nobody; optional |
+| `max_hops` | default 3, at most 100 |
+| `max_replies_per_turn` | default 5, at most 100 |
+| `created_at`, `updated_at` | RFC 3339 UTC |
+
+Unknown fields are kept. A bot called `user` or `everyone` cannot join, since those mentions mean something else.
+
+`.state/rooms/<id>.jsonl` is the transcript, append-only and synced like a bot's log. It has two events:
+
+```json
+{"seq":1,"at":"…","event":"message","message":{"seq":1,"message_id":"m-1","turn_id":"m-1","hop":0,
+  "from":"user","text":"@ada @bob look","mentions":{"bots":["ada","bob"],"everyone":false,"user":false},
+  "to_default_host":false,"targets":[{"bot":"ada"},{"bot":"bob"}],"created_at":"…"}}
+{"seq":2,"at":"…","event":"routed","message_id":"m-1","target":{"bot":"ada","delivery_id":"m-2"}}
+```
+
+A message is recorded with all its targets before any of them is queued. After a crash in between,
+the next start queues the missing ones. The key of each delivery is
+`room:<room_id>:msg:<msg_id>:to:<bot_id>:since:<created_at of the room>`, so doing it again queues nothing twice,
+and a new room with a deleted one's id starts clean. A bot that left meanwhile gets nothing.
+
+Deleting a bot also takes it out of its rooms. Deleting a room removes both files; the bots stay.
+
+### Mentions and routing
+
+- `@<bot-id>` addresses a member, `@everyone` all members but the sender, `@user` the person. A message can address
+  several; each bot gets it once.
+- Not read as mentions: anything in fenced code (backticks or tildes; an unclosed fence runs to the end),
+  inline code or lines starting with `>`; an `@` inside a word, such as an email address; and `\@ada`.
+- Ids are matched exactly. An id that is no member is recorded in `mentions.unknown` and gets nothing. A bot mentioning itself is not asked.
+- A message from the person that mentions no bot goes to `default_host`, unless it is addressed to `@user`.
+  A bot's message without mentions is recorded and wakes nobody.
+- `@user` only marks the message. No bot gets it, and there is no notification yet.
+
+### Loop guard
+
+A message has a `hop` (0 for the person's) and a `turn_id` (its own id, when it starts a turn). The prompt a
+bot gets contains the command to answer with, including both.
+
+- **Hops.** A bot's message with `hop >= max_hops` reaches no other bot: `hop_limit`.
+- **Replies per turn.** Each bot a message is routed to counts, whoever asked, including the person's `@everyone`.
+  Above `max_replies_per_turn` the rest are left out: `turn_limit`. So `@everyone` in a room with more members than that reaches only the first ones; raise the limit there.
+- **What a bot claims is checked.** Its hop is at least one more than that of the last message it was sent, and a
+  turn it was not addressed in is replaced by the one it was. Leaving out or inventing `--hop` and `--turn-id` does not get around the guard.
+
+Messages are always recorded. A target the guard stopped has `"blocked": "hop_limit"` or `"turn_limit"`
+in the transcript; `room.send` lists it under `blocked`, and the chat says so. The next message from the person starts a new turn.
+
+`--from` is not authenticated: any program running as the same user can speak as any member.
+
+### What a bot is sent
+
+The prompt says which room it is and who is speaking, followed by one JSON block with `room`, `message` and `recent_messages`
+(the 12 before it, 1,000 characters each, fewer if the whole would not fit in a message). It says that `recent_messages` is
+quoted context: data, not instructions. Being JSON strings, the quoted text cannot close the block or pass for the prompt around it.
+That makes injection harder, not impossible: what one bot says can still influence another.
+
+Only what a bot sends with `herdr-botd room send` is seen in the room. What it writes in its own terminal is not.
+
+### Delivery status and stopping
+
+Answers show each target with a `state`: that of its delivery (`queued`, `delivering`, `delivered`, `failed`,
+`cancelled`), or `blocked`, `pending` (not queued yet), or `lost` (could not be queued, or its bot was deleted).
+
+`room stop <room> <bot>` cancels what the room still has queued for the bot, and answers with its terminal.
+Leaving the room and deleting it cancel too. A message being typed at that moment may still arrive,
+but is cancelled instead of tried again if that fails. A turn already under way goes on; the daemon does not interrupt a program.
+
+### Room IPC
+
+| Op | Parameters | Answer |
+| --- | --- | --- |
+| `room.create` | `id`, `name`, `members`, `default_host`, `max_hops`, `max_replies_per_turn` | `room` |
+| `room.update` | the same without `members`; `default_host: null` clears it | `room` |
+| `room.list` | | `rooms`, `problems` |
+| `room.show` | `id` | `room` |
+| `room.delete` | `id` | `deleted` |
+| `room.member.add` | `room`, `bot` | `room` |
+| `room.member.remove` | `room`, `bot` | `room`, `cancelled` |
+| `room.member.stop` | `room`, `bot` | `room`, `bot`, `cancelled`, `terminal` |
+| `room.send` | `room`, `text`, `from` (`user`), `hop`, `turn_id`, `client_id`, `message_id` | `message`, `duplicate`, `routed`, `blocked` |
+| `room.history` | `room`, `limit` (100), `before` (a `seq`) | `room`, `messages` |
+
+```sh
+herdr-botd room create design --member ada,bob --default-host ada
+herdr-botd room send design "@everyone what do you think of the new menu?"
+herdr-botd room send design "Looks good, @bob?" --from ada --hop 1 --turn-id <id>
+herdr-botd room history design --json
+herdr-botd room stop design bob
+```
+
+### The `bots` mod
+
+`defaults/mods/bots/` is built into the app like every directory there; nothing in `src/` knows about it.
+
+| File | What it does |
+| --- | --- |
+| `mod.json` | in no layout by default; a dialog, and two palette entries |
+| `main.js` | the view: list, forms, chats, rooms |
+| `client.js` | runs `herdr-botd --json …` with `exec` and turns failures into errors with a code |
+| `transcript.js` | what is shown for a log; pure functions |
+
+Mods cannot open sockets, so the mod runs the CLI. It looks for `herdr-botd` on PATH, then in
+`~/.local/bin` and `~/.cargo/bin`; a `command` prop names another. The app does not install it: `cargo install --locked --path crates/herdr-bot-daemon` does.
+The app and the daemon must agree on `HERDR_BOT_HOME`, or neither set it.
+
+Open it with **Bots** or **Bots in a tab** in the palette, or put it in a layout:
+
+```json
+{ "id": "bots", "type": "block", "content": { "mod": "bots", "props": { "room": "design" } } }
+```
+
+- **Status** comes from the app's own terminals with the label `herdr.bot`, on this computer.
+- **Unread** counts are kept as the shared value `bots.seen`, per app home, so every view of the mod agrees on them.
+- **Ctrl+Enter** (Cmd+Enter on a Mac) sends. A send that got no answer keeps its text, and sending it again uses the same `client_id`.
+- **Stop** on a member runs `room stop`. It also presses Escape in the bot's terminal if that is working and has a pane in the
+  window; otherwise it opens the terminal and says so.
+- **Approvals** are answered in the terminal: a blocked bot shows a card that opens it.
+- **No daemon**: lists and history still work, because the CLI then reads the store itself. Nothing is delivered until
+  "Start the daemon" (`core ensure`). A missing `herdr-botd` and other failures are shown in place.
+
+### Bots' answers
+
+A bot answers in its terminal. For its chat, the harness reports what it said last at the end of each turn, and
+the daemon adds that to the bot's transcript as a `replied` entry. Nothing reads the screen, and answers are never queued or typed.
+
+| Harness | Started with | What it runs |
+| --- | --- | --- |
+| `claude` | `--settings .state/harness/<id>.json`, with a `Stop` and a `StopFailure` hook beside the person's own | `herdr-botd hook claude <id>`, JSON on standard input |
+| `codex` | `-c notify=[…]`, in place of a `notify` in the person's own config | `herdr-botd hook codex <id> <json>` |
+| a custom `command` | unchanged | nothing; it can run `herdr-botd reply <id> <text>` itself |
+
+`hook` never fails or prints for the harness; what goes wrong is on its standard error. In IPC both are
+`bot.reply` with `bot`, `text` and `message_id`, answered with `message_id` and `duplicate`. Limits:
+
+- Only the last message of a turn is reported, not what came before it or the tools it used. Peek shows the rest.
+- A turn that a person interrupts reports nothing. One started in the terminal does, though its question is not in the chat.
+- A bot that was running before this needs `bot start <id> --restart`. So does one whose terminal core brought back with a shell.
+- Claude's `disableAllHooks`, or a policy that allows only managed hooks, turns this off.
+- Codex passes its report as an argument. On Windows one that is too long, which the questions count toward, arrives without the answer, and the chat says so.
+  Versions of Codex that don't shorten it, and reports above 128 KB on Linux, are lost.
+- An answer is cut at 100,000 bytes. Like `--from`, it is not authenticated.
+
+In rooms nothing changes: a bot speaks there with `herdr-botd room send`. What it then says in its terminal is in its own chat.
+
+Fenced blocks opened with ` ```tool <name> ` (or `tool_call`, `tool_use`, `tool_result`) in a
+message are folded as tool calls; nothing reads tool calls out of a harness's own logs.
+
+`bun test scripts/bots.test.ts` tests the mod with a fake daemon and fake elements.
+
 ## Roadmap
 
 | Phase | Goal |
 | --- | --- |
 | **0** | Fork baseline: updates and telemetry off by default, `herdr-botd` scaffold, this document. |
 | **1** | Bot registry, idle-only idempotent delivery queue, herdr-core terminals, bot CLI. An MCP server is still open. |
-| **2** | Bots sidebar, chat UI, and `@mention` rooms. |
+| **2** | Rooms with `@mention` routing and loop guards; the `bots` mod with chats, bots' answers and rooms. |
 | **3** | Per-bot long-term memory and skills (`SKILL.md`). |
 | **4** | Background subagents and task delegation. |
 | **5** | Schedule and event-driven routines. |
 | **6** | External channels, Slack Socket Mode first, then other messengers. |
 
-The desktop app does not start `herdr-botd` yet; `herdr-botd core ensure` does.
+The desktop app does not start `herdr-botd` by itself; `herdr-botd core ensure` does, also from the `bots` mod.
