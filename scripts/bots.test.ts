@@ -708,7 +708,7 @@ test("narrow, the list and the chat take turns", async () => {
 });
 
 const slack = {
-  id: "slack", messenger: "slack", state: "connected", error: null, turned_away: [{ channel: "C1", from: "U9", why: "not allowed to write here", at: "2026-01-01T00:00:00Z" }, { channel: "C7", from: "U8", why: "the channel is not linked", at: "2026-01-01T00:00:00Z" }],
+  id: "slack", messenger: "slack", state: "connected", error: null, turned_away: [{ channel: "C1", link: "eng", from: "U9", why: "not allowed to write here", at: "2026-01-01T00:00:00Z" }, { channel: "C7", link: null, from: "U8", why: "the channel is not linked", at: "2026-01-01T00:00:00Z" }],
   links: [{ name: "eng", channel: "C1", reader: { bot: "ada" }, allow: ["U1"], mention_only: true, notices: false, per_hour: 30 }],
 };
 const post = { id: "x1", connection: "slack", link: "eng", bot: "ada", text: "See [the log](https://example.test)", state: "waiting", reason: "ada wants to post this; nobody there asked for it" };

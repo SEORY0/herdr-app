@@ -324,12 +324,22 @@ impl Service {
                 Some("outgoing") => (format!("A message to {} waits for you", word("name")), word("text")),
                 _ => (format!("{} (@{})", word("name"), word("bot")), word("text")),
             };
+            // First: the person may settle it while it is shown, and what comes of that is news again.
+            let outgoing = notice["kind"] == "outgoing";
+            if outgoing {
+                self.told(&mut self.store(), &id)?;
+            }
             // Kept for the next window if this machine cannot show it.
             if notify(&title, &clip(text.trim(), 240)).is_err() {
+                if outgoing {
+                    self.store().channels.change(&id, self.now(), |out| out.told = false)?;
+                }
                 self.window_until_ms.store(self.now() + NOTIFY_AGAIN_MS, Ordering::Relaxed);
                 break;
             }
-            self.told(&mut self.store(), &id)?;
+            if !outgoing {
+                self.told(&mut self.store(), &id)?;
+            }
         }
         Ok(())
     }

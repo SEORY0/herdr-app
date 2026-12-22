@@ -200,6 +200,9 @@ fn links_can_be_for_mentions_and_for_one_thread() {
     assert_eq!(rig.waiting("a").len(), 1);
     rig.take(Incoming { id: "C1:6".into(), place: place(Some("5.0")), ..said("5.0", "U1", "here") });
     assert_eq!((rig.waiting("a").len(), rig.waiting("b").len()), (1, 1));
+    // Who is turned away is so at the link for that place.
+    rig.take(Incoming { id: "C1:7".into(), place: place(Some("5.0")), ..said("5.0", "U9", "me too") });
+    assert_eq!(rig.ok("channel.list", json!({}))["connections"][0]["turned_away"][0]["link"], "one");
     // Without its link nobody hears of it, and its answer goes nowhere.
     rig.ok("channel.unlink", json!({"name": "eng"}));
     rig.turn("a", &a, "Late");
@@ -300,6 +303,44 @@ fn what_a_bot_posts_by_itself_waits_for_the_person() {
     assert_eq!(post(json!({"bot": "a", "text": "more"})), Err("busy".into()));
     assert_eq!(rig.ok("channel.links", json!({"bot": "a"}))["links"][0]["name"], "eng");
     assert_eq!(rig.ok("channel.links", json!({"bot": "b"}))["links"], json!([]));
+}
+
+#[test]
+fn what_comes_of_a_post_while_the_system_shows_it_is_told_too() {
+    let mut rig = Rig::new();
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    type Act = Box<dyn FnOnce() + Send>;
+    let meanwhile: Arc<Mutex<Option<Act>>> = Arc::default();
+    let mut options = rig.options();
+    options.notify = Some(Box::new({
+        let (shown, meanwhile) = (shown.clone(), meanwhile.clone());
+        move |title, _| {
+            shown.lock().unwrap().push(title.to_owned());
+            if let Some(act) = meanwhile.lock().unwrap().take() {
+                act();
+            }
+            Ok(())
+        }
+    }));
+    rig.service = None;
+    rig.service = Some(Arc::new(herdr_bot_daemon::Service::open(&rig.home(), rig.core.clone(), options).unwrap()));
+    let a = rig.bot("a", json!({}));
+    rig.connect();
+    rig.link(json!({"bot": "a"}));
+    let id = rig.ok("channel.send", json!({"link": "eng", "text": "Hi", "caller": a}))["message"]["id"].as_str().unwrap().to_owned();
+    // The person approves it at once, and Slack refuses it.
+    let service = rig.service().clone();
+    *meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let approve = herdr_bot_daemon::ipc::Request::new("channel.approve").with("id", id);
+        assert_eq!(serde_json::to_value(service.handle(&approve)).unwrap()["ok"], true);
+        let paper = Paper::default();
+        paper.errors.lock().unwrap().push(ChannelError::Refused("not_in_channel".into()));
+        service.send_out("work", &paper, Duration::ZERO).unwrap();
+    }));
+    rig.service().notify().unwrap();
+    rig.service().notify().unwrap();
+    rig.service().notify().unwrap();
+    assert_eq!(shown.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -512,12 +553,17 @@ fn slack_from_the_socket_to_the_thread() {
     let a = rig.bot("a", json!({}));
     rig.connect();
     rig.link(json!({"bot": "a"}));
+    std::fs::write(rig.home().state_dir().join("secrets/work.json"), "{}").unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let daemon = std::thread::spawn({
         let (service, stop) = (rig.service().clone(), stop.clone());
         move || service.run_flusher(&stop)
     });
     let connection = || rig.ok("channel.list", json!({}))["connections"][0].clone();
+    until("refused", || connection()["state"] == "error");
+    // Once the file is right again, nobody has to say so.
+    tokens().save(&rig.home(), "work").unwrap();
+    rig.advance(30_000);
     until("connected", || connection()["state"] == "connected");
     rig.core.set_status(&a, Status::Idle);
     stand.say.send(envelope("e1", "<@UBOT> What is 1 &lt; 2?", "10.1")).unwrap();

@@ -103,7 +103,7 @@ export class ChannelsPage {
   /** Who wrote and was not let in: ids only, what they wrote is nowhere. */
   turnedRow(t, connection, turned, i) {
     const { div, h_flex } = this.ui, { host } = this, { from, channel, why, at } = turned;
-    const link = connection.links.find((l) => l.channel === channel && !l.thread);
+    const link = connection.links.find((l) => l.name === turned.link);
     const unknown = !link, stranger = link && !link.allow.includes(from), busy = host.doing.has("channel:allow");
     return h_flex().id(`bots-turned-${connection.id}-${i}`).gap(8).items_center()
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(`${from} in ${link?.name ?? channel}: ${why} · ${clock(at)}`))

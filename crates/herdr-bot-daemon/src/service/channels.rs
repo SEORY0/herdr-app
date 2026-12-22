@@ -43,6 +43,8 @@ const PACE: Duration = Duration::from_millis(1_100);
 /// Of who was not let in, for the person to find an id to allow.
 const SEEN: usize = 10;
 const DEFAULT_OUT: usize = 50;
+/// Tokens that could not be read are looked at again after that.
+const DIAL_AGAIN_MS: u64 = 30_000;
 
 /// What the daemon has of a connection while it runs.
 #[derive(Default)]
@@ -54,6 +56,7 @@ struct Line {
     state: &'static str,
     error: Option<String>,
     since: String,
+    dialed_ms: u64,
 }
 
 /// Outlives the connection's lines, but not the daemon.
@@ -318,8 +321,9 @@ impl Service {
             let mut all = self.turned.0.lock().unwrap();
             let seen = all.entry(connection.id.clone()).or_default();
             // Ids only: what they wrote is not for anybody here.
-            seen.retain(|s| (&s["channel"], &s["from"], &s["why"]) != (&json!(message.place.channel), &json!(message.from), &json!(why)));
-            seen.push_front(json!({ "channel": message.place.channel, "from": message.from, "why": why, "at": time::rfc3339(now) }));
+            let link = connection.link(&message.place).map(|link| &link.name);
+            seen.retain(|s| ["channel", "link", "from", "why"].map(|key| &s[key]) != [&json!(message.place.channel), &json!(link), &json!(message.from), &json!(why)]);
+            seen.push_front(json!({ "channel": message.place.channel, "link": link, "from": message.from, "why": why, "at": time::rfc3339(now) }));
             seen.truncate(SEEN);
             Ok(())
         };
@@ -579,7 +583,11 @@ impl Service {
         }
         let wanted: Vec<_> = self.store().channels.connections().filter(|c| c.enabled).map(|c| (c.id.clone(), c.messenger)).collect();
         for (id, messenger) in wanted {
-            let known = self.lines.0.lock().unwrap().get(&id).map(|line| line.adapter.clone());
+            let known = {
+                let lines = self.lines.0.lock().unwrap();
+                let fine = |line: &&Line| line.adapter.is_some() || self.now().saturating_sub(line.dialed_ms) < DIAL_AGAIN_MS;
+                lines.get(&id).filter(fine).map(|line| line.adapter.clone())
+            };
             let adapter = match known {
                 None => self.dial(&id, messenger),
                 Some(adapter) => adapter,
@@ -608,7 +616,7 @@ impl Service {
             Err(e) => (None, Some(e.to_string())),
         };
         let state = if error.is_some() { "error" } else { "connecting" };
-        let line = Line { stop: stop.clone(), adapter: adapter.clone(), state, error, since: time::rfc3339(self.now()) };
+        let line = Line { stop: stop.clone(), adapter: adapter.clone(), state, error, since: time::rfc3339(self.now()), dialed_ms: self.now() };
         self.lines.0.lock().unwrap().insert(id.to_owned(), line);
         let listening = adapter.clone()?;
         let (service, id) = (Arc::clone(self), id.to_owned());
