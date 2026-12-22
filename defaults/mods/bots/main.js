@@ -20,14 +20,14 @@ const STEPS = { queued: "Queued", sent: "Sent", replied: "Answered", terminal_st
 const keyOf = (at) => `${at.kind}:${at.id}`;
 const SLACK = 16; // the padding under the last line, which showing it leaves out
 
-/** A scroll area that stays at its end: until the person scrolls up, also when its size changes. */
-const end = () => ({ handle: ScrollHandle.new(), height: null, end: 0, on: true });
+/** A scroll area that stays at its end until the person scrolls up or opens something in it. */
+const end = () => ({ handle: ScrollHandle.new(), y: 0, on: true });
 function follow(area, last) {
-  const y = area.handle.offset().y, height = area.handle.viewport_size().height;
-  const bottom = area.handle.content_size().height - height;
-  // Resized, it is still where its end was, unless the person scrolled up since.
-  if (area.height !== null) area.on = y >= bottom - SLACK || (area.on && height !== area.height && y >= area.end - SLACK);
-  Object.assign(area, { height, end: bottom });
+  const y = area.handle.offset().y;
+  const bottom = area.handle.content_size().height - area.handle.viewport_size().height;
+  // What grows it, or takes some of its height, moves its end away but not where it is.
+  area.on = y >= bottom - SLACK || (area.on && y >= area.y);
+  area.y = y;
   if (area.on && last >= 0) area.handle.scroll_to_item(last);
 }
 
@@ -220,7 +220,7 @@ export default class Bots extends View {
     this.logError = null;
     this.screen = null;
     this.peeking = false;
-    Object.assign(this.scroll, { height: null, on: true });
+    Object.assign(this.scroll, { y: 0, on: true });
     this.notice = null;
     this.limit = PAGE;
     this.composer.set_value(at ? this.drafts.get(keyOf(at)) ?? "" : "");
@@ -348,6 +348,7 @@ export default class Bots extends View {
 
   toggle(id, cx) {
     if (!this.open.delete(id)) this.open.add(id);
+    this.scroll.on = false; // what was opened stays where it is
     cx.notify();
   }
 
@@ -529,7 +530,7 @@ export default class Bots extends View {
       this.button(t, "bots-peek", this.peeking ? "Hide screen" : "Peek", (_e, cx) => {
         this.peeking = !this.peeking;
         this.screen = null;
-        Object.assign(this.screenScroll, { height: null, on: true });
+        Object.assign(this.screenScroll, { y: 0, on: true });
         cx.notify();
         cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
       }),
