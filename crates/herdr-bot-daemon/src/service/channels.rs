@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use super::{Flushing, Params, Reply, Service, ServiceError, USER, to_json};
 use crate::channels::secrets::Secrets;
-use crate::channels::store::{Connection, Link, NewOutgoing, OutState, Outgoing, Reader, Received};
+use crate::channels::store::{Connection, Link, NewOutgoing, OutState, Outgoing, Reader, Received, unlinked};
 use crate::channels::{Adapter, ChannelError, Incoming, Messenger, Place, Sink};
 use crate::core::{BOT_LABEL, TASK_LABEL};
 use crate::guard::{self, Risk};
@@ -570,7 +570,7 @@ impl Service {
             store.channels.change(&out.id, now, |out| {
                 (out.state, out.error) = match result {
                     Ok(()) => (OutState::Sent, None),
-                    Err(_) if !linked => (OutState::Rejected, Some("the link was removed".into())),
+                    Err(error) if !linked => (OutState::Rejected, Some(unlinked(matches!(error, ChannelError::Unsure(_))))),
                     Err(ChannelError::Later(error, after)) if out.attempts < MAX_ATTEMPTS => {
                         let wait = (RETRY_BASE_MS << out.attempts.min(10)).min(RETRY_MAX_MS);
                         out.next_attempt_ms = Some(now + after.unwrap_or(wait));

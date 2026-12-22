@@ -354,8 +354,8 @@ impl Channels {
         let waits = |o: &&Outgoing| o.link == name && !matches!(o.state, OutState::Sending | OutState::Sent | OutState::Rejected);
         for id in self.outgoing.values().filter(waits).map(|o| o.id.clone()).collect::<Vec<_>>() {
             self.change(&id, now, |out| {
+                out.error = Some(unlinked(out.state == OutState::Unsure));
                 out.state = OutState::Rejected;
-                out.error = Some("the link was removed".into());
             })?;
         }
         Ok(link)
@@ -437,6 +437,11 @@ impl Channels {
         self.append(&out.connection.clone(), Record::Outgoing(out.clone()), now)?;
         Ok(out)
     }
+}
+
+/// Why something does not go out any more. `posted`: it may have been, all the same.
+pub fn unlinked(posted: bool) -> String {
+    format!("the link was removed{}", if posted { "; it may have been posted before" } else { "" })
 }
 
 fn name(text: &str) -> io::Result<()> {
