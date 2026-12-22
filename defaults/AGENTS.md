@@ -1184,8 +1184,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
   `~/.herdr/worktrees`; see settings.json above); the
   default sidebar nests worktree spaces under their repo's and shows each
-  space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
-  are Herdr's; duplicate with `mod.clone` before editing.
+  space's repo, branch, ahead/behind and uncommitted changes), and `bots`
+  (chats with bots and `@mention` rooms, through the `herdr-botd` program,
+  which has to be installed; the palette's Bots, `mod.open {"name": "bots"}`
+  or a block with props `{bot}` or `{room}` to open on one; see
+  `herdr-botd --help`). Shipped mods are Herdr's; duplicate with `mod.clone` before editing.
 
 ### Terminal link handlers
 

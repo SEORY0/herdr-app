@@ -68,7 +68,7 @@ fn version_and_help_print() {
     assert!(text(tmp.path(), &["version"]).starts_with("herdr-botd "));
     assert!(json(tmp.path(), &["version"])["version"].is_string());
     let help = text(tmp.path(), &["--help"]);
-    for word in ["serve", "status", "core ensure", "bot create", "send", "dm", "queue flush", "history"] {
+    for word in ["serve", "status", "core ensure", "bot create", "send", "dm", "queue flush", "history", "room send"] {
         assert!(help.contains(word), "{word}");
     }
     assert_eq!(text(tmp.path(), &["bot", "create", "--help"]), help);
@@ -89,6 +89,15 @@ fn wrong_usage_exits_2_and_failures_exit_1() {
         &["send", "a", "hi", "--from", "b"],
         &["dm", "a", "hi"],
         &["history", "a", "--limit", "x"],
+        &["send", "a", "hi", "--hop", "1"],
+        &["room"],
+        &["room", "dance"],
+        &["room", "create"],
+        &["room", "join", "r"],
+        &["room", "send", "r"],
+        &["room", "send", "r", "hi", "--hop", "x"],
+        &["room", "send", "r", "hi", "--now"],
+        &["room", "update", "r", "--member", "a"],
     ] {
         let output = run(tmp.path(), args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -146,9 +155,59 @@ fn drive(home: &Path) {
     assert!(text(home, &["queue", "list"]).contains("hello"));
     assert!(text(home, &["history", "ada"]).contains("user -> ada: hello"));
 
+    drive_rooms(home);
     assert_eq!(json(home, &["bot", "delete", "bob"])["deleted"], "bob");
     let bots = json(home, &["bot", "list"]);
     assert_eq!(bots["bots"].as_array().unwrap().len(), 1);
+}
+
+/// Leaves ada's queue as it was: what the room queued is taken back.
+fn drive_rooms(home: &Path) {
+    text(home, &["bot", "create", "cy"]);
+    let created = json(home, &[
+        "room", "create", "design", "--name", "Design", "--member", "ada,bob", "--member", "cy",
+        "--default-host", "bob", "--max-hops", "2", "--max-replies", "9",
+    ]);
+    let room = &created["room"];
+    assert_eq!(room["members"], json!(["ada", "bob", "cy"]));
+    assert_eq!((&room["default_host"], &room["max_hops"]), (&json!("bob"), &json!(2)));
+    assert_eq!(room["max_replies_per_turn"], 9);
+    let updated = json(home, &["room", "update", "design", "--default-host", "", "--max-replies", "4"]);
+    assert!(updated["room"].get("default_host").is_none());
+    assert_eq!(json(home, &["room", "leave", "design", "cy"])["room"]["members"], json!(["ada", "bob"]));
+    json(home, &["room", "add-member", "design", "cy"]);
+    json(home, &["room", "remove-member", "design", "cy"]);
+    assert_eq!(json(home, &["room", "join", "design", "nobody"])["code"], "not_found");
+
+    let first = json(home, &["room", "send", "design", "@bob hi", "--client-id", "k"]);
+    assert_eq!(first["routed"][0]["bot"], "bob");
+    let turn = first["message"]["turn_id"].as_str().unwrap();
+    assert_eq!(json(home, &["room", "send", "design", "@bob hi", "--client-id", "k"])["duplicate"], true);
+    let reply = json(home, &[
+        "room", "send", "design", "--from", "bob", "--hop", "1", "--turn-id", turn, "--", "@ada @zed over to you",
+    ]);
+    assert_eq!((&reply["message"]["hop"], &reply["message"]["turn_id"]), (&json!(1), &json!(turn)));
+    let blocked = json(home, &["room", "send", "design", "@bob", "--from", "ada", "--hop", "2"]);
+    assert_eq!(blocked["blocked"][0]["reason"], "hop_limit");
+    assert_eq!(json(home, &["room", "send", "design", "hi", "--from", "cy"])["code"], "invalid");
+    let said = text(home, &["room", "send", "design", "@zed?"]);
+    assert!(said.contains("to nobody") && said.contains("@zed is not a member"), "{said}");
+
+    let history = json(home, &["room", "history", "design", "--limit", "3"]);
+    assert_eq!(history["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(history["messages"][0]["message_id"], reply["message"]["message_id"]);
+    let words = text(home, &["room", "history", "design"]);
+    assert!(words.contains("bob: @ada @zed over to you\tto ada queued"), "{words}");
+    assert!(words.contains("to bob blocked (hop_limit)"), "{words}");
+    assert!(text(home, &["room", "list"]).contains("design\tDesign\tada, bob"));
+    assert!(text(home, &["room", "show", "design"]).contains("max_replies_per_turn: 4"));
+    assert_eq!(json(home, &["room", "list"])["rooms"][0]["message_count"], 4);
+
+    assert_eq!(json(home, &["room", "stop", "design", "ada"])["cancelled"].as_array().unwrap().len(), 1);
+    assert_eq!(json(home, &["room", "delete", "design"])["deleted"], "design");
+    assert_eq!(text(home, &["room", "list"]).lines().count(), 1);
+    assert_eq!(json(home, &["room", "show", "design"])["code"], "not_found");
+    text(home, &["bot", "delete", "cy"]);
 }
 
 #[test]

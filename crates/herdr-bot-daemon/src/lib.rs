@@ -1,5 +1,5 @@
 //! Bot daemon library: the bot registry, the durable message queue, its
-//! delivery into herdr-core terminals, and local JSON IPC.
+//! delivery into herdr-core terminals, rooms, and local JSON IPC.
 //!
 //! The desktop app stays a thin client. `herdr-botd` is the persistent process
 //! that owns all of this, meant to run in a herdr-core (`hc`) terminal.
@@ -9,9 +9,12 @@ pub mod core;
 pub mod daemon;
 pub mod files;
 pub mod ipc;
+pub mod mentions;
 pub mod paths;
 pub mod registry;
+pub mod rooms;
 pub mod service;
+pub mod shell;
 pub mod store;
 pub mod time;
 

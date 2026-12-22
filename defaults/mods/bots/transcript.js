@@ -1,0 +1,125 @@
+// What the daemon's records mean for the screen. No UI and no calls here.
+
+const FENCE = /^\s*(`{3,}|~{3,})\s*(.*)$/;
+const TOOL = /^tool(?:[-_ ]?(?:call|use|result))?(?:[:\s]+(.*))?$/i;
+
+/** Splits a message into Markdown and tool calls: { tool: null | name, text }.
+ *  A tool call is a fenced block whose info says so: ```tool bash, ```tool_result: bash. */
+export function segments(text) {
+  const parts = [];
+  let prose = [], tool = null, fence = null;
+  const flush = () => {
+    if (prose.join("").trim()) parts.push({ tool: null, text: prose.join("\n").trim() });
+    prose = [];
+  };
+  for (const line of String(text ?? "").split("\n")) {
+    const mark = line.match(FENCE);
+    if (fence) {
+      const closes = mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim();
+      if (tool) {
+        if (closes) { parts.push({ tool: tool.name, text: tool.lines.join("\n") }); tool = null; }
+        else tool.lines.push(line);
+      } else prose.push(line);
+      if (closes) fence = null;
+      continue;
+    }
+    if (mark) {
+      fence = mark[1];
+      const info = mark[2].trim(), named = info.match(TOOL);
+      if (named) {
+        flush();
+        tool = { name: named[1]?.trim() || info, lines: [] };
+        continue;
+      }
+    }
+    prose.push(line);
+  }
+  // Never closed: still a tool call.
+  if (tool) parts.push({ tool: tool.name, text: tool.lines.join("\n") });
+  flush();
+  return parts;
+}
+
+/** The room and the plain text of a message a room sent a bot, whose own text
+ *  carries the whole context; null for other messages. */
+export function fromRoom(message) {
+  if (message.kind !== "room") return null;
+  const room = message.client_id?.match(/^room:([^:]+):msg:/)?.[1] ?? null;
+  let text = message.text ?? "";
+  try {
+    text = JSON.parse(text.slice(text.indexOf("```json\n") + 8, text.lastIndexOf("\n```"))).message.text ?? text;
+  } catch {}
+  return { room, text };
+}
+
+/** One item per message from a bot's log, where each delivery step is a line of its own.
+ *  `outgoing`: the bot wrote it, to another bot. */
+export function items(entries) {
+  const all = new Map();
+  for (const { event, at, message } of entries ?? []) {
+    const outgoing = event === "sent";
+    const id = `${outgoing ? "out" : "in"}-${message.message_id}`;
+    let item = all.get(id);
+    if (!item) {
+      // The message itself is on an older page.
+      if (!message.text) continue;
+      const room = fromRoom(message);
+      item = { id, from: message.from, to: message.bot, room: room?.room ?? null, text: room?.text ?? message.text, at, outgoing, steps: [] };
+      all.set(id, item);
+    }
+    item.state = message.state;
+    item.error = message.last_error ?? null;
+    item.steps.push({ event, at, error: message.last_error ?? null });
+  }
+  return [...all.values()];
+}
+
+const REASONS = {
+  hop_limit: (room) => `the hop limit${room ? ` of ${room.max_hops}` : ""} is reached`,
+  turn_limit: (room) => `the limit of replies per turn${room ? ` (${room.max_replies_per_turn})` : ""} is reached`,
+};
+
+/** What a person should know about who a room message did not reach. */
+export function notices(message, room) {
+  const blocked = {};
+  for (const target of message.targets ?? []) {
+    if (target.state === "blocked") (blocked[target.reason] ??= []).push(`@${target.bot}`);
+  }
+  const lines = Object.entries(blocked).map(([reason, bots]) =>
+    `Loop guard: ${bots.join(", ")} not asked, ${REASONS[reason]?.(room) ?? reason}`);
+  const unknown = message.mentions?.unknown ?? [];
+  if (unknown.length) lines.push(`Not in this room: ${unknown.map((name) => `@${name}`).join(", ")}`);
+  return lines;
+}
+
+/** The mention being typed before the cursor: { start, query }, or null. */
+export function typing(text, cursor) {
+  const typed = text.slice(0, cursor).match(/(?:^|[^\w@./+-])@([\w-]*)$/);
+  return typed ? { start: cursor - typed[1].length - 1, query: typed[1] } : null;
+}
+
+/** Names to offer for what is being typed, or all of them. */
+export function hints(names, text, cursor) {
+  const query = typing(text, cursor)?.query.toLowerCase();
+  return query ? names.filter((name) => name.toLowerCase().startsWith(query)) : names;
+}
+
+/** The text with `@name ` in place of the mention being typed, else at the cursor. */
+export function complete(text, cursor, name) {
+  const start = typing(text, cursor)?.start ?? cursor;
+  const before = text.slice(0, start);
+  const put = `${before && !/\s$/.test(before) ? " " : ""}@${name} `;
+  return { text: before + put + text.slice(cursor).replace(/^ /, ""), cursor: before.length + put.length };
+}
+
+/** Messages not seen yet, by the count seen last. */
+export const unread = (count, seen) => Math.max(0, (count ?? 0) - (seen ?? 0));
+
+/** The time, with the day if it isn't today. */
+export function clock(at, now = new Date()) {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  const two = (n) => String(n).padStart(2, "0");
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  return d.toDateString() === now.toDateString() ? time : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${time}`;
+}

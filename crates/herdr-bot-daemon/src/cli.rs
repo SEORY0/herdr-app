@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use herdr_bot_daemon::core::hc::{HcCli, run_args};
 use herdr_bot_daemon::service::{ServiceError, ServiceOptions};
+use herdr_bot_daemon::shell::quoted;
 use herdr_bot_daemon::store::new_message_id;
 use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, daemon, ipc, time};
 
@@ -59,6 +60,33 @@ Messages
   queue flush [--bot <id>]  try to deliver now, without waiting out a backoff
   history <bot> [--limit <n>] [--before <seq>]
                             every message and delivery step, oldest first
+
+Rooms
+  room create <id> [options]
+                            several bots and you in one conversation
+      --name <name>         shown name (default: the id)
+      --member <bot>        who is in it (repeatable, or a,b)
+      --default-host <bot>  gets your messages that mention nobody
+      --max-hops <n>        how long bots may keep answering bots (default 3)
+      --max-replies <n>     replies one turn may ask of bots (default 5)
+  room update <id> [the same options but --member]
+                            an empty --default-host clears it
+  room list
+  room show <id>
+  room delete <id>          remove it with its history; its bots stay
+  room join <room> <bot>    (or add-member)
+  room leave <room> <bot>   (or remove-member)
+  room stop <room> <bot>    take back what the room still has queued for the bot
+  room send <room> <text>   record a message and queue it for every member it
+                            mentions: @<bot>, @everyone; @user is you
+      --from <bot>          a member speaks (default: user)
+      --hop <n>             how many bots answered bots before this (default 0)
+      --turn-id <id>        the turn this belongs to (default: a new one, or for a
+                            bot the one it was last sent)
+      --client-id <key>     sending the same key again returns the first message
+                            (text - reads standard input)
+  room history <room> [--limit <n>] [--before <seq>]
+                            messages with each delivery's state, oldest first
 
 --json prints one JSON object with \"ok\"; on failure also \"error\" and \"code\".
 Exit codes: 0 done, 1 failed, 2 wrong usage.
@@ -300,7 +328,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         json,
         direct: Cell::new(false),
     };
-    let group = ["bot", "queue", "core"].contains(&command.as_str());
+    let group = ["bot", "queue", "room", "core"].contains(&command.as_str());
     let action = if group && !args.is_empty() { args.remove(0) } else { String::new() };
     let context = &mut context;
     match (command.as_str(), action.as_str()) {
@@ -320,6 +348,16 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("queue", "list") => queue_list(context, args),
         ("queue", "flush") => queue_flush(context, args),
         ("history", _) => history(context, args),
+        ("room", "create") => room_write(context, args, "room.create"),
+        ("room", "update") => room_write(context, args, "room.update"),
+        ("room", "list") => room_list(context, args),
+        ("room", "show") => room_show(context, args),
+        ("room", "delete") => room_delete(context, args),
+        ("room", "join" | "add-member") => room_member(context, args, "room.member.add"),
+        ("room", "leave" | "remove-member") => room_member(context, args, "room.member.remove"),
+        ("room", "stop") => room_member(context, args, "room.member.stop"),
+        ("room", "send") => room_send(context, args),
+        ("room", "history") => room_history(context, args),
         (_, "") if group => usage(format!("{command} needs a subcommand")),
         _ if group => usage(format!("unknown command \"{command} {action}\"")),
         _ => usage(format!("unknown argument {command:?}")),
@@ -389,20 +427,6 @@ fn core_ensure(context: &mut Context, args: Vec<String>) -> Result<()> {
         format!("herdr-botd {what} {place}")
     });
     Ok(())
-}
-
-/// For pasting into a shell: POSIX quoting, or double quotes on Windows.
-fn quoted(arg: &str) -> String {
-    let safe = |c: char| c.is_ascii_alphanumeric() || "-_=./:\\".contains(c);
-    if cfg!(windows) {
-        let plain = !arg.is_empty() && arg.chars().all(safe);
-        return if plain { arg.into() } else { format!("\"{arg}\"") };
-    }
-    if !arg.is_empty() && arg.chars().all(|c| safe(c) && c != '\\') {
-        arg.into()
-    } else {
-        format!("'{}'", arg.replace('\'', r"'\''"))
-    }
 }
 
 fn core_status(context: &mut Context, args: Vec<String>) -> Result<()> {
@@ -481,9 +505,7 @@ fn bot_list(context: &mut Context, args: Vec<String>) -> Result<()> {
 fn bot_show(context: &mut Context, args: Vec<String>) -> Result<()> {
     let ([id], _) = plain(context, args, ["id"], &[], &[])?;
     context.show(&Request::new("bot.show").with("id", id), |body| {
-        let bot = body["bot"].as_object().cloned().unwrap_or_default();
-        let lines = bot.iter().map(|(key, value)| format!("{key}: {}", word(value)));
-        lines.collect::<Vec<_>>().join("\n")
+        fields(&body["bot"])
     })
 }
 
@@ -518,21 +540,28 @@ fn bot_delete(context: &mut Context, args: Vec<String>) -> Result<()> {
 const MESSAGE_VALUES: [&str; 2] = ["client-id", "from"];
 
 /// `<bot> <text>`, where the text may follow `--` to start with dashes.
-fn message(context: &mut Context, args: Vec<String>, op: &str, to: &str) -> Result<(Request, Args)> {
-    let mut args = Args::parse(args, &MESSAGE_VALUES, &["now"])?;
+fn message(
+    context: &mut Context,
+    args: Vec<String>,
+    op: &str,
+    to: &str,
+    values: &[&str],
+    switches: &[&str],
+) -> Result<(Request, Args)> {
+    let mut args = Args::parse(args, values, switches)?;
     context.json |= args.switch("json");
     args.positional.extend(args.rest.take().unwrap_or_default());
-    let [bot, mut text] = args.exactly(["bot", "text"])?;
+    let [recipient, mut text] = args.exactly([to, "text"])?;
     if text == "-" {
         text.clear();
         let read = std::io::stdin().read_to_string(&mut text);
         read.map_err(|e| failed("io", format!("cannot read standard input: {e}")))?;
         text.truncate(text.trim_end().len());
     }
-    let mut request = Request::new(op)
-        .with(to, bot)
-        .with("text", text)
-        .with("deliver", args.switch("now"));
+    let mut request = Request::new(op).with(to, recipient).with("text", text);
+    if switches.contains(&"now") {
+        request = request.with("deliver", args.switch("now"));
+    }
     request = match args.value("client-id") {
         Some(key) => request.with("client_id", key),
         // Named here, so a transport that has to ask twice queues it once.
@@ -542,23 +571,23 @@ fn message(context: &mut Context, args: Vec<String>, op: &str, to: &str) -> Resu
 }
 
 fn send(context: &mut Context, args: Vec<String>) -> Result<()> {
-    let (request, args) = message(context, args, "message.send", "bot")?;
+    let (request, args) = message(context, args, "message.send", "bot", &MESSAGE_VALUES, &["now"])?;
     if args.value("from").is_some() {
         return usage("--from is for dm");
     }
-    queue(context, &request)
+    queue(context, &request, sent)
 }
 
 fn dm(context: &mut Context, args: Vec<String>) -> Result<()> {
-    let (request, args) = message(context, args, "dm", "to")?;
+    let (request, args) = message(context, args, "dm", "to", &MESSAGE_VALUES, &["now"])?;
     let Some(from) = args.value("from") else {
         return usage("dm needs --from <bot>");
     };
-    queue(context, &request.with("from", from))
+    queue(context, &request.with("from", from), sent)
 }
 
-fn queue(context: &Context, request: &Request) -> Result<()> {
-    context.show(request, sent)?;
+fn queue(context: &Context, request: &Request, words: fn(&Value) -> String) -> Result<()> {
+    context.show(request, words)?;
     if context.direct.get() && !context.json {
         eprintln!("herdr-botd: no daemon runs to deliver it; start one with herdr-botd core ensure");
     }
@@ -597,15 +626,8 @@ fn queue_flush(context: &mut Context, args: Vec<String>) -> Result<()> {
 
 fn history(context: &mut Context, args: Vec<String>) -> Result<()> {
     let ([bot], args) = plain(context, args, ["bot"], &["limit", "before"], &[])?;
-    let mut request = Request::new("history.list").with("bot", bot);
-    for name in ["limit", "before"] {
-        if let Some(value) = args.value(name) {
-            let Ok(number) = value.parse::<u64>() else {
-                return usage(format!("--{name} needs a number"));
-            };
-            request = request.with(name, number);
-        }
-    }
+    let request = Request::new("history.list").with("bot", bot);
+    let request = numbers(request, &args, &[("limit", "limit"), ("before", "before")])?;
     context.show(&request, |body| {
         let lines = items(&body["entries"]).map(|e| {
             let message = &e["message"];
@@ -618,6 +640,121 @@ fn history(context: &mut Context, args: Vec<String>) -> Result<()> {
                 line.push_str(&format!("\t{}", word(&message["last_error"])));
             }
             line
+        });
+        or_else(lines.collect(), "no messages")
+    })
+}
+
+/// Adds options that are numbers under the names the request has for them.
+fn numbers(mut request: Request, args: &Args, names: &[(&str, &str)]) -> Result<Request> {
+    for (option, param) in names {
+        if let Some(value) = args.value(option) {
+            let Ok(number) = value.parse::<u64>() else {
+                return usage(format!("--{option} needs a number"));
+            };
+            request = request.with(param, number);
+        }
+    }
+    Ok(request)
+}
+
+// Rooms
+
+fn room_write(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
+    let create = op == "room.create";
+    let mut values = vec!["name", "default-host", "max-hops", "max-replies"];
+    if create {
+        values.push("member");
+    }
+    let ([id], args) = plain(context, args, ["id"], &values, &[])?;
+    let mut request = Request::new(op).with("id", id);
+    if let Some(name) = args.value("name") {
+        request = request.with("name", name);
+    }
+    if let Some(host) = args.value("default-host") {
+        request = request.with("default_host", Some(host).filter(|h| !h.is_empty()));
+    }
+    if create {
+        let members = args.values.iter().filter(|(name, _)| name == "member");
+        let members = members.flat_map(|(_, bots)| bots.split(',')).map(str::trim);
+        let members: Vec<&str> = members.filter(|bot| !bot.is_empty()).collect();
+        request = request.with("members", members);
+    }
+    let limits = [("max-hops", "max_hops"), ("max-replies", "max_replies_per_turn")];
+    let request = numbers(request, &args, &limits)?;
+    let done = if create { "created" } else { "updated" };
+    context.show(&request, |body| format!("{done} {}", room_line(&body["room"])))
+}
+
+fn room_list(context: &mut Context, args: Vec<String>) -> Result<()> {
+    plain(context, args, [], &[], &[])?;
+    context.show(&Request::new("room.list"), |body| {
+        let mut lines: Vec<String> = items(&body["rooms"]).map(room_line).collect();
+        for problem in items(&body["problems"]) {
+            lines.push(format!("{}\tbroken: {}", word(&problem["id"]), word(&problem["error"])));
+        }
+        or_else(lines, "no rooms; make one with herdr-botd room create <id> --member <bot>")
+    })
+}
+
+fn room_show(context: &mut Context, args: Vec<String>) -> Result<()> {
+    let ([id], _) = plain(context, args, ["id"], &[], &[])?;
+    context.show(&Request::new("room.show").with("id", id), |body| fields(&body["room"]))
+}
+
+fn room_delete(context: &mut Context, args: Vec<String>) -> Result<()> {
+    let ([id], _) = plain(context, args, ["id"], &[], &[])?;
+    let request = Request::new("room.delete").with("id", id);
+    context.show(&request, |body| format!("deleted {}", word(&body["deleted"])))
+}
+
+/// Joining, leaving and stopping.
+fn room_member(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
+    let ([room, bot], _) = plain(context, args, ["room", "bot"], &[], &[])?;
+    let request = Request::new(op).with("room", room).with("bot", bot.as_str());
+    context.show(&request, |body| {
+        let cancelled = items(&body["cancelled"]).count();
+        let mut line = match op {
+            "room.member.stop" => format!("stopped {bot}: {cancelled} cancelled"),
+            _ => room_line(&body["room"]),
+        };
+        if body["terminal"].is_object() {
+            line.push_str(&format!("; its terminal is {}", terminal(&body["terminal"])));
+        }
+        line
+    })
+}
+
+fn room_send(context: &mut Context, args: Vec<String>) -> Result<()> {
+    let values = ["client-id", "from", "hop", "turn-id"];
+    let (mut request, args) = message(context, args, "room.send", "room", &values, &[])?;
+    for (option, param) in [("from", "from"), ("turn-id", "turn_id")] {
+        if let Some(value) = args.value(option) {
+            request = request.with(param, value);
+        }
+    }
+    let request = numbers(request, &args, &[("hop", "hop")])?;
+    queue(context, &request, |body| {
+        let message = &body["message"];
+        let mut line = format!("{} {}", word(&message["message_id"]), reached(message));
+        if body["duplicate"] == true {
+            line.push_str(" (sent before)");
+        }
+        for name in items(&message["mentions"]["unknown"]) {
+            line.push_str(&format!("\n@{} is not a member", word(name)));
+        }
+        line
+    })
+}
+
+fn room_history(context: &mut Context, args: Vec<String>) -> Result<()> {
+    let ([room], args) = plain(context, args, ["room"], &["limit", "before"], &[])?;
+    let request = Request::new("room.history").with("room", room);
+    let request = numbers(request, &args, &[("limit", "limit"), ("before", "before")])?;
+    context.show(&request, |body| {
+        let lines = items(&body["messages"]).map(|m| {
+            let (at, from) = (word(&m["created_at"]), word(&m["from"]));
+            format!("{}\t{at}\t{from}: {}\t{}", m["seq"], brief(m), reached(m))
         });
         or_else(lines.collect(), "no messages")
     })
@@ -636,6 +773,34 @@ fn or_else(lines: Vec<String>, empty: &str) -> String {
 /// A string without its quotes; anything else as JSON.
 fn word(value: &Value) -> String {
     value.as_str().map_or_else(|| value.to_string(), str::to_owned)
+}
+
+/// An object, one field to a line.
+fn fields(object: &Value) -> String {
+    let fields = object.as_object().into_iter().flatten();
+    let lines = fields.map(|(key, value)| format!("{key}: {}", word(value)));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+fn room_line(room: &Value) -> String {
+    let members = items(&room["members"]).map(word).collect::<Vec<_>>().join(", ");
+    let members = if members.is_empty() { "nobody".into() } else { members };
+    format!("{}\t{}\t{members}", word(&room["id"]), word(&room["name"]))
+}
+
+/// Whom a room message went to, and how far it got.
+fn reached(message: &Value) -> String {
+    let targets = items(&message["targets"]).map(|t| {
+        let mut text = format!("{} {}", word(&t["bot"]), word(&t["state"]));
+        for key in ["reason", "last_error"] {
+            if t[key].is_string() {
+                text.push_str(&format!(" ({})", word(&t[key])));
+            }
+        }
+        text
+    });
+    let targets = targets.collect::<Vec<_>>().join(", ");
+    if targets.is_empty() { "to nobody".into() } else { format!("to {targets}") }
 }
 
 fn terminal(terminal: &Value) -> String {
@@ -696,15 +861,6 @@ mod tests {
         assert_eq!(args.rest.unwrap(), ["--name", "c"]);
         for bad in [&["--nope"][..], &["--name"], &["--now=1"]] {
             assert!(matches!(parse(bad), Err(Failure::Usage(_))), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn printed_commands_can_be_pasted() {
-        assert_eq!(quoted("--label"), "--label");
-        if cfg!(unix) {
-            assert_eq!(quoted("it's here"), r"'it'\''s here'");
-            assert_eq!(quoted(""), "''");
         }
     }
 }

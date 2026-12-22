@@ -1,7 +1,7 @@
-//! Crash-safe file replacement and the single-writer lock.
+//! Crash-safe file replacement, append-only logs, and the single-writer lock.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,6 +39,51 @@ pub fn sync_dir(dir: &Path) {
     }
     #[cfg(not(unix))]
     let _ = dir;
+}
+
+/// Adds one line to a log and syncs it. On an error the file is as it was.
+pub fn append_line(path: &Path, line: &[u8]) -> io::Result<()> {
+    let new = !path.exists();
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let before = file.metadata()?.len();
+    let line = [line, b"\n"].concat();
+    if let Err(e) = file.write_all(&line).and_then(|()| file.sync_data()) {
+        let _ = file.set_len(before);
+        return Err(e);
+    }
+    if let Some(dir) = path.parent().filter(|_| new) {
+        sync_dir(dir);
+    }
+    Ok(())
+}
+
+/// Reads a log's lines; a missing log has none. A last line cut short by a
+/// crash was never acknowledged and is dropped from the file. One that `read`
+/// refuses is skipped.
+pub fn read_lines(
+    path: &Path,
+    mut read: impl FnMut(&[u8]) -> serde_json::Result<()>,
+) -> io::Result<()> {
+    let file = match OpenOptions::new().read(true).write(true).open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        file => file?,
+    };
+    let mut reader = BufReader::new(&file);
+    let (mut line, mut whole, mut number) = (Vec::new(), 0u64, 0);
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        if line.last() != Some(&b'\n') {
+            file.set_len(whole)?;
+            file.sync_all()?;
+            break;
+        }
+        whole += line.len() as u64;
+        number += 1;
+        if let Err(e) = read(&line) {
+            eprintln!("herdr-botd: skipping {}:{number}: {e}", path.display());
+        }
+        line.clear();
+    }
+    Ok(())
 }
 
 /// An exclusive lock between processes. The OS drops it when the holder exits, however it ends.

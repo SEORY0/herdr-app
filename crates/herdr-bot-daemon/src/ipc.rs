@@ -84,7 +84,12 @@ impl Request {
     fn timeout(&self) -> Duration {
         let core = matches!(
             self.op.as_str(),
-            "bot.start" | "bot.status" | "bot.delete" | "queue.flush" | "core.status"
+            "bot.start"
+                | "bot.status"
+                | "bot.delete"
+                | "queue.flush"
+                | "room.member.stop"
+                | "core.status"
         );
         if core || self.params.get("deliver") == Some(&Value::Bool(true)) {
             Duration::from_secs(180)
