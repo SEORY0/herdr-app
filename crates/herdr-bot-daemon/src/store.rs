@@ -676,7 +676,13 @@ pub fn mark(message: &Message) -> String {
 /// The message that a prompt is, by its mark.
 pub fn marked_message(prompt: &str) -> Option<String> {
     let (id, rest) = prompt.rsplit_once(MARK)?.1.split_once(']')?;
-    (rest.trim().is_empty() && validate_message_id(id).is_ok()).then(|| id.to_owned())
+    // claude puts a longer paste into a tag of its own: `</pasted_content id="1a2b">` comes last then,
+    // and what the person had typed before it stands outside.
+    let rest = rest.trim();
+    let tag = rest.strip_prefix("</pasted_content").and_then(|rest| rest.strip_suffix('>'));
+    let alone = prompt.trim_start().starts_with("<pasted_content") && prompt.matches("<pasted_content").count() == 1;
+    let ends = rest.is_empty() || alone && tag.is_some_and(|inside| !inside.contains(['<', '>']));
+    (ends && validate_message_id(id).is_ok()).then(|| id.to_owned())
 }
 
 pub fn validate_text(text: &str) -> io::Result<()> {
