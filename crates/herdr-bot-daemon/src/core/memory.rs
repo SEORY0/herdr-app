@@ -91,7 +91,7 @@ impl CoreClient for MemoryCore {
             launch: launch.clone(),
             status: Status::Unknown,
             received: Vec::new(),
-            parent: None,
+            parent: launch.parent.clone(),
         };
         state.terminals.insert(address.clone(), terminal);
         Ok(address)
@@ -116,7 +116,13 @@ impl CoreClient for MemoryCore {
     }
 
     fn kill(&self, address: &str) -> Result<(), CoreError> {
-        self.up()?.terminals.remove(address);
+        let mut state = self.up()?;
+        let mut ended = vec![address.to_owned()];
+        while let Some(address) = ended.pop() {
+            state.terminals.remove(&address);
+            let children = state.terminals.iter().filter(|(_, t)| t.parent.as_ref() == Some(&address) && !t.launch.outlive_parent);
+            ended.extend(children.map(|(address, _)| address.clone()));
+        }
         Ok(())
     }
 }

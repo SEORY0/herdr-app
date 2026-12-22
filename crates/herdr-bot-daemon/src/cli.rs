@@ -16,6 +16,8 @@ use herdr_bot_daemon::store::new_message_id;
 use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, daemon, ipc, replies, time};
 
 mod knowledge;
+mod mcp;
+mod tasks;
 
 const HELP: &str = "\
 herdr-botd: persistent bot daemon for the Herdr app fork.
@@ -99,7 +101,7 @@ Rooms
   room history <room> [--limit <n>] [--before <seq>]
                             messages with each delivery's state, oldest first
 
-%KNOWLEDGE%--json prints one JSON object with \"ok\"; on failure also \"error\" and \"code\".
+%MORE%--json prints one JSON object with \"ok\"; on failure also \"error\" and \"code\".
 Exit codes: 0 done, 1 failed, 2 wrong usage.
 
 Without a daemon, commands work on the files directly, and only `send --now`
@@ -316,7 +318,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     if ["help", "--help", "-h"].contains(&command.as_str())
         || args.iter().take_while(|a| *a != "--").any(asks_help)
     {
-        out(&HELP.replace("%KNOWLEDGE%", &format!("{}\n", knowledge::HELP)));
+        out(&HELP.replace("%MORE%", &format!("{}\n{}\n", knowledge::HELP, tasks::HELP)));
         return Ok(());
     }
     if ["version", "--version", "-V"].contains(&command.as_str()) {
@@ -339,7 +341,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         json,
         direct: Cell::new(false),
     };
-    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change"].contains(&command.as_str());
+    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change", "task"].contains(&command.as_str());
     let action = if group && !args.is_empty() { args.remove(0) } else { String::new() };
     let context = &mut context;
     match (command.as_str(), action.as_str()) {
@@ -373,6 +375,8 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("room", "send") => room_send(context, args),
         ("room", "history") => room_history(context, args),
         ("soul" | "memory" | "skill" | "change", _) => knowledge::run(context, &command, &action, args),
+        ("task", _) => tasks::run(context, &action, args),
+        ("mcp", _) => mcp::run(context, args),
         (_, "") if group => usage(format!("{command} needs a subcommand")),
         _ if group => usage(format!("unknown command \"{command} {action}\"")),
         _ => usage(format!("unknown argument {command:?}")),

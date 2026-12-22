@@ -1,0 +1,189 @@
+//! `mcp <bot>`: what a bot can do with the daemon, as MCP tools for its
+//! harness. JSON-RPC 2.0, one message a line; each call is one request to the daemon.
+
+use super::*;
+use std::io::BufRead;
+
+/// The newest protocol this was written against. Older ones differ in nothing used here.
+const PROTOCOL: &str = "2025-06-18";
+
+const INSTRUCTIONS: &str = "Tools of herdr-botd, the program that runs you as a bot. Use `task` to hand a long or separate \
+job to a subagent and go on; its report reaches you as a message, so do not wait or poll for it.";
+
+pub(super) fn run(context: &mut Context, args: Vec<String>) -> Result<()> {
+    let ([bot], _) = plain(context, args, ["bot"], &[], &[])?;
+    let stdin = std::io::stdin().lock();
+    for line in stdin.lines() {
+        let line = line.map_err(|e| failed("io", e))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(answer) = answer(&line, |request| context.ask(request), &bot) {
+            let mut stdout = std::io::stdout().lock();
+            let sent = writeln!(stdout, "{answer}").and_then(|()| stdout.flush());
+            if sent.is_err() {
+                break; // the harness ended
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The answer to one message; none for a notification.
+fn answer(line: &str, ask: impl Fn(&Request) -> Result<Value>, bot: &str) -> Option<Value> {
+    let error = |id: Value, code: i32, message: String| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } });
+    let Ok(message) = serde_json::from_str::<Value>(line) else {
+        return Some(error(Value::Null, -32700, "not JSON".into()));
+    };
+    let id = message.get("id").filter(|id| !id.is_null())?.clone();
+    let params = &message["params"];
+    let result = match message["method"].as_str() {
+        Some("initialize") => json!({
+            "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "herdr", "title": "Herdr", "version": VERSION },
+            "instructions": INSTRUCTIONS,
+        }),
+        Some("ping") => json!({}),
+        Some("tools/list") => json!({ "tools": tools() }),
+        Some("tools/call") => {
+            let name = params["name"].as_str().unwrap_or_default();
+            let Some(request) = request(name, &params["arguments"], bot) else {
+                return Some(error(id, -32602, format!("unknown tool {name:?}")));
+            };
+            let (text, failed) = match ask(&request) {
+                Ok(body) => (said(name, &body), false),
+                // For the model to read, not a protocol error.
+                Err(Failure::Usage(e) | Failure::Failed(_, e)) => (e, true),
+            };
+            json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+        }
+        Some(method) => return Some(error(id, -32601, format!("unknown method {method:?}"))),
+        // An answer to something never asked.
+        None => return None,
+    };
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn tools() -> Value {
+    let text = |description: &str| json!({ "type": "string", "description": description });
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        json!({
+            "name": name, "description": description,
+            "inputSchema": { "type": "object", "properties": properties, "required": required, "additionalProperties": false },
+        })
+    };
+    let id = text("The subagent's id, as task returned it");
+    json!([
+        tool(
+            "task",
+            "Start a subagent: another agent in a terminal of its own that does one job in the background. It knows nothing of this \
+             conversation, so put everything it needs in the prompt. Returns at once; its report comes as a message.",
+            json!({
+                "prompt": text("The whole job"),
+                "description": text("What it is about, in a few words"),
+                "model": text("Another model than yours"),
+                "working_directory": text("An absolute folder, if not yours"),
+                "outlive_parent": { "type": "boolean", "description": "Let it go on if your own terminal ends" },
+            }),
+            &["prompt", "description"]
+        ),
+        tool("check_subagent", "How one of your subagents is doing, or all of them that are under way.", json!({ "id": id }), &[]),
+        tool("stop_subagent", "End one of your subagents.", json!({ "id": id }), &["id"]),
+        tool(
+            "remember",
+            "Suggest one fact for your long-term memory, which you see in every conversation. The person may have to accept it. No passwords, keys or private numbers.",
+            json!({ "fact": text("One line") }),
+            &["fact"]
+        ),
+        tool("read_skill", "Read one of your skills before doing the job it is for.", json!({ "name": text("The skill's name") }), &["name"]),
+    ])
+}
+
+fn request(tool: &str, given: &Value, bot: &str) -> Option<Request> {
+    // A wrong type goes through, for the daemon to name.
+    let pass = |mut request: Request, names: &[(&str, &str)]| {
+        for (name, param) in names {
+            if let Some(value) = given.get(*name).filter(|v| !v.is_null()) {
+                request = request.with(param, value.clone());
+            }
+        }
+        request
+    };
+    Some(match tool {
+        "task" => {
+            let names = [
+                ("prompt", "text"), ("description", "title"), ("model", "model"),
+                ("working_directory", "working_directory"), ("outlive_parent", "outlive_parent"),
+            ];
+            by_caller(pass(Request::new("task.start").with("bot", bot), &names))
+        }
+        "check_subagent" if given["id"].is_string() => pass(Request::new("task.show"), &[("id", "id")]),
+        "check_subagent" => Request::new("task.list").with("bot", bot),
+        "stop_subagent" => by_caller(pass(Request::new("task.stop"), &[("id", "id")])),
+        "remember" => pass(Request::new("memory.propose").with("bot", bot), &[("fact", "add")]),
+        "read_skill" => pass(Request::new("skill.show").with("bot", bot), &[("name", "name")]),
+        _ => return None,
+    })
+}
+
+fn said(tool: &str, body: &Value) -> String {
+    match tool {
+        "task" => format!(
+            "Started subagent {}. Its report will reach you as a message when it is over; go on with something else or end your turn.",
+            word(&body["task"]["id"])
+        ),
+        "remember" if body["change"]["state"] == "pending" => "Suggested. The person decides whether to keep it.".into(),
+        "remember" => "Remembered.".into(),
+        "read_skill" => word(&body["text"]),
+        _ => format!("{body:#}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(message: Value) -> Option<Value> {
+        let ask = |request: &Request| match request.op.as_str() {
+            "task.start" => Ok(json!({ "task": { "id": "s-1" }, "asked": request.params })),
+            "skill.show" => Err(Failure::Failed("not_found".into(), "no such skill".into())),
+            _ => Ok(json!({ "op": request.op, "params": request.params })),
+        };
+        answer(&message.to_string(), ask, "ada")
+    }
+
+    #[test]
+    fn a_harness_can_shake_hands_and_list_the_tools() {
+        let hello = call(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})).unwrap();
+        assert_eq!(hello["result"]["protocolVersion"], "2025-03-26");
+        assert!(hello["result"]["capabilities"]["tools"].is_object());
+        assert_eq!(call(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})), None);
+        let list = call(json!({"jsonrpc": "2.0", "id": "x", "method": "tools/list"})).unwrap();
+        assert_eq!(list["id"], "x");
+        let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["task", "check_subagent", "stop_subagent", "remember", "read_skill"]);
+        assert_eq!(call(json!({"id": 1, "method": "resources/list"})).unwrap()["error"]["code"], -32601);
+        assert_eq!(answer("{", |_| Ok(json!({})), "ada").unwrap()["error"]["code"], -32700);
+    }
+
+    #[test]
+    fn calls_become_requests_for_this_bot() {
+        let tool = |name: &str, arguments: Value| {
+            call(json!({"id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})).unwrap()
+        };
+        let text = |answer: &Value| answer["result"]["content"][0]["text"].as_str().unwrap().to_owned();
+        let started = tool("task", json!({"prompt": "Do it", "description": "It"}));
+        assert_eq!(started["result"]["isError"], false);
+        assert!(text(&started).contains("s-1"));
+        let listed: Value = serde_json::from_str(&text(&tool("check_subagent", json!({})))).unwrap();
+        assert_eq!(listed, json!({"op": "task.list", "params": {"bot": "ada"}}));
+        // It cannot speak for another bot.
+        let kept: Value = serde_json::from_str(&text(&tool("stop_subagent", json!({"id": "s-2", "bot": "bob"})))).unwrap();
+        assert_eq!(kept["params"]["id"], "s-2");
+        assert!(kept["params"].get("bot").is_none());
+        let failed = tool("read_skill", json!({"name": "x"}));
+        assert_eq!((text(&failed).as_str(), &failed["result"]["isError"]), ("no such skill", &json!(true)));
+        assert_eq!(tool("rm", json!({}))["error"]["code"], -32602);
+    }
+}

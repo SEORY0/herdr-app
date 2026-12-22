@@ -11,6 +11,8 @@ pub mod memory;
 
 /// `herdr.bot=<id>` marks a bot's terminal.
 pub const BOT_LABEL: &str = "herdr.bot";
+/// `herdr.task=<id>` marks a subagent's terminal.
+pub const TASK_LABEL: &str = "herdr.task";
 /// Terminals a client starts begin as seen (docs/labels.md).
 pub const SEEN_LABEL: &str = "herdr.seen";
 /// `herdr.botd=<instance>` marks the daemon's own terminal.
@@ -63,12 +65,17 @@ pub struct TerminalRecord {
     pub parent: Option<String>,
 }
 
-/// A program to start in a terminal of its own that is kept and has no parent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A program to start in a terminal of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     pub labels: BTreeMap<String, String>,
+    /// Core brings the terminal back after a crash or reboot.
+    pub keep: bool,
+    /// The terminal it belongs to, and ends with unless it outlives that.
+    pub parent: Option<String>,
+    pub outlive_parent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

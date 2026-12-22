@@ -40,6 +40,8 @@ pub fn launch(home: &BotHome, exe: &Path, hc: Option<&Path>) -> Launch {
         argv,
         cwd: home.root().to_path_buf(),
         labels: [(DAEMON_LABEL.to_owned(), home.instance_id())].into(),
+        keep: true,
+        ..Default::default()
     }
 }
 

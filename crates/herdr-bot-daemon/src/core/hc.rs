@@ -6,7 +6,8 @@
 //! | probe | `hc --version`, `hc server status --json` |
 //! | find | `hc ls --json --label <key>=<value>` |
 //! | get | `hc get --json <terminal>` |
-//! | start | `hc run --json --bg --keep --no-parent --no-notify --cwd <dir> --label ... -- <argv>` |
+//! | start | `hc run --json --bg [--keep] --no-parent --no-notify --cwd <dir> --label ... -- <argv>`, |
+//! | | or with `--parent <terminal> [--outlive-parent]` |
 //! | send | `hc send --json [--if idle] -- <terminal> <text>` |
 //! | kill | `hc kill --json <terminal>` |
 
@@ -130,17 +131,20 @@ impl CoreClient for HcCli {
 /// `hc run` for a launch. `--no-parent`: started from the daemon's own
 /// terminal, bots would otherwise end with it.
 pub fn run_args(launch: &Launch) -> Vec<OsString> {
-    let flags = [
-        "run",
-        "--json",
-        "--bg",
-        "--keep",
-        "--no-parent",
-        "--no-notify",
-        "--cwd",
-    ];
-    let mut args: Vec<OsString> = flags.map(OsString::from).into();
-    args.push(launch.cwd.clone().into());
+    let mut args: Vec<OsString> = ["run", "--json", "--bg"].map(OsString::from).into();
+    if launch.keep {
+        args.push("--keep".into());
+    }
+    match &launch.parent {
+        Some(parent) => {
+            args.extend(["--parent".into(), parent.into()]);
+            if launch.outlive_parent {
+                args.push("--outlive-parent".into());
+            }
+        }
+        None => args.push("--no-parent".into()),
+    }
+    args.extend(["--no-notify".into(), "--cwd".into(), launch.cwd.clone().into()]);
     for (key, value) in &launch.labels {
         args.extend(["--label".into(), format!("{key}={value}").into()]);
     }
@@ -322,6 +326,8 @@ mod tests {
             argv: vec!["claude".into(), "--model".into(), "opus".into()],
             cwd: "/work".into(),
             labels: [("herdr.bot".to_owned(), "a".to_owned())].into(),
+            keep: true,
+            ..Default::default()
         };
         assert_eq!(
             run_args(&launch),
@@ -330,6 +336,10 @@ mod tests {
                 "--label", "herdr.bot=a", "--", "claude", "--model", "opus"
             ]
         );
+        let mut child = Launch { parent: Some("t3".into()), keep: false, labels: Default::default(), ..launch };
+        assert_eq!(run_args(&child)[..8], ["run", "--json", "--bg", "--parent", "t3", "--no-notify", "--cwd", "/work"]);
+        child.outlive_parent = true;
+        assert_eq!(run_args(&child)[3..6], ["--parent", "t3", "--outlive-parent"]);
     }
 
     #[test]
@@ -416,7 +426,7 @@ esac
         let launch = Launch {
             argv: vec!["claude".into()],
             cwd: "/".into(),
-            labels: Default::default(),
+            ..Default::default()
         };
         assert_eq!(hc.start(&launch).unwrap(), "t4");
         assert_eq!(
