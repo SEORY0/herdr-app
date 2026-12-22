@@ -544,8 +544,11 @@ impl Service {
     pub(super) fn routines_all(self: &Arc<Self>, stop: &Arc<AtomicBool>) {
         self.watch(stop);
         let untold = {
-            let routines = &self.store().routines;
-            routines.all().any(|r| r.state == RoutineState::Proposed && !r.told) || routines.all_runs().any(|run| run.tell)
+            let store = self.store();
+            let routines = &store.routines;
+            routines.all().any(|r| r.state == RoutineState::Proposed && !r.told)
+                || routines.all_runs().any(|run| run.tell)
+                || store.channels.outgoing().any(|o| for_the_person(o) && !o.told)
         };
         if untold && !self.tending.taken(NOTIFYING) {
             let service = Arc::clone(self);
