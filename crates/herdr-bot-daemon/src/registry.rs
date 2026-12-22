@@ -5,10 +5,11 @@
 use serde::Serialize;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 
 use crate::config::BotConfig;
 use crate::files::{sync_dir, write_atomic};
-use crate::paths::BotHome;
+use crate::paths::{BotHome, validate_bot_id};
 use crate::time;
 
 /// A bot directory whose `bot.json` cannot be used, and why.
@@ -94,24 +95,52 @@ pub fn move_to_trash(home: &BotHome, id: &str) -> io::Result<()> {
     }
     let trash = home.state_dir().join("trash");
     fs::create_dir_all(&trash)?;
-    fs::rename(home.bot(id)?.dir, trash.join(id))?;
+    // An earlier deletion of the same id may have left its directory behind.
+    let entry = (0u32..)
+        .map(|n| trash.join(format!("{id}.{n}")))
+        .find(|entry| !entry.exists())
+        .expect("a free name");
+    fs::rename(home.bot(id)?.dir, entry)?;
     sync_dir(home.root());
     write_index(home)
 }
 
-/// Bots whose deletion was committed but not finished.
+/// Bots whose deletion was committed but not finished. A bot created since may
+/// have the same id.
 pub fn trashed(home: &BotHome) -> io::Result<Vec<String>> {
-    match fs::read_dir(home.state_dir().join("trash")) {
-        Ok(entries) => entries
-            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-            .collect(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e),
-    }
+    let mut ids: Vec<_> = trash_entries(home)?.into_iter().map(|(id, _)| id).collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
 }
 
+/// Removes every trashed directory of this id.
 pub fn empty_trash(home: &BotHome, id: &str) -> io::Result<()> {
-    fs::remove_dir_all(home.state_dir().join("trash").join(id))
+    for (trashed, path) in trash_entries(home)? {
+        if trashed == id {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Directories are named `<id>.<n>`, or just `<id>` by earlier builds. Ids have no dots.
+fn trash_entries(home: &BotHome) -> io::Result<Vec<(String, PathBuf)>> {
+    let entries = match fs::read_dir(home.state_dir().join("trash")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let id = name.split('.').next().unwrap_or_default();
+        if validate_bot_id(id).is_ok() {
+            found.push((id.to_owned(), entry.path()));
+        }
+    }
+    Ok(found)
 }
 
 /// `.state/index.json`: a summary for readers that only want names. Derived; never read back.
@@ -179,6 +208,22 @@ mod tests {
         assert_eq!(load(&home, "b").unwrap_err().kind(), io::ErrorKind::NotFound);
         let index = fs::read_to_string(home.state_dir().join("index.json")).unwrap();
         assert!(index.contains("\"a\"") && !index.contains("Bumble"), "{index}");
+    }
+
+    #[test]
+    fn an_id_can_be_trashed_again_before_the_trash_is_emptied() {
+        let (_tmp, home) = home();
+        // As an earlier build named it.
+        fs::create_dir_all(home.state_dir().join("trash").join("a")).unwrap();
+        for _ in 0..2 {
+            create(&home, BotConfig::new("a", "A").unwrap(), 1).unwrap();
+            move_to_trash(&home, "a").unwrap();
+        }
+        create(&home, BotConfig::new("ab", "Ab").unwrap(), 1).unwrap();
+        move_to_trash(&home, "ab").unwrap();
+        assert_eq!(trashed(&home).unwrap(), ["a", "ab"]);
+        empty_trash(&home, "a").unwrap();
+        assert_eq!(trashed(&home).unwrap(), ["ab"]);
     }
 
     #[test]

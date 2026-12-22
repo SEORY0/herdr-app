@@ -10,7 +10,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::core::CoreClient;
 use crate::paths::BotHome;
@@ -18,6 +18,9 @@ use crate::service::{Service, ServiceOptions};
 
 /// Far above the largest message; a longer request is cut off and refused.
 const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
+/// How long a starting daemon waits for the store. A command that runs without
+/// a daemon owns it to its end, which can take several slow hc calls.
+pub const STORE_WAIT: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
@@ -147,8 +150,35 @@ pub fn serve(
     if daemon_running(home) {
         return Err(already_serving(home));
     }
-    let service = Service::open(home, core, ServiceOptions::default())?;
+    let service = open_when_free(home, core, &stop, STORE_WAIT)?;
     serve_service(Arc::new(service), stop)
+}
+
+/// Opens the store once its owner is done, unless that is another daemon.
+fn open_when_free(
+    home: &BotHome,
+    core: Arc<dyn CoreClient>,
+    stop: &AtomicBool,
+    wait: Duration,
+) -> io::Result<Service> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let options = ServiceOptions {
+            lock_wait: Duration::from_secs(1).min(wait),
+            ..Default::default()
+        };
+        match Service::open(home, core.clone(), options) {
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
+                if daemon_running(home) {
+                    return Err(already_serving(home));
+                }
+                if Instant::now() >= deadline || stop.load(Ordering::Relaxed) {
+                    return Err(e);
+                }
+            }
+            opened => return opened,
+        }
+    }
 }
 
 /// Answers requests and delivers queued messages until `stop`.
@@ -225,14 +255,14 @@ fn call_raw(home: &BotHome, line: &str, timeout: Duration) -> io::Result<String>
     }
 }
 
-fn serve_connection<S: io::Read + Write>(stream: &mut S, service: &Service) {
+fn serve_connection<S: io::Read + Write>(stream: &mut S, service: &Arc<Service>) {
     let mut reader = BufReader::new(io::Read::take(stream, MAX_REQUEST_BYTES));
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
         return;
     }
     let response = match parse_request(&line) {
-        Ok(request) => service.handle(&request),
+        Ok(request) => service.handle_served(&request),
         Err(error) => Response::err("bad_request", error),
     };
     let stream = reader.into_inner().into_inner();
@@ -325,8 +355,10 @@ fn serve_localhost(service: &Arc<Service>, stop: Arc<AtomicBool>) -> io::Result<
 
 #[cfg(windows)]
 fn call_windows(home: &BotHome, line: &str, timeout: Duration) -> io::Result<String> {
-    match call_named_pipe(&home.pipe_name(), line) {
+    match call_named_pipe(&home.pipe_name(), line, timeout) {
         Ok(reply) => Ok(reply),
+        // The daemon has the request: asking again elsewhere could repeat it.
+        Err(pipe_error) if pipe_error.kind() == io::ErrorKind::TimedOut => Err(pipe_error),
         Err(pipe_error) => {
             let Some(port) = read_port_file(home) else {
                 return Err(pipe_error);
@@ -385,7 +417,7 @@ fn create_named_pipe_instance(
 }
 
 #[cfg(windows)]
-fn serve_named_pipe_client(mut file: std::fs::File, service: &Service) {
+fn serve_named_pipe_client(mut file: std::fs::File, service: &Arc<Service>) {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
     use windows_sys::Win32::System::Pipes::DisconnectNamedPipe;
@@ -464,10 +496,10 @@ fn serve_named_pipe(
 }
 
 #[cfg(windows)]
-fn call_named_pipe(name: &str, line: &str) -> io::Result<String> {
-    let start = std::time::Instant::now();
+fn call_named_pipe(name: &str, line: &str, timeout: Duration) -> io::Result<String> {
+    let start = Instant::now();
     loop {
-        match call_named_pipe_once(name, line) {
+        match call_named_pipe_once(name, line, start + timeout) {
             Ok(reply) => return Ok(reply),
             Err(error)
                 if start.elapsed() < Duration::from_secs(3)
@@ -487,27 +519,138 @@ fn call_named_pipe(name: &str, line: &str) -> io::Result<String> {
 }
 
 #[cfg(windows)]
-fn call_named_pipe_once(name: &str, line: &str) -> io::Result<String> {
-    let mut file = match std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(name)
-    {
-        Ok(file) => file,
+fn call_named_pipe_once(name: &str, line: &str, deadline: Instant) -> io::Result<String> {
+    let mut pipe = match PipeClient::open(name, deadline) {
+        Ok(pipe) => pipe,
         Err(error) if error.raw_os_error() == Some(231) => {
             wait_named_pipe(name, 3000);
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(name)?
+            PipeClient::open(name, deadline)?
         }
         Err(error) => return Err(error),
     };
-    writeln!(file, "{line}")?;
-    file.flush()?;
+    writeln!(pipe, "{line}")?;
     let mut reply = String::new();
-    BufReader::new(file).read_line(&mut reply)?;
+    BufReader::new(pipe).read_line(&mut reply)?;
     Ok(reply)
+}
+
+/// The client's end of the pipe. Pipes have no timeouts of their own, so each
+/// read and write is overlapped and canceled at the deadline.
+#[cfg(windows)]
+struct PipeClient {
+    file: std::fs::File,
+    deadline: Instant,
+}
+
+#[cfg(windows)]
+impl PipeClient {
+    fn open(name: &str, deadline: Instant) -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .open(name)?;
+        Ok(Self { file, deadline })
+    }
+
+    /// Runs one ReadFile or WriteFile to its end. It never returns while the
+    /// system may still use the buffer or the OVERLAPPED.
+    fn transfer(
+        &self,
+        start: impl FnOnce(
+            windows_sys::Win32::Foundation::HANDLE,
+            *mut windows_sys::Win32::System::IO::OVERLAPPED,
+        ) -> windows_sys::core::BOOL,
+    ) -> io::Result<usize> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::IO::{
+            CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED,
+        };
+
+        let handle = self.file.as_raw_handle() as _;
+        // Without an event the waits below use the handle itself, which is
+        // enough for one operation at a time.
+        let mut state: OVERLAPPED = unsafe { std::mem::zeroed() };
+        let overlapped = &raw mut state;
+        if start(handle, overlapped) == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                return Err(error);
+            }
+        }
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        let left = left.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+        let mut count = 0;
+        if unsafe { GetOverlappedResultEx(handle, overlapped, &mut count, left, 0) } != 0 {
+            return Ok(count as usize);
+        }
+        let error = io::Error::last_os_error();
+        let code = error.raw_os_error().unwrap_or_default() as u32;
+        if code != WAIT_TIMEOUT && code != ERROR_IO_INCOMPLETE {
+            return Err(error);
+        }
+        // It may still finish just before the cancel; otherwise wait for its end.
+        let finished = unsafe {
+            CancelIoEx(handle, overlapped);
+            GetOverlappedResult(handle, overlapped, &mut count, 1)
+        };
+        if finished != 0 {
+            return Ok(count as usize);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "herdr-botd did not answer in time",
+        ))
+    }
+}
+
+#[cfg(windows)]
+impl io::Read for PipeClient {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        use windows_sys::Win32::Storage::FileSystem::ReadFile;
+
+        let length = buffer.len().min(u32::MAX as usize) as u32;
+        let read = self.transfer(|handle, overlapped| unsafe {
+            ReadFile(
+                handle,
+                buffer.as_mut_ptr().cast(),
+                length,
+                std::ptr::null_mut(),
+                overlapped,
+            )
+        });
+        match read {
+            // The server closed its end.
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(0),
+            read => read,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Write for PipeClient {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
+
+        let length = buffer.len().min(u32::MAX as usize) as u32;
+        self.transfer(|handle, overlapped| unsafe {
+            WriteFile(
+                handle,
+                buffer.as_ptr().cast(),
+                length,
+                std::ptr::null_mut(),
+                overlapped,
+            )
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -543,7 +686,6 @@ mod tests {
     use crate::core::memory::MemoryCore;
     use std::sync::atomic::AtomicBool;
     use std::thread;
-    use std::time::Instant;
 
     #[test]
     fn parse_request_accepts_op_and_shorthand() {
@@ -555,6 +697,37 @@ mod tests {
         for bad in ["not-json", "{}", "[]", r#"{"op":1}"#] {
             assert!(parse_request(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_starting_daemon_waits_for_the_store_but_not_forever() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = BotHome::at(tmp.path()).unwrap();
+        let core: Arc<dyn CoreClient> = Arc::new(MemoryCore::default());
+        let stop = AtomicBool::new(false);
+        let command = Service::open(&home, core.clone(), ServiceOptions::default()).unwrap();
+        let short = Duration::from_millis(50);
+        let refused = open_when_free(&home, core.clone(), &stop, short).err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::ResourceBusy);
+        let command = thread::spawn(move || {
+            // Longer than one round of waiting.
+            thread::sleep(Duration::from_millis(1300));
+            drop(command);
+        });
+        assert!(open_when_free(&home, core, &stop, Duration::from_secs(20)).is_ok());
+        command.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_silent_pipe_server_times_out() {
+        let name = format!(r"\\.\pipe\herdr-botd-test-silent-{}", std::process::id());
+        let server = create_named_pipe_instance(&wide(&name), true).unwrap();
+        let start = Instant::now();
+        let error = call_named_pipe(&name, "{}", Duration::from_millis(200)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(server) };
     }
 
     #[test]

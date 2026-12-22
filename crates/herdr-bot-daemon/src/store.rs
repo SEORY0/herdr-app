@@ -153,7 +153,11 @@ impl Store {
             _lock: lock,
         };
         for id in registry::trashed(home)? {
-            store.remove_bot(&id)?;
+            // The log of an id in use again is the new bot's: creating it
+            // dropped the old one (see `finish_deletion`).
+            if !registry::exists(home, &id)? {
+                store.remove_bot(&id)?;
+            }
             registry::empty_trash(home, &id)?;
         }
         for entry in fs::read_dir(state.join("messages"))? {
@@ -168,6 +172,11 @@ impl Store {
         }
         store.recover(now)?;
         Ok(Some(store))
+    }
+
+    /// Whether some process owns the store of `home` now.
+    pub fn in_use(home: &BotHome) -> bool {
+        matches!(FileLock::try_acquire(&home.state_dir().join("lock")), Ok(None))
     }
 
     fn path(&self, bot: &str) -> PathBuf {
@@ -383,6 +392,18 @@ impl Store {
         }
         entries.drain(..entries.len().saturating_sub(limit));
         Ok(entries)
+    }
+
+    /// Before an id is used again: drops what a deletion that failed halfway left of it.
+    pub fn finish_deletion(&mut self, bot: &str) -> io::Result<()> {
+        // A log beside a live bot is that bot's own, whatever is in the trash.
+        let live = registry::exists(&self.home, bot)?;
+        if !live && registry::trashed(&self.home)?.iter().any(|id| id == bot) {
+            self.remove_bot(bot)?;
+            // Only the log could reach the new bot. Opening the store tries the rest again.
+            let _ = registry::empty_trash(&self.home, bot);
+        }
+        Ok(())
     }
 
     pub fn remove_bot(&mut self, bot: &str) -> io::Result<()> {
@@ -619,6 +640,22 @@ mod tests {
         let store = open(&home);
         assert!(store.messages("a").is_empty());
         assert!(!store.path("a").exists());
+        assert!(registry::trashed(&home).unwrap().is_empty());
+    }
+
+    #[test]
+    fn leftover_trash_does_not_touch_a_bot_created_since() {
+        let (_tmp, home) = home();
+        let mut store = open(&home);
+        let config = crate::BotConfig::new("a", "A").unwrap();
+        registry::create(&home, config.clone(), 1).unwrap();
+        registry::move_to_trash(&home, "a").unwrap();
+        registry::create(&home, config, 2).unwrap();
+        store.enqueue(message("for the new one", None), 2).unwrap();
+        drop(store);
+        let store = open(&home);
+        assert_eq!(store.head("a").unwrap().text, "for the new one");
+        assert!(registry::exists(&home, "a").unwrap());
         assert!(registry::trashed(&home).unwrap().is_empty());
     }
 

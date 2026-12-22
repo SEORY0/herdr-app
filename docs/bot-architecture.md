@@ -81,7 +81,11 @@ compacted, because old idempotency keys must stay known.
 One process owns the store. The daemon holds the lock while it runs and the CLI goes
 through it. If no daemon listens, the CLI takes the same lock and runs the same code for
 one command; commands running at once wait for each other (up to 5 seconds). If a daemon starts in
-between, the CLI notices the lock and asks the daemon instead.
+between, the CLI notices the lock and asks the daemon instead. A starting daemon waits up to
+5 minutes for such a command to end, and `core ensure` waits with it.
+
+A deletion first moves the bot's directory to `trash/`, then removes its log. One that was cut short is
+finished when the store opens, or before a bot with the same id is created.
 
 ### Delivery
 
@@ -96,6 +100,9 @@ States: `queued` → `delivering` → `delivered` or `failed`.
 - A failed attempt is retried after 2, 4, 8 and 16 seconds; the fifth failure is final.
 - When core is unavailable or refuses without typing, the message stays queued and no attempt is counted.
 - A bot without a terminal gets one started. A program that ends before it is ready counts as a failed attempt.
+- `queue flush` tries all bots at once and skips backoffs. The daemon answers after at most 2 minutes:
+  a bot whose delivery is still under way is reported as `busy`, and the delivery goes on. Without a
+  daemon the command waits for all of them.
 - After a restart, messages found in `delivering` are queued again.
 
 Two limits come with this. Delivery is at least once: if the daemon dies, or hc does not
@@ -165,6 +172,8 @@ herdr-botd history ada --json
 usage. `herdr-botd --help` lists everything.
 
 `bot delete` removes the directory, queue and history. The terminal keeps running unless `--kill`.
+A delivery under way ends first, so that its prompt cannot reach a new bot with the same id. If that takes
+more than 2 minutes, the command fails with `busy` and the bot stays; `--kill` cuts the delivery short.
 
 ## Roadmap
 

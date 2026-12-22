@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::core::{CoreClient, CoreError, DAEMON_LABEL, Launch};
 use crate::ipc;
 use crate::paths::BotHome;
+use crate::store::Store;
 
 /// How long a daemon gets to answer after its start.
 pub const START_WAIT: Duration = Duration::from_secs(10);
@@ -81,7 +82,7 @@ pub fn ensure(
     }
     home.ensure().map_err(|e| CoreError::Failed(e.to_string()))?;
     let address = core.start(launch)?;
-    if !answers(home, wait) {
+    if !comes_up(home, wait) {
         return Err(CoreError::Failed(format!(
             "started the daemon in {address}, but it does not answer; see hc read {address}"
         )));
@@ -90,6 +91,22 @@ pub fn ensure(
         started: true,
         terminal: Some(address),
     })
+}
+
+/// Like [`answers`], but a new daemon first waits for a command that owns the
+/// store, and so does this.
+fn comes_up(home: &BotHome, wait: Duration) -> bool {
+    let limit = Instant::now() + ipc::STORE_WAIT;
+    loop {
+        let busy = Store::in_use(home);
+        if answers(home, wait) {
+            return true;
+        }
+        // Freed only during this round: the daemon gets another one.
+        if Instant::now() >= limit || !(busy || Store::in_use(home)) {
+            return false;
+        }
+    }
 }
 
 fn answers(home: &BotHome, wait: Duration) -> bool {
@@ -127,6 +144,29 @@ mod tests {
             let state = core.state();
             assert_eq!(state.terminals.keys().collect::<Vec<_>>(), [expected]);
         }
+    }
+
+    #[test]
+    fn waits_for_a_daemon_that_waits_for_the_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = BotHome::at(tmp.path()).unwrap();
+        let command = Store::try_open(&home, 0).unwrap().unwrap();
+        let core = Arc::new(MemoryCore::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let (home, core, stop) = (home.clone(), core.clone(), stop.clone());
+            thread::spawn(move || ipc::serve(&home, core, stop))
+        };
+        let done = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1200));
+            drop(command);
+        });
+        let launch = launch(&home, Path::new("/bin/herdr-botd"), None);
+        let ensured = ensure(&home, &*core, &launch, false, Duration::from_millis(500)).unwrap();
+        assert!(ensured.started);
+        done.join().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        server.join().unwrap().unwrap();
     }
 
     #[test]

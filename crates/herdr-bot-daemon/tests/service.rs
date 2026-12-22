@@ -11,7 +11,7 @@ use herdr_bot_daemon::core::{
     BOT_LABEL, CoreClient, CoreError, CoreInfo, Launch, SEEN_LABEL, Status, Terminal,
 };
 use herdr_bot_daemon::service::RetryPolicy;
-use herdr_bot_daemon::{BotHome, Request, Service, ServiceOptions, ipc};
+use herdr_bot_daemon::{BotHome, Request, Service, ServiceOptions, ipc, registry};
 use serde_json::{Value, json};
 
 struct Rig {
@@ -51,6 +51,7 @@ impl Rig {
             flush_interval: Duration::from_millis(10),
             clock: Box::new(move || clock.load(Ordering::Relaxed)),
             lock_wait: Duration::from_secs(5),
+            delivery_wait: Duration::from_secs(10),
         }
     }
 
@@ -136,8 +137,10 @@ fn bots_are_created_shown_updated_and_deleted() {
     assert_eq!(updated["name"], "Ada");
     assert_eq!(updated["labels"], json!({"tier": "1", "x": "y"}));
     assert!(updated["updated_at"].as_str() > updated["created_at"].as_str());
-    let reserved = json!({"id": "a", "labels": {"herdr.bot": "z"}});
-    assert_eq!(rig.ask("bot.update", reserved), Err("invalid".into()));
+    for label in ["herdr.bot", "herdr.seen", "herdr.botd"] {
+        let reserved = json!({"id": "a", "labels": {label: "z"}});
+        assert_eq!(rig.ask("bot.update", reserved), Err("invalid".into()), "{label}");
+    }
 
     rig.send("hi");
     let list = rig.ok("bot.list", json!({}));
@@ -359,26 +362,175 @@ impl CoreClient for SlowCore {
     }
 }
 
+impl Rig {
+    /// The same bots behind a [`SlowCore`]: a receiver that hears of each send,
+    /// and a sender that lets one go on.
+    fn slow(
+        &mut self,
+        delivery_wait: Duration,
+    ) -> (Service, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, enters) = mpsc::channel();
+        let (go, release) = mpsc::channel();
+        let slow = SlowCore {
+            inner: self.core.clone(),
+            entered,
+            release: std::sync::Mutex::new(release),
+        };
+        self.service = None;
+        let options = ServiceOptions {
+            delivery_wait,
+            ..self.options()
+        };
+        let service = Service::open(&home(self.tmp.path()), Arc::new(slow), options);
+        (service.unwrap(), enters, go)
+    }
+
+    /// Bots `a` and `b`, idle in `t1` and `t2`, with a message each.
+    fn with_two_waiting() -> Self {
+        let rig = Self::with_bot(Status::Idle);
+        rig.ok("bot.create", json!({"id": "b"}));
+        rig.ok("bot.start", json!({"id": "b"}));
+        rig.core.set_status("t2", Status::Idle);
+        for bot in ["a", "b"] {
+            rig.ok("message.send", json!({"bot": bot, "text": "hi"}));
+        }
+        rig
+    }
+}
+
+const LONG: Duration = Duration::from_secs(10);
+
+#[test]
+fn deleting_waits_for_the_delivery_under_way() {
+    let mut rig = Rig::with_bot(Status::Idle);
+    rig.send("for the old one");
+    rig.send("never typed");
+    let (service, enters, go) = rig.slow(LONG);
+    thread::scope(|scope| {
+        let delivery = scope.spawn(|| service.flush_bot("a", false).unwrap());
+        enters.recv_timeout(LONG).unwrap();
+        let delete = scope.spawn(|| ask(&service, "bot.delete", json!({"id": "a"})));
+        thread::sleep(Duration::from_millis(100));
+        assert!(!delete.is_finished());
+        assert_eq!(ask(&service, "bot.create", json!({"id": "a"})), Err("already_exists".into()));
+        go.send(()).unwrap();
+        assert_eq!(json!(delivery.join().unwrap().outcome), "delivered");
+        delete.join().unwrap().unwrap();
+    });
+    // The new bot finds the old terminal, but nothing of the old bot goes there.
+    ask(&service, "bot.create", json!({"id": "a"})).unwrap();
+    rig.core.set_status("t1", Status::Idle);
+    assert_eq!(json!(service.flush_bot("a", true).unwrap().outcome), "empty");
+    assert_eq!(rig.core.received("t1"), ["for the old one"]);
+    let history = ask(&service, "history.list", json!({"bot": "a"})).unwrap();
+    assert_eq!(history["entries"], json!([]));
+}
+
+#[test]
+fn deleting_gives_up_on_a_delivery_that_does_not_end() {
+    let mut rig = Rig::with_bot(Status::Idle);
+    rig.send("hi");
+    let (service, enters, go) = rig.slow(Duration::from_millis(50));
+    thread::scope(|scope| {
+        let delivery = scope.spawn(|| service.flush_bot("a", false).unwrap());
+        enters.recv_timeout(LONG).unwrap();
+        assert_eq!(ask(&service, "bot.delete", json!({"id": "a"})), Err("busy".into()));
+        assert!(ask(&service, "bot.show", json!({"id": "a"})).is_ok());
+        go.send(()).unwrap();
+        delivery.join().unwrap();
+    });
+    ask(&service, "bot.delete", json!({"id": "a"})).unwrap();
+}
+
+#[test]
+fn a_new_bot_gets_nothing_from_a_deletion_that_failed_halfway() {
+    let mut rig = Rig::with_bot(Status::Idle);
+    rig.send("old");
+    registry::move_to_trash(&home(rig.tmp.path()), "a").unwrap();
+    rig.ok("bot.create", json!({"id": "a"}));
+    assert_eq!(rig.tick(), "empty");
+    let id = rig.send("new");
+    // Trash that could not be removed, and a create that is refused.
+    std::fs::create_dir_all(rig.tmp.path().join(".state/trash/a.0")).unwrap();
+    assert_eq!(rig.ask("bot.create", json!({"id": "a"})), Err("already_exists".into()));
+    assert_eq!(rig.events("a"), ["queued"]);
+    rig.restart();
+    assert_eq!(rig.message(&id)["text"], "new");
+    assert_eq!(rig.events("a"), ["queued"]);
+}
+
+#[test]
+fn flushing_all_bots_delivers_side_by_side() {
+    let mut rig = Rig::with_two_waiting();
+    let (service, enters, go) = rig.slow(LONG);
+    thread::scope(|scope| {
+        let flush = scope.spawn(|| ask(&service, "queue.flush", json!({})).unwrap());
+        for _ in 0..2 {
+            enters.recv_timeout(LONG).unwrap();
+        }
+        for _ in 0..2 {
+            go.send(()).unwrap();
+        }
+        let flushed = flush.join().unwrap();
+        for (index, bot) in ["a", "b"].into_iter().enumerate() {
+            let result = &flushed["results"][index];
+            assert_eq!((&result["bot"], &result["outcome"]), (&json!(bot), &json!("delivered")));
+        }
+    });
+}
+
+#[test]
+fn a_daemon_answers_a_flush_before_slow_deliveries_end() {
+    let mut rig = Rig::with_two_waiting();
+    let (service, enters, go) = rig.slow(Duration::from_millis(50));
+    let service = Arc::new(service);
+    for _ in 0..2 {
+        // Asking again changes nothing.
+        let flushed = service.handle_served(&request("queue.flush", json!({})));
+        for index in 0..2 {
+            assert_eq!(flushed.body["results"][index]["outcome"], "busy", "{flushed:?}");
+        }
+    }
+    for _ in 0..2 {
+        enters.recv_timeout(LONG).unwrap();
+        go.send(()).unwrap();
+    }
+    let start = Instant::now();
+    while ask(&service, "queue.list", json!({})).unwrap()["messages"] != json!([]) {
+        assert!(start.elapsed() < LONG);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(rig.core.received("t1"), ["hi"]);
+    assert_eq!(rig.core.received("t2"), ["hi"]);
+}
+
+#[test]
+fn a_hand_edited_bot_cannot_pose_as_the_daemon() {
+    let rig = Rig::new();
+    rig.ok("bot.create", json!({"id": "a"}));
+    let labels = json!({"herdr.botd": "x", "team": "y"});
+    let text = json!({"id": "a", "name": "A", "labels": labels}).to_string();
+    std::fs::write(rig.tmp.path().join("a").join("bot.json"), text).unwrap();
+    rig.ok("bot.start", json!({"id": "a"}));
+    assert_eq!(rig.core.find("herdr.botd", "x").unwrap(), None);
+    assert!(rig.core.find("team", "y").unwrap().is_some());
+}
+
 #[test]
 fn a_slow_delivery_blocks_neither_the_store_nor_doubles() {
     let mut rig = Rig::with_bot(Status::Idle);
-    let (entered, enters) = mpsc::channel();
-    let (go, release) = mpsc::channel();
-    let slow = SlowCore {
-        inner: rig.core.clone(),
-        entered,
-        release: std::sync::Mutex::new(release),
-    };
-    rig.service = None;
-    let service = Service::open(&home(rig.tmp.path()), Arc::new(slow), rig.options()).unwrap();
+    let (service, enters, go) = rig.slow(LONG);
     ask(&service, "message.send", json!({"bot": "a", "text": "hi"})).unwrap();
     thread::scope(|scope| {
         let delivery = scope.spawn(|| service.flush_bot("a", false).unwrap());
         enters.recv().unwrap();
         let queue = ask(&service, "queue.list", json!({})).unwrap();
         assert_eq!(queue["messages"][0]["state"], "delivering");
-        let second = ask(&service, "queue.flush", json!({"bot": "a"})).unwrap();
-        assert_eq!(second["results"][0]["outcome"], "busy");
+        // Being refused does not free the slot for the next one.
+        for _ in 0..2 {
+            let other = ask(&service, "queue.flush", json!({"bot": "a"})).unwrap();
+            assert_eq!(other["results"][0]["outcome"], "busy");
+        }
         go.send(()).unwrap();
         assert_eq!(json!(delivery.join().unwrap().outcome), "delivered");
     });

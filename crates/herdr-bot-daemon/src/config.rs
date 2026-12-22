@@ -13,8 +13,13 @@ use crate::paths::{BotPaths, validate_bot_id};
 /// The `bot.json` schema this build writes. Phase 0 files carry no version and read as 0.
 pub const CONFIG_VERSION: u32 = 1;
 pub const DEFAULT_HARNESS: &str = "claude";
-/// Labels the daemon sets on a bot's terminal itself.
-pub const RESERVED_LABELS: [&str; 2] = [crate::core::BOT_LABEL, crate::core::SEEN_LABEL];
+/// Labels bots cannot set: the daemon puts them on terminals itself, the
+/// bots' and its own.
+pub const RESERVED_LABELS: [&str; 3] = [
+    crate::core::BOT_LABEL,
+    crate::core::SEEN_LABEL,
+    crate::core::DAEMON_LABEL,
+];
 
 /// On-disk identity and launch settings for one bot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

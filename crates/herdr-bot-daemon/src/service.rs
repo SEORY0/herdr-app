@@ -9,12 +9,12 @@ use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::VERSION;
-use crate::config::{BotConfig, CONFIG_VERSION};
+use crate::config::{BotConfig, CONFIG_VERSION, RESERVED_LABELS};
 use crate::core::{BOT_LABEL, CoreClient, CoreError, Launch, SEEN_LABEL, Status, Terminal};
 use crate::ipc::{Endpoint, Request, Response};
 use crate::paths::BotHome;
@@ -65,6 +65,9 @@ pub struct ServiceOptions {
     pub clock: Clock,
     /// How long to wait for another process to let go of the store.
     pub lock_wait: Duration,
+    /// How long a request waits for deliveries under way. Longer than one
+    /// `hc send` can take, and shorter than clients wait for the answer.
+    pub delivery_wait: Duration,
 }
 
 impl Default for ServiceOptions {
@@ -74,6 +77,7 @@ impl Default for ServiceOptions {
             flush_interval: Duration::from_secs(2),
             clock: Box::new(time::now_ms),
             lock_wait: Duration::from_secs(5),
+            delivery_wait: Duration::from_secs(120),
         }
     }
 }
@@ -128,7 +132,7 @@ pub enum Outcome {
     Delivered,
     /// Nothing queued.
     Empty,
-    /// Another delivery to this bot is under way.
+    /// A delivery to this bot is still under way.
     Busy,
     /// The next message waits out a backoff.
     Waiting,
@@ -153,13 +157,25 @@ pub struct Flushed {
     pub error: Option<String>,
 }
 
+impl Flushed {
+    fn new(bot: &str, outcome: Outcome) -> Self {
+        Self {
+            bot: bot.to_owned(),
+            outcome,
+            message_id: None,
+            terminal: None,
+            error: None,
+        }
+    }
+}
+
 pub struct Service {
     home: BotHome,
     store: Mutex<Store>,
     core: Arc<dyn CoreClient>,
     options: ServiceOptions,
     /// Bots a delivery is under way for.
-    flushing: Mutex<HashSet<String>>,
+    flushing: Slots,
     /// Held from looking for a bot's terminal to starting one, so two callers never start two.
     launching: Mutex<()>,
     /// The last word on core, for `status`, which must answer at once.
@@ -192,7 +208,7 @@ impl Service {
             store: Mutex::new(store),
             core,
             options,
-            flushing: Mutex::default(),
+            flushing: Slots::default(),
             launching: Mutex::default(),
             core_health: Mutex::new(json!({ "state": "unknown" })),
         })
@@ -210,10 +226,17 @@ impl Service {
         self.store.lock().unwrap()
     }
 
+    /// Everything the request asks for is done when this returns.
     pub fn handle(&self, request: &Request) -> Response {
-        match self.dispatch(request) {
-            Ok(body) => Response::ok(body),
-            Err(e) => Response::err(e.code, e.message),
+        respond(self.dispatch(request))
+    }
+
+    /// For the daemon, which outlives the request: the answer to a flush does
+    /// not wait for slow deliveries.
+    pub fn handle_served(self: &Arc<Self>, request: &Request) -> Response {
+        match request.op.as_str() {
+            "queue.flush" => respond(self.queue_flush_served(Params(&request.params))),
+            _ => self.handle(request),
         }
     }
 
@@ -272,7 +295,8 @@ impl Service {
         let name = params.optional::<String>("name")?;
         let mut config = BotConfig::new(id.clone(), name.unwrap_or(id))?;
         apply_settings(&mut config, &params)?;
-        let _store = self.store();
+        let mut store = self.store();
+        store.finish_deletion(&config.id)?;
         let config = registry::create(&self.home, config, self.now())?;
         Ok(json!({ "bot": self.bot_json(&config)? }))
     }
@@ -314,20 +338,32 @@ impl Service {
         Ok(json!({ "bot": self.bot_json(&config)? }))
     }
 
-    /// The bot's terminal keeps running unless `kill_terminal`.
+    /// The bot's terminal keeps running unless `kill_terminal`. A delivery under
+    /// way ends first: what it types must not reach a new bot with this id.
     fn bot_delete(&self, params: Params) -> Reply {
         params.only(&["id", "kill_terminal"])?;
         let id = params.text("id")?;
         if !registry::exists(&self.home, &id)? {
             registry::load(&self.home, &id)?;
         }
+        let kill = params.flag("kill_terminal")?;
         let mut killed = None;
-        if params.flag("kill_terminal")? {
-            let _launching = self.launching.lock().unwrap();
-            if let Some(terminal) = self.core.find(BOT_LABEL, &id)? {
-                self.core.kill(&terminal.address)?;
-                killed = Some(terminal.address);
+        let deadline = Instant::now() + self.options.delivery_wait;
+        let mut slot = Flushing::begin(&self.flushing, &id);
+        if slot.is_none() {
+            if kill {
+                // Without its terminal the delivery has nothing to wait for.
+                killed = self.kill_terminal(&id)?;
             }
+            slot = Flushing::wait(&self.flushing, &id, deadline);
+        }
+        let Some(_slot) = slot else {
+            let error = format!("a delivery to {id:?} is still under way; not deleted, try again");
+            return Err(ServiceError::new("busy", error));
+        };
+        if kill {
+            // Also one that the delivery just started.
+            killed = self.kill_terminal(&id)?.or(killed);
         }
         let mut store = self.store();
         registry::move_to_trash(&self.home, &id)?;
@@ -337,6 +373,16 @@ impl Service {
     }
 
     // Terminals
+
+    /// Ends the bot's terminal, if it has one, and returns its address.
+    fn kill_terminal(&self, id: &str) -> Result<Option<String>, CoreError> {
+        let _launching = self.launching.lock().unwrap();
+        let Some(terminal) = self.core.find(BOT_LABEL, id)? else {
+            return Ok(None);
+        };
+        self.core.kill(&terminal.address)?;
+        Ok(Some(terminal.address))
+    }
 
     fn bot_status(&self, params: Params) -> Reply {
         params.only(&["id"])?;
@@ -370,6 +416,8 @@ impl Service {
         }
         let failed = |e: io::Error| CoreError::Failed(e.to_string());
         let mut labels = config.labels.clone();
+        // A bot.json edited by hand was not checked for these.
+        labels.retain(|key, _| !RESERVED_LABELS.contains(&key.as_str()));
         labels.insert(BOT_LABEL.into(), config.id.clone());
         labels.insert(SEEN_LABEL.into(), "0".into());
         let cwd = match &config.working_directory {
@@ -465,13 +513,44 @@ impl Service {
     }
 
     /// Asked for by someone, so backoffs don't count. Readiness still does.
+    /// Bots don't wait for each other.
     fn queue_flush(&self, params: Params) -> Reply {
         params.only(&["bot"])?;
-        let results = self
-            .chosen_bots(&params)?
-            .iter()
-            .map(|bot| self.flush_bot(bot, true))
-            .collect::<Result<Vec<_>, _>>()?;
+        let bots = self.chosen_bots(&params)?;
+        let results = thread::scope(|scope| {
+            let flushes: Vec<_> = bots
+                .iter()
+                .map(|bot| scope.spawn(|| self.flush_bot(bot, true)))
+                .collect();
+            let results = flushes.into_iter().map(|flush| flush.join().unwrap());
+            results.collect::<Result<Vec<_>, _>>()
+        })?;
+        Ok(json!({ "results": results }))
+    }
+
+    /// The same, but deliveries that outlast `delivery_wait` are reported as
+    /// busy and go on by themselves.
+    fn queue_flush_served(self: &Arc<Self>, params: Params) -> Reply {
+        params.only(&["bot"])?;
+        let bots = self.chosen_bots(&params)?;
+        let deadline = Instant::now() + self.options.delivery_wait;
+        let (sender, finished) = mpsc::channel();
+        for (index, bot) in bots.iter().cloned().enumerate() {
+            let (service, sender) = (Arc::clone(self), sender.clone());
+            thread::spawn(move || {
+                let result = service.flush_bot(&bot, true);
+                if let Err(mpsc::SendError((_, Err(e)))) = sender.send((index, result)) {
+                    eprintln!("herdr-botd: cannot deliver to {bot}: {}", e.message);
+                }
+            });
+        }
+        drop(sender);
+        let mut results: Vec<_> = bots.iter().map(|bot| Flushed::new(bot, Outcome::Busy)).collect();
+        while let Ok((index, result)) =
+            finished.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            results[index] = result?;
+        }
         Ok(json!({ "results": results }))
     }
 
@@ -501,13 +580,9 @@ impl Service {
     /// Delivers the bot's next message if its terminal is idle or done. At most
     /// one: the prompt starts a turn, and the rest wait for its end.
     pub fn flush_bot(&self, bot: &str, ignore_backoff: bool) -> Result<Flushed, ServiceError> {
-        let mut flushed = Flushed {
-            bot: bot.to_owned(),
-            outcome: Outcome::Empty,
-            message_id: None,
-            terminal: None,
-            error: None,
-        };
+        let mut flushed = Flushed::new(bot, Outcome::Empty);
+        // Held to the end: `bot.delete` takes the same slot, so the bot and the
+        // message stay the ones looked up here.
         let Some(_flushing) = Flushing::begin(&self.flushing, bot) else {
             flushed.outcome = Outcome::Busy;
             return Ok(flushed);
@@ -633,7 +708,7 @@ impl Service {
         })
     }
 
-    /// Records a change, unless the bot was deleted meanwhile.
+    /// Records a change. Fails if the message is gone, so nothing is typed for it.
     fn record(
         &self,
         message: &Message,
@@ -641,10 +716,8 @@ impl Service {
         change: impl FnOnce(&mut Message),
     ) -> Result<(), ServiceError> {
         let now = self.now();
-        let mut store = self.store();
-        if store.get(&message.bot, &message.message_id).is_some() {
-            store.change(&message.bot, &message.message_id, event, now, change)?;
-        }
+        self.store()
+            .change(&message.bot, &message.message_id, event, now, change)?;
         Ok(())
     }
 
@@ -659,7 +732,7 @@ impl Service {
             }
             let waiting = self.store().pending_bots();
             for bot in waiting {
-                if self.flushing.lock().unwrap().contains(&bot) {
+                if self.flushing.taken(&bot) {
                     continue;
                 }
                 let service = Arc::clone(self);
@@ -687,22 +760,57 @@ fn prompt(message: &Message) -> String {
     }
 }
 
-/// One bot's delivery slot, given back however the delivery ends.
+fn respond(reply: Reply) -> Response {
+    match reply {
+        Ok(body) => Response::ok(body),
+        Err(e) => Response::err(e.code, e.message),
+    }
+}
+
+/// The bots whose delivery slot is taken.
+#[derive(Default)]
+struct Slots {
+    bots: Mutex<HashSet<String>>,
+    freed: Condvar,
+}
+
+impl Slots {
+    fn taken(&self, bot: &str) -> bool {
+        self.bots.lock().unwrap().contains(bot)
+    }
+}
+
+/// One bot's delivery slot, given back however the delivery ends. Deleting the
+/// bot takes it too.
 struct Flushing<'a> {
-    bots: &'a Mutex<HashSet<String>>,
+    slots: &'a Slots,
     bot: &'a str,
 }
 
 impl<'a> Flushing<'a> {
-    fn begin(bots: &'a Mutex<HashSet<String>>, bot: &'a str) -> Option<Self> {
-        let free = bots.lock().unwrap().insert(bot.to_owned());
-        free.then_some(Self { bots, bot })
+    fn begin(slots: &'a Slots, bot: &'a str) -> Option<Self> {
+        let free = slots.bots.lock().unwrap().insert(bot.to_owned());
+        // Lazy: a guard made for a taken slot would free it when dropped.
+        free.then(|| Self { slots, bot })
+    }
+
+    /// Waits for the slot until `deadline`.
+    fn wait(slots: &'a Slots, bot: &'a str, deadline: Instant) -> Option<Self> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let bots = slots.bots.lock().unwrap();
+        let (mut bots, _) = slots
+            .freed
+            .wait_timeout_while(bots, left, |bots| bots.contains(bot))
+            .unwrap();
+        let free = bots.insert(bot.to_owned());
+        free.then(|| Self { slots, bot })
     }
 }
 
 impl Drop for Flushing<'_> {
     fn drop(&mut self) {
-        self.bots.lock().unwrap().remove(self.bot);
+        self.slots.bots.lock().unwrap().remove(self.bot);
+        self.slots.freed.notify_all();
     }
 }
 
