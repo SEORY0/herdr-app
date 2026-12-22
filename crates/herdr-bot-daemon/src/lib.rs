@@ -4,10 +4,13 @@
 //! The desktop app stays a thin client. `herdr-botd` is the persistent process
 //! that owns all of this, meant to run in a herdr-core (`hc`) terminal.
 
+pub mod changes;
 pub mod config;
+pub mod context;
 pub mod core;
 pub mod daemon;
 pub mod files;
+pub mod guard;
 pub mod ipc;
 pub mod mentions;
 pub mod paths;
@@ -16,6 +19,7 @@ pub mod replies;
 pub mod rooms;
 pub mod service;
 pub mod shell;
+pub mod skills;
 pub mod store;
 pub mod time;
 

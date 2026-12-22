@@ -7,7 +7,8 @@
 //! Each append is synced before it is acknowledged. A line cut short by a crash
 //! was never acknowledged and is dropped on open.
 //!
-//! Rooms live beside the logs in `<home>/.state/rooms` (see `rooms`).
+//! Rooms live beside the logs in `<home>/.state/rooms` (see `rooms`), changes to
+//! bots' memory and skills in `<home>/.state/changes` (see `changes`).
 //!
 //! One process owns the store at a time (`.state/lock`).
 
@@ -18,6 +19,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 
+use crate::changes::Changes;
 use crate::files::{FileLock, append_line, read_lines};
 use crate::paths::{BotHome, validate_bot_id};
 use crate::mentions::USER;
@@ -52,6 +54,8 @@ pub enum Kind {
     Dm,
     /// From a room, with its context (see `rooms`).
     Room,
+    /// Asks the bot what is worth remembering (see `service::knowledge`).
+    Reflection,
     /// What the bot answered in its terminal (see `replies`).
     Reply,
 }
@@ -152,12 +156,40 @@ struct Log {
     sent: HashSet<String>,
     /// Ids of what this bot answered.
     replies: HashSet<String>,
+    turns: Turns,
+}
+
+/// Turns since the bot was last asked to reflect. A harness that reports its
+/// answers also tells of turns started in the terminal; for others, each
+/// delivered message is one.
+#[derive(Default)]
+struct Turns {
+    delivered: u32,
+    replied: u32,
+    /// The next answer is the one to the question itself.
+    reflecting: bool,
+}
+
+impl Turns {
+    fn count(&mut self, event: Event, kind: Kind) {
+        match (event, kind) {
+            (Event::Queued, Kind::Reflection) => *self = Self::default(),
+            (Event::Delivered, Kind::Reflection) => {
+                *self = Self { reflecting: true, ..Self::default() };
+            }
+            (Event::Delivered, _) => self.delivered += 1,
+            (Event::Replied, _) if self.reflecting => self.reflecting = false,
+            (Event::Replied, _) => self.replied += 1,
+            _ => {}
+        }
+    }
 }
 
 pub struct Store {
     home: BotHome,
     logs: BTreeMap<String, Log>,
     pub rooms: Rooms,
+    pub changes: Changes,
     _lock: FileLock,
 }
 
@@ -177,6 +209,7 @@ impl Store {
             home: home.clone(),
             logs: BTreeMap::new(),
             rooms: Rooms::open(state.join("rooms"))?,
+            changes: Changes::open(state.join("changes"))?,
             _lock: lock,
         };
         for id in registry::trashed(home)? {
@@ -446,6 +479,16 @@ impl Store {
         Ok(())
     }
 
+    /// Turns since the bot was last asked to reflect; none while it still is to be.
+    pub fn turns(&self, bot: &str) -> u32 {
+        let Some(log) = self.logs.get(bot) else { return 0 };
+        let open = |m: &Message| matches!(m.state, State::Queued | State::Delivering);
+        if log.messages.iter().any(|m| m.kind == Kind::Reflection && open(m)) {
+            return 0;
+        }
+        log.turns.delivered.max(log.turns.replied)
+    }
+
     /// How many messages the bot's transcript has, to it and from it.
     pub fn message_count(&self, bot: &str) -> usize {
         self.logs.get(bot).map_or(0, |log| log.messages.len() + log.sent.len() + log.replies.len())
@@ -479,6 +522,7 @@ impl Store {
 
     pub fn remove_bot(&mut self, bot: &str, now: u64) -> io::Result<()> {
         self.rooms.forget_bot(bot, now)?;
+        self.changes.forget_bot(bot)?;
         self.logs.remove(bot);
         match fs::remove_file(self.path(bot)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -491,6 +535,7 @@ impl Log {
     fn apply(&mut self, bot: &str, entry: HistoryEntry) {
         self.next_seq = entry.seq + 1;
         let mut message = entry.message;
+        self.turns.count(entry.event, message.kind);
         let said = match entry.event {
             Event::Sent => Some(&mut self.sent),
             Event::Replied => Some(&mut self.replies),
@@ -549,15 +594,19 @@ fn validate_key(key: &str, max: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// Sorts by time and doesn't repeat across processes.
 pub fn new_message_id(now: u64) -> String {
+    new_id('m', now)
+}
+
+/// Sorts by time and doesn't repeat across processes.
+pub fn new_id(kind: char, now: u64) -> String {
     // Each RandomState is keyed differently: std's only source of randomness.
     let random = std::hash::RandomState::new().build_hasher().finish();
-    format!("m-{now:011x}-{random:016x}")
+    format!("{kind}-{now:011x}-{random:016x}")
 }
 
 /// Transcripts are private to the account.
-fn create_private_dir(dir: &std::path::Path) -> io::Result<()> {
+pub fn create_private_dir(dir: &std::path::Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

@@ -15,6 +15,8 @@ use herdr_bot_daemon::shell::quoted;
 use herdr_bot_daemon::store::new_message_id;
 use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, daemon, ipc, replies, time};
 
+mod knowledge;
+
 const HELP: &str = "\
 herdr-botd: persistent bot daemon for the Herdr app fork.
 
@@ -37,12 +39,18 @@ Bots
       --model <model>       for claude and codex
       --cwd <dir>           where it works (default: the bot's own directory)
       --label <key=value>   extra terminal label (repeatable)
+      --memory-updates <how>
+                            review (default): changes a bot proposes to its memory
+                            wait for you; auto: they are made; off: there are none
+      --reflect-every <n>   ask it after so many turns what is worth remembering
+                            (default 20; 0: never)
   bot update <id> [the same options]
                             an empty --model or --cwd clears it, --label key= removes one,
                             --no-command goes back to the harness's own program
   bot list
   bot show <id>
   bot status <id>           its terminal: working, blocked, done, idle, error or unknown
+  bot context <id>          what it is told of its persona, memory and skills
   bot start <id>            start its terminal if it has none
       [--restart]           end the running one first
   bot delete <id>           remove its directory, queue and history
@@ -91,7 +99,7 @@ Rooms
   room history <room> [--limit <n>] [--before <seq>]
                             messages with each delivery's state, oldest first
 
---json prints one JSON object with \"ok\"; on failure also \"error\" and \"code\".
+%KNOWLEDGE%--json prints one JSON object with \"ok\"; on failure also \"error\" and \"code\".
 Exit codes: 0 done, 1 failed, 2 wrong usage.
 
 Without a daemon, commands work on the files directly, and only `send --now`
@@ -308,7 +316,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     if ["help", "--help", "-h"].contains(&command.as_str())
         || args.iter().take_while(|a| *a != "--").any(asks_help)
     {
-        out(HELP);
+        out(&HELP.replace("%KNOWLEDGE%", &format!("{}\n", knowledge::HELP)));
         return Ok(());
     }
     if ["version", "--version", "-V"].contains(&command.as_str()) {
@@ -331,7 +339,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         json,
         direct: Cell::new(false),
     };
-    let group = ["bot", "queue", "room", "core"].contains(&command.as_str());
+    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change"].contains(&command.as_str());
     let action = if group && !args.is_empty() { args.remove(0) } else { String::new() };
     let context = &mut context;
     match (command.as_str(), action.as_str()) {
@@ -343,6 +351,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("bot", "update") => bot_write(context, args, "bot.update"),
         ("bot", "list") => bot_list(context, args),
         ("bot", "show") => bot_show(context, args),
+        ("bot", "context") => bot_context(context, args),
         ("bot", "status") => bot_status(context, args),
         ("bot", "start") => bot_start(context, args),
         ("bot", "delete") => bot_delete(context, args),
@@ -363,6 +372,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("room", "stop") => room_member(context, args, "room.member.stop"),
         ("room", "send") => room_send(context, args),
         ("room", "history") => room_history(context, args),
+        ("soul" | "memory" | "skill" | "change", _) => knowledge::run(context, &command, &action, args),
         (_, "") if group => usage(format!("{command} needs a subcommand")),
         _ if group => usage(format!("unknown command \"{command} {action}\"")),
         _ => usage(format!("unknown argument {command:?}")),
@@ -448,7 +458,7 @@ fn core_status(context: &mut Context, args: Vec<String>) -> Result<()> {
 // Bots
 
 fn bot_write(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
-    let values = ["name", "harness", "model", "cwd", "label"];
+    let values = ["name", "harness", "model", "cwd", "label", "memory-updates", "reflect-every"];
     let args = Args::parse(args, &values, &["no-command"])?;
     context.json |= args.switch("json");
     let [id] = args.exactly(["id"])?;
@@ -467,6 +477,10 @@ fn bot_write(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
         let cwd = cwd.transpose().map_err(|e| failed("invalid", e))?;
         request = request.with("working_directory", json!(cwd));
     }
+    if let Some(updates) = args.value("memory-updates") {
+        request = request.with("memory_updates", updates);
+    }
+    request = numbers(request, &args, &[("reflect-every", "reflect_every")])?;
     match (&args.rest, args.switch("no-command")) {
         (Some(_), true) => return usage("--no-command and a program after --"),
         (Some(command), false) => request = request.with("command", json!(command)),
@@ -514,6 +528,16 @@ fn bot_show(context: &mut Context, args: Vec<String>) -> Result<()> {
     })
 }
 
+fn bot_context(context: &mut Context, args: Vec<String>) -> Result<()> {
+    let ([id], _) = plain(context, args, ["id"], &[], &[])?;
+    context.show(&Request::new("context.show").with("bot", id), |body| {
+        let mut lines = vec![word(&body["text"]).trim_end().to_owned()];
+        lines.extend(items(&body["held"]).map(|s| format!("({} was edited and waits for you; the text from before is used)", word(s))));
+        lines.extend(items(&body["problems"]).map(|p| format!("({} cannot be used: {})", word(&p["id"]), word(&p["error"]))));
+        or_else(lines.into_iter().filter(|l| !l.is_empty()).collect(), "nothing: no persona, memory or skills")
+    })
+}
+
 fn bot_status(context: &mut Context, args: Vec<String>) -> Result<()> {
     let ([id], _) = plain(context, args, ["id"], &[], &[])?;
     context.show(&Request::new("bot.status").with("id", id), |body| {
@@ -556,13 +580,8 @@ fn message(
     let mut args = Args::parse(args, values, switches)?;
     context.json |= args.switch("json");
     args.positional.extend(args.rest.take().unwrap_or_default());
-    let [recipient, mut text] = args.exactly([to, "text"])?;
-    if text == "-" {
-        text.clear();
-        let read = std::io::stdin().read_to_string(&mut text);
-        read.map_err(|e| failed("io", format!("cannot read standard input: {e}")))?;
-        text.truncate(text.trim_end().len());
-    }
+    let [recipient, text] = args.exactly([to, "text"])?;
+    let text = or_stdin(text)?;
     let mut request = Request::new(op).with(to, recipient).with("text", text);
     if switches.contains(&"now") {
         request = request.with("deliver", args.switch("now"));
@@ -573,6 +592,23 @@ fn message(
         None => request.with("message_id", new_message_id(time::now_ms())),
     };
     Ok((request, args))
+}
+
+/// `-` is standard input.
+fn or_stdin(mut text: String) -> Result<String> {
+    if text == "-" {
+        text.clear();
+        let read = std::io::stdin().read_to_string(&mut text);
+        read.map_err(|e| failed("io", format!("cannot read standard input: {e}")))?;
+        text.truncate(text.trim_end().len());
+    }
+    Ok(text)
+}
+
+/// Says which core terminal asks, for what only the person may do.
+fn by_caller(request: Request) -> Request {
+    let caller = std::env::var("HC_TERMINAL_ID").ok().filter(|id| !id.is_empty());
+    request.with("caller", caller)
 }
 
 fn send(context: &mut Context, args: Vec<String>) -> Result<()> {

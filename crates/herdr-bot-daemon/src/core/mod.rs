@@ -55,6 +55,14 @@ pub struct Terminal {
     pub status: Status,
 }
 
+/// More about one terminal: enough to tell whose it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalRecord {
+    pub labels: BTreeMap<String, String>,
+    /// The terminal it was started from.
+    pub parent: Option<String>,
+}
+
 /// A program to start in a terminal of its own that is kept and has no parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
@@ -95,6 +103,8 @@ pub trait CoreClient: Send + Sync {
     fn probe(&self) -> Result<CoreInfo, CoreError>;
     /// The live terminal on this machine with this label.
     fn find(&self, label: &str, value: &str) -> Result<Option<Terminal>, CoreError>;
+    /// One terminal by its address, also a finished one.
+    fn get(&self, address: &str) -> Result<Option<TerminalRecord>, CoreError>;
     /// Starts a program and returns its terminal's address.
     fn start(&self, launch: &Launch) -> Result<String, CoreError>;
     /// Types `text` and submits it, unless the program is busy.

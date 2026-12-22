@@ -9,6 +9,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { exec, hc, home, terminals, agents, panes, run, theme, props, settings, window, checking, closeOverlay } from "herdr";
 import { client, places } from "./client.js";
+import { MemoryPage } from "./memory.js";
 import { clock, complete, hints, items, notices, segments, unread } from "./transcript.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -17,6 +18,7 @@ const PAGE = 200;
 const WORDS = { working: "working", blocked: "needs you", done: "done", idle: "idle", unknown: "no status", off: "not running", offline: "daemon offline" };
 const STATES = { queued: "Queued", delivering: "Delivering", delivered: "Delivered", failed: "Failed", cancelled: "Cancelled", blocked: "Not asked", pending: "Pending", lost: "Not queued" };
 const STEPS = { queued: "Queued", sent: "Sent", replied: "Answered", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", revoked: "Stopped while being typed in", recovered: "Queued again after a restart" };
+const UI = { div, svg, v_flex, h_flex, Textarea, TextareaState, TextView };
 const keyOf = (at) => `${at.kind}:${at.id}`;
 
 export default class Bots extends View {
@@ -39,6 +41,7 @@ export default class Bots extends View {
     this.pending = new Map(); // what was sent without an answer yet, to send again under the same key
     this.peeking = false;
     this.screen = null;
+    this.page = null; // a bot's page that is open instead of its chat
     this.asked = 0;
     this.seen = this.readSeen();
     this.scroll = ScrollHandle.new();
@@ -72,6 +75,8 @@ export default class Bots extends View {
       try {
         if (all) await this.overview();
         await this.converse();
+        // Not under the person's hands.
+        if (all && this.page && !this.page.editing) await this.page.load();
       } finally {
         this.ticking = false;
         cx.notify();
@@ -215,7 +220,16 @@ export default class Bots extends View {
     this.notice = null;
     this.limit = PAGE;
     this.composer.set_value(at ? this.drafts.get(keyOf(at)) ?? "" : "");
+    this.page = null;
     if (at && this.seen) this.noteSeen();
+  }
+
+  /** One of a bot's pages, or null for its chat. */
+  turn(page, cx) {
+    this.page = page;
+    this.notice = null;
+    cx.notify();
+    if (page) cx.spawn(async (cx) => { await page.load(); cx.notify(); });
   }
 
   show(at, cx) {
@@ -407,7 +421,8 @@ export default class Bots extends View {
       h_flex().gap(5).items_center().overflow_hidden()
         .child(div().flex_none().text_size(11).text_color(word === "blocked" ? t.blocked : t.dim).child(WORDS[word]))
         .child(this.badge(t, [bot.harness, bot.model].filter(Boolean).join(" · ")))
-        .when(waiting > 0, (el) => el.child(this.badge(t, `${waiting} queued`, t.working))));
+        .when(waiting > 0, (el) => el.child(this.badge(t, `${waiting} queued`, t.working)))
+        .when(bot.pending_changes > 0, (el) => el.child(this.badge(t, "to review", t.accent))));
   }
 
   roomRow(t, room) {
@@ -473,6 +488,11 @@ export default class Bots extends View {
   }
 
   botMessage(t, m) {
+    // What the daemon asks by itself is no part of the conversation.
+    if (m.kind === "reflection") {
+      return h_flex().id(`bots-msg-${m.id}`).flex_none().justify_center().text_size(11).text_color(t.dim)
+        .child(`Asked what is worth remembering · ${(STATES[m.state] ?? m.state).toLowerCase()} · ${clock(m.at)}`);
+    }
     const steps = `steps-${m.id}`, open = this.open.has(steps);
     const state = h_flex().id(`bots-${steps}`).gap(5).items_center().cursor_pointer().on_click((_e, cx) => this.toggle(steps, cx))
       .child(svg(I(open ? "chevron-down" : "chevron-right")).size(11).flex_none().text_color(t.dim))
@@ -521,7 +541,12 @@ export default class Bots extends View {
       }),
       this.button(t, "bots-terminal", "Terminal", () => this.openTerminal(terminal.address)),
     ] : [this.button(t, "bots-start", starting ? "Starting…" : "Start", (_e, cx) => this.startBot(bot.id, cx), { off: starting })];
-    return this.header(t, bot.name, `@${bot.id} · ${[bot.harness, bot.model].filter(Boolean).join(" · ")} · ${WORDS[word]}`, buttons);
+    const waiting = bot.pending_changes ?? 0;
+    const tabs = h_flex().flex_none().px(12).py(6).gap(6).border_b(1).border_color(t.border)
+      .child(this.chip(t, "bots-tab-chat", "Chat", (_e, cx) => this.turn(null, cx), !this.page))
+      .child(this.chip(t, "bots-tab-memory", waiting ? `Memory · ${waiting} waiting` : "Memory",
+        (_e, cx) => { if (!(this.page instanceof MemoryPage)) this.turn(new MemoryPage(this, UI, bot.id), cx); }, this.page instanceof MemoryPage));
+    return v_flex().flex_none().child(this.header(t, bot.name, `@${bot.id} · ${[bot.harness, bot.model].filter(Boolean).join(" · ")} · ${WORDS[word]}`, buttons)).child(tabs);
   }
 
   approval(t, bot) {
@@ -576,6 +601,7 @@ export default class Bots extends View {
     const messages = this.log?.items ?? [];
     const hint = this.logError ? null : !this.log ? "Loading…" : messages.length ? null
       : isRoom ? "Mention a member to ask them something: @<bot>, or @everyone." : "Nothing said yet.";
+    if (this.page) return v_flex().size_full().min_h(0).child(this.botHead(t, item)).child(this.page.view(t)).child(this.noticeView(t));
     return v_flex().size_full().min_h(0)
       .child(isRoom ? this.roomHead(t, room) : this.botHead(t, item))
       .when(Boolean(this.log?.more), (el) => el.child(h_flex().flex_none().pt(8).justify_center()

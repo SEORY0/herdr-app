@@ -14,7 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::VERSION;
+use crate::changes::Subject;
 use crate::config::{BotConfig, CONFIG_VERSION, RESERVED_LABELS};
+use crate::context;
 use crate::core::{BOT_LABEL, CoreClient, CoreError, Launch, SEEN_LABEL, Status, Terminal};
 use crate::ipc::{Endpoint, Request, Response};
 use crate::paths::BotHome;
@@ -28,8 +30,16 @@ use crate::store::{
 };
 use crate::time;
 
+mod knowledge;
+
+/// The sender of messages from the daemon itself. No bot can have this name:
+/// it is not a valid id.
+pub const HERDR: &str = "[herdr]";
 /// The sender of messages that come from the person.
 pub const USER: &str = crate::mentions::USER;
+/// What `bot.create` and `bot.update` take.
+const SETTINGS: [&str; 9] =
+    ["id", "name", "harness", "command", "model", "working_directory", "labels", "memory_updates", "reflect_every"];
 const DEFAULT_HISTORY: usize = 100;
 const PROBE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -112,6 +122,9 @@ impl From<io::Error> for ServiceError {
             io::ErrorKind::AlreadyExists => "already_exists",
             io::ErrorKind::InvalidData => "bad_data",
             io::ErrorKind::ResourceBusy => "busy",
+            io::ErrorKind::PermissionDenied if error.raw_os_error().is_none() => "refused",
+            // See `changes`: the file is not what it was.
+            io::ErrorKind::StaleNetworkFileHandle if error.raw_os_error().is_none() => "conflict",
             _ => "io",
         };
         Self::new(code, error.to_string())
@@ -274,6 +287,22 @@ impl Service {
             "bot.reply" => self.bot_reply(params),
             "message.send" => self.message_send(params),
             "dm" => self.dm(params),
+            "context.show" => self.context_show(params),
+            "soul.show" => self.page_show(params, Subject::Soul),
+            "soul.write" => self.page_write(params, Subject::Soul),
+            "memory.show" => self.page_show(params, Subject::Memory),
+            "memory.write" => self.page_write(params, Subject::Memory),
+            "memory.propose" => self.memory_propose(params),
+            "skill.list" => self.skill_list(params),
+            "skill.show" => self.skill_show(params),
+            "skill.write" => self.skill_write(params),
+            "skill.propose" => self.skill_propose(params),
+            "skill.delete" => self.skill_delete(params),
+            "change.list" => self.change_list(params),
+            "change.show" => self.change_show(params),
+            "change.approve" => self.change_approve(params),
+            "change.reject" => self.change_reject(params),
+            "change.undo" => self.change_undo(params),
             "queue.list" => self.queue_list(params),
             "queue.flush" => self.queue_flush(params),
             "history.list" => self.history_list(params),
@@ -321,7 +350,7 @@ impl Service {
     }
 
     fn bot_create(&self, params: Params) -> Reply {
-        params.only(&["id", "name", "harness", "command", "model", "working_directory", "labels"])?;
+        params.only(&SETTINGS)?;
         let id = params.text("id")?;
         let name = params.optional::<String>("name")?;
         let mut config = BotConfig::new(id.clone(), name.unwrap_or(id))?;
@@ -340,6 +369,7 @@ impl Service {
             let mut bot = self.bot_json(config)?;
             bot["queue"] = json!(store.counts(Some(&config.id)));
             bot["message_count"] = json!(store.message_count(&config.id));
+            bot["pending_changes"] = json!(store.changes.pending(&config.id));
             bots.push(bot);
         }
         Ok(json!({ "bots": bots, "problems": problems }))
@@ -352,13 +382,14 @@ impl Service {
         let mut bot = self.bot_json(&registry::load(&self.home, &id)?)?;
         bot["queue"] = json!(store.counts(Some(&id)));
         bot["message_count"] = json!(store.message_count(&id));
+        bot["pending_changes"] = json!(store.changes.pending(&id));
         Ok(json!({ "bot": bot }))
     }
 
     /// Fields left out stay; null clears an optional one. `labels` is merged,
     /// and an empty or null value removes that label.
     fn bot_update(&self, params: Params) -> Reply {
-        params.only(&["id", "name", "harness", "command", "model", "working_directory", "labels"])?;
+        params.only(&SETTINGS)?;
         let id = params.text("id")?;
         let _store = self.store();
         let mut config = registry::load(&self.home, &id)?;
@@ -403,6 +434,7 @@ impl Service {
         store.remove_bot(&id, self.now())?;
         registry::empty_trash(&self.home, &id)?;
         replies::forget(&self.home, &id);
+        context::forget(&self.home, &id);
         Ok(json!({ "deleted": id, "killed_terminal": killed }))
     }
 
@@ -459,15 +491,25 @@ impl Service {
             None => self.home.bot(&config.id).map_err(failed)?.dir,
         };
         let mut argv = config.argv().map_err(failed)?;
+        let mut told = None;
         if config.command.is_none() {
             let args = replies::launch_args(&self.home, &config.harness, &config.id, &self.program);
             argv.extend(args.map_err(failed)?);
+            // Without it the bot still starts; its first message says it then.
+            let text = self.context(&mut self.store(), config).map(|c| c.text).unwrap_or_default();
+            let args = context::launch_args(&self.home, &config.harness, &config.id, &text).map_err(failed)?;
+            told = (!args.is_empty()).then_some(text);
+            argv.extend(args);
         }
         let address = self.core.start(&Launch {
             argv,
             cwd,
             labels,
         })?;
+        if let Some(text) = told {
+            // Not remembered, it is only said once more.
+            let _ = context::told(&self.home, &config.id, &address, &text);
+        }
         let status = Status::Unknown;
         Ok((Terminal { address, status }, true))
     }
@@ -516,9 +558,10 @@ impl Service {
         params.only(&["bot", "text", "message_id"])?;
         let bot = params.text("bot")?;
         let mut store = self.store();
-        registry::load(&self.home, &bot)?;
+        let config = registry::load(&self.home, &bot)?;
         let id = params.optional("message_id")?;
         let (id, new) = store.reply(&bot, id, params.text("text")?, self.now())?;
+        self.reflect(&mut store, &config)?;
         Ok(json!({ "bot": bot, "message_id": id, "duplicate": !new }))
     }
 
@@ -860,7 +903,7 @@ impl Service {
             return Ok(flushed);
         }
 
-        {
+        let preface = {
             let now = self.now();
             let mut store = self.store();
             // Cancelled while the terminal was looked up.
@@ -875,15 +918,23 @@ impl Service {
                 m.next_attempt_ms = None;
                 m.terminal = Some(terminal.address.clone());
             })?;
-        }
+            self.preface(&mut store, &config, &terminal)
+        };
+        let (preface, told) = preface.unzip();
+        let text = preface.unwrap_or_default() + &prompt(&message);
         // The store is not locked meanwhile: hc waits for a person to finish typing.
-        match self.core.send(&terminal, &prompt(&message)) {
+        match self.core.send(&terminal, &text) {
             Ok(()) => {
                 flushed.outcome = Outcome::Delivered;
+                if let Some(told) = told {
+                    // Not remembered, it is only said once more.
+                    let _ = context::told(&self.home, bot, &terminal.address, &told);
+                }
                 self.record(&message, Event::Delivered, |m| {
                     m.state = State::Delivered;
                     m.last_error = None;
                 })?;
+                self.reflect(&mut self.store(), &config)?;
             }
             Err(CoreError::Failed(error)) => {
                 self.fail(&message, &error, 0)?;
@@ -1014,7 +1065,7 @@ impl Service {
 /// What the bot reads. A dm says who wrote it.
 fn prompt(message: &Message) -> String {
     match message.kind {
-        Kind::Message | Kind::Room | Kind::Reply => message.text.clone(),
+        Kind::Message | Kind::Room | Kind::Reflection | Kind::Reply => message.text.clone(),
         Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
     }
 }
@@ -1082,6 +1133,12 @@ fn apply_settings(config: &mut BotConfig, params: &Params) -> Result<(), Service
     }
     if params.has("model") {
         config.model = params.optional("model")?;
+    }
+    if let Some(updates) = params.optional("memory_updates")? {
+        config.memory_updates = updates;
+    }
+    if let Some(turns) = params.optional("reflect_every")? {
+        config.reflect_every = turns;
     }
     if params.has("working_directory") {
         config.working_directory = params.optional::<PathBuf>("working_directory")?;

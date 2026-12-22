@@ -13,6 +13,7 @@ use crate::paths::{BotPaths, validate_bot_id};
 /// The `bot.json` schema this build writes. Phase 0 files carry no version and read as 0.
 pub const CONFIG_VERSION: u32 = 1;
 pub const DEFAULT_HARNESS: &str = "claude";
+pub const DEFAULT_REFLECT_EVERY: u32 = 20;
 /// Labels bots cannot set: the daemon puts them on terminals itself, the
 /// bots' and its own.
 pub const RESERVED_LABELS: [&str; 3] = [
@@ -42,6 +43,12 @@ pub struct BotConfig {
     /// Extra labels for the bot's terminal.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
+    /// What happens to changes the bot proposes to its memory.
+    #[serde(default)]
+    pub memory_updates: MemoryUpdates,
+    /// After how many turns the bot is asked what is worth remembering; 0 for never.
+    #[serde(default = "default_reflect_every")]
+    pub reflect_every: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,11 +58,27 @@ pub struct BotConfig {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryUpdates {
+    /// Each waits for the person.
+    #[default]
+    Review,
+    /// Made at once, unless the guard finds something. New skills still wait.
+    Auto,
+    /// The bot proposes nothing and is not asked to.
+    Off,
+}
+
 /// The Phase 0 name for [`BotConfig`].
 pub type BotManifest = BotConfig;
 
 fn default_harness() -> String {
     DEFAULT_HARNESS.into()
+}
+
+fn default_reflect_every() -> u32 {
+    DEFAULT_REFLECT_EVERY
 }
 
 impl BotConfig {
@@ -69,6 +92,8 @@ impl BotConfig {
             model: None,
             working_directory: None,
             labels: BTreeMap::new(),
+            memory_updates: MemoryUpdates::default(),
+            reflect_every: DEFAULT_REFLECT_EVERY,
             created_at: None,
             updated_at: None,
             extra: Map::new(),
