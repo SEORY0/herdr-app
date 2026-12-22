@@ -1,13 +1,14 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as transcript from "../defaults/mods/bots/transcript.js";
+import * as channelsModule from "../defaults/mods/bots/channels.js";
 import * as clientModule from "../defaults/mods/bots/client.js";
 import * as diffModule from "../defaults/mods/bots/diff.js";
 import * as memoryModule from "../defaults/mods/bots/memory.js";
 import * as routinesModule from "../defaults/mods/bots/routines.js";
 import * as subagentsModule from "../defaults/mods/bots/subagents.js";
 
-const { clock, complete, fromRoom, hints, items, notices, segments, squeeze, typing, unread } = transcript as any;
+const { clock, complete, fromChannel, fromRoom, hints, items, notices, segments, squeeze, typing, unread } = transcript as any;
 const { client, places } = clientModule as any;
 const source = (await readFile(new URL("../defaults/mods/bots/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\r?\n/gm, "").replace("export default class Bots", "class Bots");
@@ -64,7 +65,7 @@ const design = { id: "design", name: "Design", members: ["ada", "bob"], default_
 /** The mod with a herdr-botd that answers from `answers`, by the command's first words. */
 async function open(options: { answers?: Record<string, any>; props?: object; terminals?: any[]; panes?: any[]; seen?: object; data?: Map<string, any>; checking?: boolean } = {}) {
   const answers: Record<string, any> = {
-    status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }), "routine notices": ok({ notices: [] }),
+    status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }), "routine notices": ok({ notices: [] }), "channel list": ok({ connections: [], waiting: [] }),
     history: ok({ entries: [] }), "room history": ok({ room: design, messages: [] }), ...options.answers,
   };
   const calls: string[][] = [], effects: any[] = [], tasks: Promise<unknown>[] = [], timers: Function[] = [];
@@ -83,7 +84,7 @@ async function open(options: { answers?: Record<string, any>; props?: object; te
     timer: { after: (_ms: number, f: Function) => { timers.push(f); }, every() {} },
   };
   const globals: Record<string, any> = {
-    ...transcript, ...clientModule, ...memoryModule, ...routinesModule, ...subagentsModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
+    ...transcript, ...clientModule, ...memoryModule, ...routinesModule, ...subagentsModule, ...channelsModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
     InputState: { new: field }, TextareaState: { new: field }, Input: { new: element }, Textarea: { new: element },
     TextView: { markdown: (_id: string, text: string) => element().child(text) },
     ScrollHandle: { new: () => ({ offset: () => ({ y: area.y }), viewport_size: () => ({ height: area.height }), content_size: () => ({ height: area.content }), scroll_to_item: (i: number) => effects.push(["scroll", i]) }) },
@@ -704,4 +705,74 @@ test("narrow, the list and the chat take turns", async () => {
   expect(find(s.draw(), "bots-list")).toBeNull();
   await s.click("bots-back");
   expect(find(s.draw(), "bots-list")).not.toBeNull();
+});
+
+const slack = {
+  id: "slack", messenger: "slack", state: "connected", error: null, turned_away: [{ channel: "C1", link: "eng", from: "U9", why: "not allowed to write here", at: "2026-01-01T00:00:00Z" }, { channel: "C7", link: null, from: "U8", why: "the channel is not linked", at: "2026-01-01T00:00:00Z" }],
+  links: [{ name: "eng", channel: "C1", reader: { bot: "ada" }, allow: ["U1"], mention_only: true, notices: false, per_hour: 30 }],
+};
+const post = { id: "x1", connection: "slack", link: "eng", bot: "ada", text: "See [the log](https://example.test)", state: "waiting", reason: "ada wants to post this; nobody there asked for it" };
+
+test("a message from a channel says who wrote it and only what they wrote", async () => {
+  const said = "Hi\n```\n```json\n{}";
+  const text = `[herdr channel eng] A message from outside, through Slack.\n\`\`\`json\n${JSON.stringify({ from: "U1", channel: "eng", text: said }, null, 2)}\n\`\`\`\nYour last message is posted there.`;
+  expect(fromChannel({ kind: "channel", text })).toEqual({ title: "eng", text: said });
+  expect(fromChannel({ kind: "channel", text: "odd" })).toEqual({ title: "", text: "odd" });
+  expect(fromChannel({ kind: "dm", text })).toBeNull();
+  const entries = [{ event: "queued", at: "2026-01-01T00:00:00Z", message: { message_id: "m1", bot: "ada", kind: "channel", from: "U1", state: "queued", text: text.replace(/"text": .*/, '"text": "What is new?"') } }];
+  const s = await open({ props: { bot: "ada" }, answers: { history: ok({ entries }) } });
+  expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toMatch(/^U1 from outside, in eng .*What is new\? Queued$/);
+});
+
+test("in a room, what somebody outside wrote is not shown as the person's", async () => {
+  const messages = [{ message_id: "r1", from: "user", via: { messenger: "Slack", link: "team", from: "U1" }, text: "Hello", created_at: "2026-01-01T00:00:00Z", hop: 0, targets: [] }];
+  const s = await open({ props: { room: "design" }, answers: { "room history": ok({ room: design, messages }) } });
+  const shown = textOf(find(s.draw(), "bots-msg-r1"));
+  expect(shown).toMatch(/^U1 from outside, in team on Slack/);
+  expect(shown).not.toContain("You");
+});
+
+test("what a bot wants to post is shown as it is written and goes out only on a click", async () => {
+  const s = await open({ props: { bot: "ada" }, answers: { "channel list": ok({ connections: [slack], waiting: [post, { ...post, id: "x2", bot: "bob" }] }), "channel approve": ok({}), "channel reject": ok({}) } });
+  const card = find(s.draw(), "bots-out-x1");
+  expect(textOf(card)).toContain("@ada to eng · Waits for you ada wants to post this; nobody there asked for it See [the log](https://example.test)");
+  // Another bot's is in its own chat, and on the page.
+  expect(find(s.draw(), "bots-out-x2")).toBeNull();
+  await s.click("bots-out-send-x1");
+  expect(s.calls).toContainEqual(["channel", "approve", "x1"]);
+  expect(textOf(find(s.draw(), "bots-channel-slack"))).toBe("slack eng 2");
+  await s.click("bots-channel-slack");
+  await s.click("bots-out-drop-x2");
+  expect(s.calls).toContainEqual(["channel", "reject", "x2"]);
+});
+
+test("channels show their links, who was not let in, and take a click twice before they are gone", async () => {
+  const s = await open({ answers: { "channel list": ok({ connections: [slack], waiting: [] }), "channel allow": ok({}), "channel unlink": ok({}), "channel link": ok({}) } });
+  await s.click("bots-channel-slack");
+  expect(textOf(find(s.draw(), "bots-link-eng"))).toBe("eng → @ada C1 · only from U1 · when the app is mentioned · 30 an hour at most Unlink");
+  await s.click("bots-turned-allow-slack-0");
+  expect(s.calls).toContainEqual(["channel", "allow", "eng", "U1,U9"]);
+  await s.click("bots-unlink-eng");
+  expect(s.calls.some((c) => c[1] === "unlink")).toBe(false);
+  await s.click("bots-sure-unlink-eng");
+  expect(s.calls).toContainEqual(["channel", "unlink", "eng"]);
+  // The ids of who was not let in are filled in; who reads it is for the person to say.
+  await s.click("bots-turned-link-slack-1");
+  expect(find(s.draw(), "bots-link-create").click).toBeUndefined();
+  await s.click("bots-reader-room-design");
+  await s.click("bots-link-mentions");
+  await s.click("bots-link-create");
+  expect(s.calls).toContainEqual(["channel", "link", "C7", "--on=slack", "--room=design", "--allow=U8", "--mention-only"]);
+  expect(find(s.draw(), "bots-link-form")).toBeNull();
+});
+
+test("without a messenger the page says how to connect one, and asks for no token", async () => {
+  const s = await open();
+  await s.click("bots-new-channel");
+  expect(s.text()).toContain("herdr-botd channel connect slack");
+  expect(s.text()).toContain("Not connected to a messenger");
+  s.answers["channel list"] = ok({ connections: [{ ...slack, state: "error", error: "Slack says invalid_auth", links: [], turned_away: null }], waiting: [] });
+  await s.view.overview();
+  expect(textOf(find(s.draw(), "bots-connection-slack"))).toContain("slack · cannot connect");
+  expect(s.text()).toContain("Slack says invalid_auth");
 });

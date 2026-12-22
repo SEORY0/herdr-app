@@ -8,6 +8,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { exec, hc, home, terminals, agents, panes, run, theme, props, settings, window, checking, closeOverlay, shared, setShared, notify } from "herdr";
+import { ChannelsPage, lineColor, lineWord, outgoing } from "./channels.js";
 import { client, places } from "./client.js";
 import { MemoryPage } from "./memory.js";
 import { RoutinesPage, notification } from "./routines.js";
@@ -46,6 +47,7 @@ export default class Bots extends View {
     this.rooms = [];
     this.problems = [];
     this.tasks = []; // subagents under way, of every bot
+    this.channels = { connections: [], waiting: [] };
     this.selected = p.bot ? { kind: "bot", id: p.bot } : p.room ? { kind: "room", id: p.room } : null;
     this.form = null; // "bot" | "room"
     this.log = null; // { items, room, more } of the selected one
@@ -122,9 +124,11 @@ export default class Bots extends View {
       const bots = await this.botd(["bot", "list"]);
       const rooms = await this.botd(["room", "list"]);
       const tasks = await this.botd(["task", "list"]);
+      const { connections = [], waiting = [] } = await this.botd(["channel", "list"]);
       // The daemon tells the first window that asks, and the system when none does.
       if (this.daemon.state === "online") for (const notice of (await this.botd(["routine", "notices"])).notices ?? []) notify(notification(notice));
       this.tasks = tasks.tasks ?? [];
+      this.channels = { connections, waiting };
       this.bots = bots.bots ?? [];
       this.rooms = rooms.rooms ?? [];
       this.problems = [...(bots.problems ?? []), ...(rooms.problems ?? [])];
@@ -138,7 +142,7 @@ export default class Bots extends View {
 
   async converse() {
     const at = this.selected;
-    if (!at || this.daemon.state === "missing") return;
+    if (!at || at.kind === "channels" || this.daemon.state === "missing") return;
     const mine = ++this.asked;
     const limit = String(this.limit);
     let log = null, error = null;
@@ -172,7 +176,12 @@ export default class Bots extends View {
     if (read) follow(this.screenScroll, this.screen.split("\n").length - 1);
   }
 
+  linkOf(out) {
+    return this.channels.connections.flatMap((one) => one.links).find((link) => link.name === out.link);
+  }
+
   item(at) {
+    if (at.kind === "channels") return this.channels;
     return (at.kind === "bot" ? this.bots : this.rooms).find((x) => x.id === at.id) ?? null;
   }
 
@@ -354,7 +363,14 @@ export default class Bots extends View {
     });
   }
 
+  showChannels(cx) {
+    if (this.selected?.kind === "channels") return;
+    this.select({ kind: "channels", id: "all" });
+    this.turn(new ChannelsPage(this, UI), cx);
+  }
+
   openForm(kind, cx) {
+    if (kind === "channel") return this.showChannels(cx);
     this.select(null);
     this.form = kind;
     this.newId.set_value("");
@@ -445,6 +461,18 @@ export default class Bots extends View {
       .when(fresh > 0, (el) => el.child(this.count(t, fresh)));
   }
 
+  channelRow(t, connection) {
+    const { id, links = [] } = connection, waiting = this.channels.waiting.filter((out) => out.connection === id).length;
+    const word = connection.state === "connected" ? (links.length ? links.map((link) => link.name).join(", ") : "no channel linked") : lineWord(connection);
+    return h_flex().id(`bots-channel-${id}`).flex_none().mx(6).px(8).py(6).gap(8).items_center().rounded(7).cursor_pointer()
+      .when(this.selected?.kind === "channels", (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.showChannels(cx))
+      .child(this.dot(t, lineColor(connection)))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().truncate().text_size(13).text_color(t.foreground).child(id))
+        .child(div().truncate().text_size(11).text_color(connection.state === "error" ? t.blocked : t.dim).child(word)))
+      .when(waiting > 0, (el) => el.child(this.count(t, waiting)));
+  }
+
   botRow(t, bot) {
     const word = this.status(bot.id);
     const waiting = (bot.queue?.queued ?? 0) + (bot.queue?.delivering ?? 0);
@@ -493,6 +521,8 @@ export default class Bots extends View {
       .children(this.bots.length ? this.bots.flatMap((bot) => [this.botRow(t, bot), ...this.tasks.filter((task) => task.bot === bot.id).map((task) => this.taskRow(t, task))]) : [empty(loading ? "Looking…" : "No bots yet")])
       .child(heading("Rooms", "room"))
       .children(this.rooms.length ? this.rooms.map((room) => this.roomRow(t, room)) : [empty(loading ? "Looking…" : "No rooms yet")])
+      .child(heading("Channels", "channel"))
+      .children(this.channels.connections.length ? this.channels.connections.map((one) => this.channelRow(t, one)) : [empty(loading ? "Looking…" : "Not connected to a messenger")])
       .children(this.problems.map((p, i) => div().id(`bots-problem-${i}`).px(14).py(4).text_size(11.5).text_color(t.blocked).child(`${p.id}: ${p.error}`)));
   }
 
@@ -549,8 +579,8 @@ export default class Bots extends View {
     const detail = m.steps.map((s) => div().pl(16).text_size(11).text_color(t.dim)
       .child(`${clock(s.at)}  ${STEPS[s.event] ?? s.event}${s.error ? `: ${s.error}` : ""}`));
     return this.bubble(t, m.id, {
-      from: m.from, who: { task: "Subagent", routine: "Routine" }[m.kind], at: m.at, text: m.text,
-      note: m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : m.title ?? "",
+      from: m.from, who: { task: "Subagent", routine: "Routine", channel: m.from }[m.kind], at: m.at, text: m.text,
+      note: m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : m.kind === "channel" ? `from outside, in ${m.title}` : m.title ?? "",
       // What became of a message it wrote is in the other bot's log.
       foot: m.outgoing ? [] : [state, ...(open ? detail : [])],
     });
@@ -562,7 +592,9 @@ export default class Bots extends View {
       this.badge(t, `@${x.bot} ${(STATES[x.state] ?? x.state).toLowerCase()}${x.last_error && x.state !== "delivered" ? `: ${x.last_error}` : ""}`, this.stateColor(t, x.state))))] : [];
     foot.push(...notices(m, room).map((line) => div().text_size(11.5).text_color(t.blocked).child(line)));
     const note = [m.hop > 0 ? `hop ${m.hop}` : "", m.to_default_host ? "to the default host" : "", m.mentions?.user ? "for you" : ""];
-    return this.bubble(t, m.message_id, { from: m.from, at: m.created_at, text: m.text, note: note.filter(Boolean).join(" · "), foot });
+    // Somebody outside wrote it, and not the person whose room it is.
+    if (m.via) note.unshift(`from outside, in ${m.via.link} on ${m.via.messenger}`);
+    return this.bubble(t, m.message_id, { from: m.via ? m.via.from : m.from, who: m.via?.from, at: m.created_at, text: m.text, note: note.filter(Boolean).join(" · "), foot });
   }
 
   header(t, name, note, buttons) {
@@ -653,6 +685,9 @@ export default class Bots extends View {
   }
 
   chat(t) {
+    if (this.selected.kind === "channels") {
+      return v_flex().size_full().min_h(0).child(this.header(t, "Channels", "Bots and rooms in a messenger", [])).child(this.page.view(t)).child(this.noticeView(t));
+    }
     const at = this.selected, isRoom = at.kind === "room";
     const item = this.item(at);
     if (!item) return this.nothing(t, this.daemon.state === "loading" ? "Looking…" : `There is no ${at.kind} ${at.id}.`);
@@ -661,6 +696,8 @@ export default class Bots extends View {
     const hint = this.logError ? null : !this.log ? "Loading…" : messages.length ? null
       : isRoom ? "Mention a member to ask them something: @<bot>, or @everyone." : "Nothing said yet.";
     if (this.page) return v_flex().size_full().min_h(0).child(this.botHead(t, item)).child(this.page.view(t)).children(this.peeked(t)).child(this.noticeView(t));
+    // What it wants to tell people outside, where the person sees what led to it.
+    const waiting = this.channels.waiting.filter((out) => isRoom ? room.members.includes(out.bot) && this.linkOf(out)?.reader.room === at.id : out.bot === at.id);
     return v_flex().size_full().min_h(0)
       .child(isRoom ? this.roomHead(t, room) : this.botHead(t, item))
       .when(Boolean(this.log?.more), (el) => el.child(h_flex().flex_none().pt(8).justify_center()
@@ -675,6 +712,7 @@ export default class Bots extends View {
         .child(div().flex_none().h(4)))
       .when(Boolean(this.logError), (el) => el.child(div().flex_none().px(12).py(6).text_size(12).text_color(t.blocked).child(`Couldn't load the messages: ${this.logError}`)))
       .children(isRoom ? [] : this.peeked(t))
+      .when(waiting.length > 0, (el) => el.child(v_flex().id("bots-outgoing").flex_none().max_h(260).overflow_y_scroll().px(12).pb(8).gap(8).children(waiting.map((out) => outgoing(this, UI, t, out)))))
       .when(!isRoom && this.status(at.id) === "blocked", (el) => el.child(this.approval(t, item)))
       .child(this.noticeView(t))
       .child(this.composerView(t, room));

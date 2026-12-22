@@ -1189,8 +1189,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   which has to be installed; the palette's Bots, `mod.open {"name": "bots"}`
   or a block with props `{bot}` or `{room}` to open on one; a bot's Memory tab
   has its persona, long-term memory, skills and the changes it suggests to them, its Subagents tab the jobs it handed to others,
-  its Routines tab what it does by itself at a time or after an event; see
-  `herdr-botd --help`). Shipped mods are Herdr's; duplicate with `mod.clone` before editing.
+  its Routines tab what it does by itself at a time or after an event;
+  Channels has who may write to bots from Slack and what waits to go out;
+  see `herdr-botd --help`). Shipped mods are Herdr's; duplicate with `mod.clone` before editing.
 
 ### Terminal link handlers
 

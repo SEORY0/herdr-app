@@ -116,6 +116,20 @@ fn tools() -> Value {
             &["name", "prompt", "when"]
         ),
         tool("list_routines", "Your routines, with their state and last run.", json!({}), &[]),
+        tool(
+            "list_channels",
+            "Channels of messengers such as Slack that you are linked to. What people write there reaches you as messages, and your \
+             last message of that turn goes back by itself.",
+            json!({}),
+            &[]
+        ),
+        tool(
+            "post_to_channel",
+            "Suggest a message to post in one of your channels, when nobody there asked for it. The person reads it and decides whether it \
+             is posted. Not for answers.",
+            json!({ "channel": text("Its name, as list_channels has it"), "text": text("The whole message, in Markdown") }),
+            &["channel", "text"]
+        ),
         tool("read_skill", "Read one of your skills before doing the job it is for.", json!({ "name": text("The skill's name") }), &["name"]),
     ])
 }
@@ -147,6 +161,8 @@ fn request(tool: &str, given: &Value, bot: &str) -> Option<Request> {
         }
         "list_routines" => Request::new("routine.list").with("bot", bot),
         "remember" => pass(Request::new("memory.propose").with("bot", bot), &[("fact", "add")]),
+        "list_channels" => Request::new("channel.links").with("bot", bot),
+        "post_to_channel" => by_caller(pass(Request::new("channel.send").with("bot", bot), &[("channel", "link"), ("text", "text")])),
         "read_skill" => pass(Request::new("skill.show").with("bot", bot), &[("name", "name")]),
         _ => return None,
     })
@@ -161,6 +177,7 @@ fn said(tool: &str, body: &Value) -> String {
         "propose_routine" if body["routine"]["state"] == "proposed" => {
             format!("Suggested as {}. It does nothing until the person accepts it; tell them what it is for.", word(&body["routine"]["id"]))
         }
+        "post_to_channel" => "Suggested. It is posted if the person accepts it; go on without waiting for that.".into(),
         "remember" if body["change"]["state"] == "pending" => "Suggested. The person decides whether to keep it.".into(),
         "remember" => "Remembered.".into(),
         "read_skill" => word(&body["text"]),
@@ -190,7 +207,7 @@ mod tests {
         let list = call(json!({"jsonrpc": "2.0", "id": "x", "method": "tools/list"})).unwrap();
         assert_eq!(list["id"], "x");
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["task", "check_subagent", "stop_subagent", "remember", "propose_routine", "list_routines", "read_skill"]);
+        assert_eq!(names, ["task", "check_subagent", "stop_subagent", "remember", "propose_routine", "list_routines", "list_channels", "post_to_channel", "read_skill"]);
         assert_eq!(call(json!({"id": 1, "method": "resources/list"})).unwrap()["error"]["code"], -32601);
         assert_eq!(answer("{", |_| Ok(json!({})), "ada").unwrap()["error"]["code"], -32700);
     }

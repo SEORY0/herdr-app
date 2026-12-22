@@ -22,6 +22,7 @@ use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 
 use crate::changes::Changes;
+use crate::channels::store::{Channels, Reader};
 use crate::files::{FileLock, append_line, read_lines};
 use crate::paths::{BotHome, validate_bot_id};
 use crate::mentions::USER;
@@ -62,6 +63,8 @@ pub enum Kind {
     Task,
     /// A routine is due; `from` is its id (see `routines`).
     Routine,
+    /// From outside, through a messenger; `from` is the sender there (see `channels`).
+    Channel,
     /// Asks the bot what is worth remembering (see `service::knowledge`).
     Reflection,
     /// What the bot answered in its terminal (see `replies`).
@@ -250,6 +253,7 @@ pub struct Store {
     pub changes: Changes,
     pub tasks: Tasks,
     pub routines: Routines,
+    pub channels: Channels,
     _lock: FileLock,
 }
 
@@ -272,6 +276,7 @@ impl Store {
             changes: Changes::open(state.join("changes"))?,
             tasks: Tasks::open(state.join("tasks"))?,
             routines: Routines::open(state.join("routines"))?,
+            channels: Channels::open(state.join("channels"), now)?,
             _lock: lock,
         };
         for id in registry::trashed(home)? {
@@ -435,6 +440,22 @@ impl Store {
         };
         self.append(bot, Event::Replied, message, now)?;
         Ok((id, true))
+    }
+
+    /// Whether what the bot does now may come from somebody outside (see
+    /// `channels`): that was the last it was sent, and nothing says that
+    /// something else began the present turn.
+    pub fn outside(&self, bot: &str) -> bool {
+        let Some(log) = self.logs.get(bot) else { return false };
+        if log.turn.as_ref().is_some_and(|turn| turn.message_id.is_none()) {
+            return false;
+        }
+        let last = log.messages.iter().filter(|m| m.state == State::Delivered).max_by_key(|m| &m.updated_at);
+        last.is_some_and(|m| match m.kind {
+            Kind::Channel => true,
+            Kind::Room => m.client_id.as_ref().is_some_and(|key| self.rooms.from_outside(key)),
+            _ => false,
+        })
     }
 
     /// The harness is about to begin a turn, or was told more during one.
@@ -604,6 +625,7 @@ impl Store {
         self.changes.forget_bot(bot)?;
         self.tasks.forget_bot(bot)?;
         self.routines.forget_bot(bot)?;
+        self.channels.forget(&Reader::Bot(bot.to_owned()), now)?;
         self.logs.remove(bot);
         match fs::remove_file(self.path(bot)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -666,7 +688,7 @@ impl Log {
 
 /// Kinds whose answers matter to the daemon.
 fn marked(kind: Kind) -> bool {
-    kind == Kind::Routine
+    matches!(kind, Kind::Routine | Kind::Channel)
 }
 
 const MARK: &str = "[herdr message ";

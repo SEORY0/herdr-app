@@ -163,10 +163,12 @@ impl Service {
         if from != BY_USER && config.memory_updates == MemoryUpdates::Off {
             return Err(ServiceError::new("not_allowed", format!("{bot:?} does not take proposals")));
         }
-        let auto = config.memory_updates == MemoryUpdates::Auto;
         let summary = params.optional::<String>("summary")?;
         let now = self.now();
-        let change = self.store().changes.propose(&self.home, &bot, subject, edit, from, summary, auto, now)?;
+        let mut store = self.store();
+        // What somebody outside had it remember is for the person to accept.
+        let auto = config.memory_updates == MemoryUpdates::Auto && !store.outside(&bot);
+        let change = store.changes.propose(&self.home, &bot, subject, edit, from, summary, auto, now)?;
         changed(&bot, &change)
     }
 
