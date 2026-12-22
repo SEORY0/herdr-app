@@ -17,8 +17,8 @@ pub const CODEX: &str = "codex";
 /// A longer answer is cut: it has to fit in one request to the daemon.
 pub const MAX_REPLY_BYTES: usize = 100_000;
 
-/// What a chat shows when Codex says that the messages did not fit on a Windows command line.
-const OMITTED: &str = "(This answer was too long for Codex to pass on. It is in the bot's terminal.)";
+/// What a chat shows when a turn's messages, asked or answered, did not fit on a Windows command line.
+const OMITTED: &str = "(Codex could not pass on this turn: its report was too long. The bot's terminal has it.)";
 
 /// What a harness adds to its command line to report `bot`'s answers.
 /// `program` is this herdr-botd.

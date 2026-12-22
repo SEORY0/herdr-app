@@ -7,7 +7,7 @@ import * as memoryModule from "../defaults/mods/bots/memory.js";
 import * as routinesModule from "../defaults/mods/bots/routines.js";
 import * as subagentsModule from "../defaults/mods/bots/subagents.js";
 
-const { clock, complete, fromRoom, hints, items, notices, segments, typing, unread } = transcript as any;
+const { clock, complete, fromRoom, hints, items, notices, segments, squeeze, typing, unread } = transcript as any;
 const { client, places } = clientModule as any;
 const source = (await readFile(new URL("../defaults/mods/bots/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\r?\n/gm, "").replace("export default class Bots", "class Bots");
@@ -62,13 +62,14 @@ const bob = { id: "bob", name: "Bob", harness: "codex", message_count: 0, queue:
 const design = { id: "design", name: "Design", members: ["ada", "bob"], default_host: "ada", max_hops: 3, max_replies_per_turn: 5, message_count: 1 };
 
 /** The mod with a herdr-botd that answers from `answers`, by the command's first words. */
-async function open(options: { answers?: Record<string, any>; props?: object; terminals?: any[]; panes?: any[]; seen?: object; checking?: boolean } = {}) {
+async function open(options: { answers?: Record<string, any>; props?: object; terminals?: any[]; panes?: any[]; seen?: object; data?: Map<string, any>; checking?: boolean } = {}) {
   const answers: Record<string, any> = {
     status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }), "routine notices": ok({ notices: [] }),
     history: ok({ entries: [] }), "room history": ok({ room: design, messages: [] }), ...options.answers,
   };
   const calls: string[][] = [], effects: any[] = [], tasks: Promise<unknown>[] = [], timers: Function[] = [];
-  const data = new Map<string, string>(options.seen ? [["seen", JSON.stringify(options.seen)]] : []);
+  const area = { y: 0, height: 0, content: 0 }; // where every scroll area is
+  const data = options.data ?? new Map<string, any>(options.seen ? [["bots.seen", options.seen]] : []);
   const exec = async (command: string, args: string[]) => {
     calls.push(args.slice(1));
     const key = Object.keys(answers).filter((k) => args.slice(1).join(" ").startsWith(k)).sort((a, b) => b.length - a.length)[0];
@@ -85,13 +86,13 @@ async function open(options: { answers?: Record<string, any>; props?: object; te
     ...transcript, ...clientModule, ...memoryModule, ...routinesModule, ...subagentsModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
     InputState: { new: field }, TextareaState: { new: field }, Input: { new: element }, Textarea: { new: element },
     TextView: { markdown: (_id: string, text: string) => element().child(text) },
-    ScrollHandle: { new: () => ({ offset: () => ({ y: 0 }), viewport_size: () => ({ height: 0 }), content_size: () => ({ height: 0 }), scroll_to_item: (i: number) => effects.push(["scroll", i]) }) },
+    ScrollHandle: { new: () => ({ offset: () => ({ y: area.y }), viewport_size: () => ({ height: area.height }), content_size: () => ({ height: area.content }), scroll_to_item: (i: number) => effects.push(["scroll", i]) }) },
     exec, hc: async (args: string[]) => { effects.push(["hc", ...args]); return { code: 0, stdout: "$ screen\n", stderr: "" }; },
     home: () => "/home/me", terminals: () => options.terminals ?? [], agents: () => [], panes: () => options.panes ?? [],
     run: (...args: any[]) => { effects.push(args); }, theme: () => ({}), props: () => options.props ?? {}, settings: () => ({ zoom: 1, font_family: "Mono" }),
     notify: (n: object) => effects.push(["notify", n]),
     window: () => ({ platform: "linux", visible: true }), checking: () => Boolean(options.checking), closeOverlay: (id: string) => effects.push(["closeOverlay", id]),
-    localStorage: { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v) },
+    shared: (key: string) => data.get(key) ?? null, setShared: (key: string, value: any) => { data.set(key, value); },
   };
   const Bots = new Function(...Object.keys(globals), `${source}; return Bots;`)(...Object.values(globals));
   const view = new Bots();
@@ -106,7 +107,7 @@ async function open(options: { answers?: Record<string, any>; props?: object; te
     target.click({}, cx);
     await settle();
   };
-  return { view, cx, calls, effects, answers, data, settle, draw, click, text: () => textOf(draw()) };
+  return { view, cx, calls, effects, answers, data, area, settle, draw, click, text: () => textOf(draw()) };
 }
 
 test("the manifest stays out of layouts and opens from the palette", () => {
@@ -124,6 +125,11 @@ test("tool calls are split from Markdown, other code blocks stay in it", () => {
   expect(segments("```toolbox\nb\n```")[0].tool).toBeNull();
   expect(segments("```tool a\nnever closed")).toEqual([{ tool: "a", text: "never closed" }]);
   expect(segments(undefined)).toEqual([]);
+});
+
+test("a terminal's screen is squeezed to what it says", () => {
+  expect(squeeze(`\n> hi${"\n  ".repeat(20)}\n${"─".repeat(200)}\n❯ \n${"-".repeat(60)}\n\n`)).toBe(`\n> hi\n\n\n${"─".repeat(48)}\n❯ \n${"-".repeat(60)}`);
+  expect(squeeze("a\n\n\nb")).toBe("a\n\n\nb");
 });
 
 test("a bot's log becomes one item per message with its delivery steps", () => {
@@ -225,9 +231,53 @@ test("the list shows live status, harness, queue and what is new", async () => {
   expect(textOf(find(s.draw(), "bots-room:design"))).toBe("Design ada, bob");
   await s.click("bots-bot:ada");
   // Seen now, and what is gone is forgotten.
-  expect(JSON.parse(s.data.get("seen")!)).toEqual({ "bot:ada": 2, "bot:bob": 0, "room:design": 1 });
+  expect(s.data.get("bots.seen")).toEqual({ "bot:ada": 2, "bot:bob": 0, "room:design": 1 });
   // The first time ever nothing counts as new.
   expect(textOf(find((await open()).draw(), "bots-bot:ada"))).toBe("Ada not running claude · opus 1 queued");
+});
+
+test("what one view showed is not new in another, and only what is on screen counts as shown", async () => {
+  const tab = await open({ props: { bot: "ada" }, seen: { "bot:ada": 1 } });
+  const other = await open({ data: tab.data });
+  const label = () => textOf(find(other.draw(), "bots-bot:ada"));
+  // Not drawn yet: its tab is behind another one.
+  expect(label()).toEndWith("queued 1");
+  tab.draw();
+  tab.view.tick(tab.cx, false);
+  await tab.settle();
+  expect(tab.data.get("bots.seen")["bot:ada"]).toBe(2);
+  expect(label()).toEndWith("queued");
+  // A view that looked earlier doesn't take the count back.
+  tab.data.set("bots.seen", { ...tab.data.get("bots.seen"), "bot:ada": 3 });
+  tab.draw();
+  tab.view.tick(tab.cx, false);
+  await tab.settle();
+  expect(tab.data.get("bots.seen")["bot:ada"]).toBe(3);
+});
+
+test("a chat stays at its end until the person scrolls up", async () => {
+  const said = (n: number) => ok({ room: design, messages: Array.from({ length: n }, (_, i) => ({ seq: i, from: "ada", text: `${i}`, at: "t", deliveries: [] })) });
+  const s = await open({ props: { room: "design" }, answers: { "room history": said(9) } });
+  const look = async (area: object) => {
+    s.effects.length = 0;
+    Object.assign(s.area, area);
+    s.view.tick(s.cx, false);
+    await s.settle();
+    return s.effects.filter(([what]) => what === "scroll");
+  };
+  // To what is under the last message, which can be taller than the chat.
+  expect(find(s.draw(), "bots-log-room:design").children).toHaveLength(10);
+  expect(await look({ y: 500, height: 500, content: 1000 })).toEqual([["scroll", 9]]);
+  s.answers["room history"] = said(10);
+  expect(await look({})).toEqual([["scroll", 10]]);
+  // The composer or the screen took some of its height.
+  expect(await look({ height: 300 })).toEqual([["scroll", 10]]);
+  expect(await look({ y: 700 })).toEqual([["scroll", 10]]);
+  // Scrolled up, also in between a change of its size and the next look.
+  expect(await look({ y: 200, height: 250 })).toEqual([]);
+  s.answers["room history"] = said(11);
+  expect(await look({ height: 500 })).toEqual([]);
+  expect(await look({ y: 700, height: 300 })).toEqual([["scroll", 11]]);
 });
 
 test("a daemon that is down, missing or broken is said, not thrown", async () => {
@@ -272,7 +322,7 @@ test("a chat shows messages with foldable tool calls and delivery steps", async 
   expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toContain("ls");
   await s.click("bots-steps-in-m1");
   expect(s.text()).toContain("Gave up: boom");
-  expect(s.effects).toContainEqual(["scroll", 0]);
+  expect(s.effects).toContainEqual(["scroll", 1]);
 });
 
 test("a blocked bot asks for an answer in its terminal; peeking reads its screen", async () => {
