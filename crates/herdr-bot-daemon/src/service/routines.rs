@@ -23,7 +23,7 @@ use crate::process;
 use crate::registry;
 use crate::routines::{Cause, Routine, RoutineState, Run, RunState};
 use crate::schedule::{self, Due, On, Trigger, When};
-use crate::store::{Event, Kind, MAX_TEXT_BYTES, NewMessage, State, Store};
+use crate::store::{Event, Kind, MAX_TEXT_BYTES, NewMessage, NewReply, State, Store};
 use crate::tasks::{self, Task, TaskState};
 use crate::time;
 
@@ -468,8 +468,10 @@ impl Service {
         let now = self.now();
         let mut store = self.store();
         // Whose doing it was: what a bot or its subagents do never starts the bot's own routines.
-        let task = terminal.labels.get(TASK_LABEL).and_then(|id| store.tasks.find(id)).map(|t| t.bot.clone());
-        let doer = terminal.labels.get(BOT_LABEL).cloned().or(task);
+        let task = terminal.labels.get(TASK_LABEL).and_then(|id| store.tasks.find(id));
+        // A routine's session of its own is the bot; another subagent only works for it.
+        let itself = terminal.labels.get(BOT_LABEL).or(task.filter(|t| t.run.is_some()).map(|t| &t.bot)).cloned();
+        let doer = itself.clone().or(task.map(|t| t.bot.clone()));
         if let Some(doer) = &doer {
             happened["bot"] = json!(doer);
         }
@@ -478,7 +480,9 @@ impl Service {
             let Ok(When::Event(trigger)) = When::parse(&routine.when) else {
                 continue;
             };
-            let of_it = trigger.label.as_ref().is_none_or(|(key, value)| terminal.labels.get(key) == Some(value));
+            let of_it = trigger.label.as_ref().is_none_or(|(key, value)| {
+                terminal.labels.get(key) == Some(value) || key == BOT_LABEL && itself.as_ref() == Some(value)
+            });
             if of_it && fits(&trigger) {
                 let mut happened = happened.clone();
                 happened["event"] = json!(match trigger.on {
@@ -748,7 +752,8 @@ impl Service {
         };
         // A bot in its own session has answered in its transcript already.
         if let Some(text) = answer.as_ref().filter(|_| run.task.is_some() && !nothing_new) {
-            self.store().reply(&run.bot, Kind::Routine, Some(format!("run-{}", run.id)), text.clone(), false, self.now())?;
+            let found = NewReply { id: Some(format!("run-{}", run.id)), text: text.clone(), by_routine: true, ..NewReply::default() };
+            self.store().reply(&run.bot, found, self.now())?;
         }
         self.change_open(run, |run| {
             run.state = RunState::Done;

@@ -331,12 +331,12 @@ the daemon adds that to the bot's transcript as a `replied` entry. Nothing reads
 
 | Harness | Started with | What it runs |
 | --- | --- | --- |
-| `claude` | `--settings .state/harness/<id>.json`, with a `Stop` and a `StopFailure` hook beside the person's own | `herdr-botd hook claude <id>`, JSON on standard input |
+| `claude` | `--settings .state/harness/<id>.json`, with a `Stop`, a `StopFailure` and a `UserPromptSubmit` hook beside the person's own | `herdr-botd hook claude <id>`, JSON on standard input |
 | `codex` | `-c notify=[…]`, in place of a `notify` in the person's own config | `herdr-botd hook codex <id> <json>` |
 | a custom `command` | unchanged | nothing; it can run `herdr-botd reply <id> <text>` itself |
 
 `hook` never fails or prints for the harness; what goes wrong is on its standard error. In IPC both are
-`bot.reply` with `bot`, `text`, `message_id` and `failed` (the turn ended in an error), answered with `message_id` and `duplicate`. Limits:
+`bot.reply` with `bot`, `text`, `message_id`, `failed` (the turn ended in an error) and `answers` (the message it is for; see Phase 5), answered with `message_id` and `duplicate`. Limits:
 
 - Only the last message of a turn is reported, not what came before it or the tools it used. Peek shows the rest.
 - A turn that a person interrupts reports nothing. One started in the terminal does, though its question is not in the chat.
@@ -576,6 +576,9 @@ the last 100 runs of each routine stay.
   called information and not instructions. Its key is `routine:<run>:<attempt>`, so it is queued once.
 - **The answer** is what the bot's harness reports at the end of that turn (see Phase 2). A program that reports nothing counts as done once it was idle
   for 30 seconds (2 minutes for one that should have reported).
+  Each such message ends in a line with its id (`[herdr message m-…]`). `claude` tells the daemon which message begins a turn with its
+  `UserPromptSubmit` hook (`bot.prompt`; only the id, never what was typed), `codex` with its report, a program of your own with
+  `reply --answers <id>`. So what the person asks in the terminal is not taken for the answer. Without that, the next answer after the delivery is.
 - **A failure** is a check that fails, a message that cannot be delivered, a bot whose program ends, or a turn that ends in an API error
   (claude's `StopFailure` hook; codex does not tell).
 

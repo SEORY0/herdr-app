@@ -195,7 +195,7 @@ impl Service {
             return Ok(false);
         }
         if failed {
-            return self.finish(id, TaskState::Failed, Some(text), Some("its last turn ended in an error".into()), true);
+            return self.finish(id, TaskState::Failed, Some(text.clone()), Some(format!("its last turn ended in an error: {text}")), true);
         }
         self.finish(id, TaskState::Done, Some(text), None, true)
     }

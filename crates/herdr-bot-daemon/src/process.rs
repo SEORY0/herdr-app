@@ -45,10 +45,15 @@ pub fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
         std::thread::sleep(Duration::from_millis(10));
     };
     // Something that it started may hold the pipes open: don't wait for their end forever.
+    let end = Instant::now() + Duration::from_secs(1);
     let text = |pipe: mpsc::Receiver<Vec<u8>>| {
         let mut bytes = Vec::new();
-        while let Ok(chunk) = pipe.recv_timeout(Duration::from_millis(500)) {
+        // What is there already comes also after `end`.
+        while let Ok(chunk) = pipe.recv_timeout(end.saturating_duration_since(Instant::now())) {
             bytes.extend(chunk);
+            if Instant::now() >= end {
+                break;
+            }
         }
         String::from_utf8_lossy(&bytes).into_owned()
     };
@@ -80,4 +85,19 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
         });
     }
     receiver
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_it_leaves_behind_does_not_hold_it_up() {
+        let started = Instant::now();
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo first; (for i in $(seq 60); do echo more; sleep 0.1; done) & exit 3"]);
+        let out = run(&mut command, Duration::from_secs(30)).unwrap();
+        assert!(out.stdout.starts_with("first\n") && out.code == Some(3));
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
 }

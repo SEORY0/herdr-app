@@ -167,13 +167,48 @@ struct Log {
     turns: Turns,
     /// The delivered message whose turn is under way, if its answer matters.
     asked: Option<String>,
+    /// What the harness said began the present turn. Not on record: without it
+    /// an answer is only taken for the one to `asked`.
+    turn: Option<Turn>,
     answers: HashMap<String, Answer>,
+}
+
+/// What began a turn, by the mark in what was typed (see [`mark`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Turn {
+    /// The message; none when it was something else, such as the person typing.
+    pub message_id: Option<String>,
+    /// Something else was typed in since.
+    pub mixed: bool,
+}
+
+impl Turn {
+    /// How an answer's record names it.
+    fn key(&self) -> String {
+        let how = if self.mixed { "follows" } else { "answers" };
+        format!("{how}:{}", self.message_id.as_deref().unwrap_or_default())
+    }
+}
+
+/// What a bot answered.
+#[derive(Clone, Debug, Default)]
+pub struct NewReply {
+    pub id: Option<String>,
+    pub text: String,
+    /// Its turn ended in an error, and the text says which.
+    pub failed: bool,
+    /// What the harness says began the turn, if it says so with the answer.
+    pub turn: Option<Turn>,
+    /// A routine's session of its own found it out: no turn in the bot's terminal ended with it.
+    pub by_routine: bool,
 }
 
 /// How the turn that a message started ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
     pub text: String,
+    /// The harness said that this message began the turn, and nothing was typed since.
+    pub sure: bool,
     /// It ended in an error, and the text says which.
     pub failed: bool,
 }
@@ -367,9 +402,8 @@ impl Store {
 
     /// Records what `bot` answered, or the error its turn ended in. It is for
     /// reading only and never queued. `false` if that id is recorded already.
-    /// `kind` is [`Kind::Reply`], or [`Kind::Routine`] for what a routine's session
-    /// of its own found out: no turn in the bot's terminal ended with it.
-    pub fn reply(&mut self, bot: &str, kind: Kind, id: Option<String>, text: String, failed: bool, now: u64) -> io::Result<(String, bool)> {
+    pub fn reply(&mut self, bot: &str, new: NewReply, now: u64) -> io::Result<(String, bool)> {
+        let NewReply { id, text, failed, turn, by_routine } = new;
         validate_bot_id(bot)?;
         validate_length(&text, MAX_REPLY_BYTES)?;
         let id = id.unwrap_or_else(|| new_message_id(now));
@@ -377,12 +411,13 @@ impl Store {
         if self.logs.get(bot).is_some_and(|log| log.replies.contains(&id)) {
             return Ok((id, false));
         }
+        let told = self.logs.get_mut(bot).filter(|_| !by_routine).and_then(|log| log.turn.take());
         let at = time::rfc3339(now);
         let message = Message {
             message_id: id.clone(),
-            client_id: None,
+            client_id: turn.or(told).map(|turn| turn.key()),
             bot: USER.into(),
-            kind,
+            kind: if by_routine { Kind::Routine } else { Kind::Reply },
             from: bot.to_owned(),
             text,
             state: if failed { State::Failed } else { State::Delivered },
@@ -397,6 +432,15 @@ impl Store {
         };
         self.append(bot, Event::Replied, message, now)?;
         Ok((id, true))
+    }
+
+    /// The harness is about to begin a turn, or was told more during one.
+    pub fn prompted(&mut self, bot: &str, message_id: Option<String>) {
+        let log = self.logs.entry(bot.to_owned()).or_default();
+        match &mut log.turn {
+            Some(turn) if turn.message_id.is_some() && message_id.is_none() => turn.mixed = true,
+            turn => *turn = Some(Turn { message_id, mixed: false }),
+        }
     }
 
     /// Records one change to a message. One that would queue a revoked message
@@ -570,11 +614,22 @@ impl Log {
         let mut message = entry.message;
         self.turns.count(entry.event, message.kind);
         match entry.event {
-            Event::Delivered => self.asked = (message.kind == Kind::Routine).then(|| message.message_id.clone()),
+            Event::Delivering => self.turn = None,
+            // Unless the answer was quicker.
+            Event::Delivered => self.asked = (marked(message.kind) && !self.answers.contains_key(&message.message_id)).then(|| message.message_id.clone()),
             Event::Replied if message.kind == Kind::Reply => {
-                if let Some(asked) = self.asked.take() {
-                    let failed = message.state == State::Failed;
-                    self.answers.insert(asked, Answer { text: message.text.clone(), failed });
+                let (how, id) = message.client_id.as_deref().and_then(|key| key.split_once(':')).unzip();
+                let asked = match id {
+                    None => self.asked.take(),
+                    Some(id) => {
+                        self.asked.take_if(|asked| id.is_empty() || asked == id);
+                        let known = self.messages.iter().rev().any(|m| m.message_id == id && marked(m.kind));
+                        known.then(|| id.to_owned())
+                    }
+                };
+                if let Some(asked) = asked {
+                    let answer = Answer { text: message.text.clone(), sure: how == Some("answers"), failed: message.state == State::Failed };
+                    self.answers.insert(asked, answer);
                 }
             }
             _ => {}
@@ -603,6 +658,25 @@ impl Log {
             None => self.messages.push(message),
         }
     }
+}
+
+/// Kinds whose answers matter to the daemon.
+fn marked(kind: Kind) -> bool {
+    kind == Kind::Routine
+}
+
+const MARK: &str = "[herdr message ";
+
+/// What goes to the end of such a message when it is typed in, so that the
+/// harness can say which message began a turn. Empty for others.
+pub fn mark(message: &Message) -> String {
+    if marked(message.kind) { format!("\n\n{MARK}{}]", message.message_id) } else { String::new() }
+}
+
+/// The message that a prompt is, by its mark.
+pub fn marked_message(prompt: &str) -> Option<String> {
+    let (id, rest) = prompt.rsplit_once(MARK)?.1.split_once(']')?;
+    (rest.trim().is_empty() && validate_message_id(id).is_ok()).then(|| id.to_owned())
 }
 
 pub fn validate_text(text: &str) -> io::Result<()> {

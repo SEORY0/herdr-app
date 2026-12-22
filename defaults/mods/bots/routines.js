@@ -6,6 +6,9 @@ import { clock } from "./transcript.js";
 export const RUN_WORDS = { due: "starting", queued: "waits for the bot", running: "working", done: "done", failed: "failed", skipped: "skipped" };
 const EXAMPLES = ["every 1h", "weekdays 09:00", "on done of <bot>"];
 
+/** An answer where there is room for one line: without its line breaks and marks of Markdown. */
+const oneLine = (text) => String(text ?? "").replace(/^#+ /gm, "").replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim();
+
 /** How a run went, in a few words. */
 export function outcome(run) {
   if (!run) return "never ran";
@@ -32,7 +35,7 @@ export function traits(routine) {
 /** What a notification of the daemon's says here. */
 export function notification(notice) {
   const { kind, bot, name, text } = notice;
-  const short = String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 240);
+  const short = oneLine(text).slice(0, 240);
   if (kind === "proposed") return { title: `@${bot} suggests a routine`, body: `${name} (${short})`, level: "info" };
   return { title: `${name} ${kind === "failed" ? "failed" : "is done"} (@${bot})`, body: short, level: kind === "failed" ? "error" : "success" };
 }
@@ -160,7 +163,7 @@ export class RoutinesPage {
     const line = (run) => h_flex().gap(8)
       .child(div().flex_none().w(110).text_size(11.5).text_color(t.dim).child(clock(run.due_at)))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(run.state === "failed" ? t.blocked : t.muted)
-        .child([outcome(run), run.answer?.replace(/\s+/g, " ")].filter(Boolean).join(" · ")));
+        .child([outcome(run), oneLine(run.answer)].filter(Boolean).join(" · ")));
     return v_flex().flex_none().rounded(8).border_1().border_color(t.border).bg(t.background)
       .child(h_flex().id(`bots-routine-${id}`).px(10).py(7).gap(8).items_center().cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.unfold(id, cx))
         .child(svg(`mods/workspace-chrome/${unfolded ? "chevron-down" : "chevron-right"}.svg`).size(12).flex_none().text_color(t.dim))

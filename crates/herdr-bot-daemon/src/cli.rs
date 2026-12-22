@@ -72,7 +72,8 @@ Messages
   history <bot> [--limit <n>] [--before <seq>]
                             every message, delivery step and answer, oldest first
   reply <bot> <text>        record what a bot answered (text - reads standard input);
-                            claude and codex do it by themselves
+                            claude and codex do it by themselves. --answers <id>:
+                            to the message with [herdr message <id>] at its end
   hook claude|codex <bot>   what they run for that, with their own JSON
 
 Rooms
@@ -634,13 +635,16 @@ fn dm(context: &mut Context, args: Vec<String>) -> Result<()> {
 }
 
 fn reply(context: &mut Context, args: Vec<String>) -> Result<()> {
-    let (mut request, _) = message(context, args, "bot.reply", "bot", &[], &[])?;
+    let (mut request, args) = message(context, args, "bot.reply", "bot", &["answers"], &[])?;
+    if let Some(id) = args.value("answers") {
+        request = request.with("answers", id);
+    }
     // Its answers have no key of their own.
     request.params.remove("client_id");
     context.show(&request, |body| word(&body["message_id"]))
 }
 
-/// Run by a harness at the end of a turn. Whatever goes wrong here must not
+/// Run by a harness at the begin and the end of a turn. Whatever goes wrong here must not
 /// trouble it, so this prints nothing and only complains on standard error.
 fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
     let ([harness, bot], input) = match &args[..] {
@@ -650,15 +654,21 @@ fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
     };
     let input = input.map_or_else(|| std::io::read_to_string(std::io::stdin()), Ok);
     let input = input.map_err(|e| e.to_string());
-    let done = input.and_then(|input| replies::parse(harness, &input)).and_then(|reply| {
-        let Some(reply) = reply else { return Ok(()) };
-        let mut request = Request::new("bot.reply").with("bot", bot.as_str()).with("text", reply.text);
-        if let Some(id) = reply.id {
-            request = request.with("message_id", id);
-        }
-        if reply.failed {
-            request = request.with("failed", true);
-        }
+    let done = input.and_then(|input| replies::parse(harness, &input)).and_then(|report| {
+        let request = match report {
+            None => return Ok(()),
+            Some(replies::Report::Prompt(id)) => Request::new("bot.prompt").with("bot", bot.as_str()).with("message_id", id),
+            Some(replies::Report::Reply(reply)) => {
+                let mut request = Request::new("bot.reply").with("bot", bot.as_str()).with("text", reply.text).with("message_id", reply.id);
+                if reply.failed {
+                    request = request.with("failed", true);
+                }
+                if let Some(turn) = reply.turn {
+                    request = request.with("answers", turn.message_id.unwrap_or_default()).with("mixed", turn.mixed);
+                }
+                request
+            }
+        };
         context.ask(&request).map(drop).map_err(|e| match e {
             Failure::Usage(error) | Failure::Failed(_, error) => error,
         })

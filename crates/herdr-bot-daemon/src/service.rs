@@ -26,7 +26,7 @@ use crate::rooms::{NewRoomMessage, Room, RoomMessage, Target, delivery_key};
 use crate::routines::RoutineState;
 use crate::shell::quoted;
 use crate::store::{
-    Event, Kind, Message, NewMessage, State, Store, new_message_id, validate_message_id,
+    Event, Kind, Message, NewMessage, NewReply, State, Store, Turn, mark, new_message_id, validate_message_id,
     validate_text,
 };
 use crate::time;
@@ -311,6 +311,7 @@ impl Service {
             "bot.status" => self.bot_status(params),
             "bot.start" => self.bot_start(params),
             "bot.reply" => self.bot_reply(params),
+            "bot.prompt" => self.bot_prompt(params),
             "message.send" => self.message_send(params),
             "dm" => self.dm(params),
             "context.show" => self.context_show(params),
@@ -606,7 +607,7 @@ impl Service {
 
     /// What a bot answered, for its transcript. Nothing is typed anywhere.
     fn bot_reply(&self, params: Params) -> Reply {
-        params.only(&["bot", "text", "message_id", "failed"])?;
+        params.only(&["bot", "text", "message_id", "failed", "answers", "mixed"])?;
         let bot = params.text("bot")?;
         let failed = params.flag("failed")?;
         // A subagent's harness reports the same way, under the job's id.
@@ -617,9 +618,29 @@ impl Service {
         let mut store = self.store();
         let config = registry::load(&self.home, &bot)?;
         let id = params.optional("message_id")?;
-        let (id, new) = store.reply(&bot, Kind::Reply, id, params.text("text")?, failed, self.now())?;
+        let answers = params.optional::<String>("answers")?;
+        if let Some(message_id) = answers.as_ref().filter(|id| !id.is_empty()) {
+            validate_message_id(message_id)?;
+        }
+        let mixed = params.flag("mixed")?;
+        let turn = answers.map(|id| Turn { message_id: Some(id).filter(|id| !id.is_empty()), mixed });
+        let (id, new) = store.reply(&bot, NewReply { id, text: params.text("text")?, failed, turn, by_routine: false }, self.now())?;
         self.reflect(&mut store, &config)?;
         Ok(json!({ "bot": bot, "message_id": id, "duplicate": !new }))
+    }
+
+    /// The bot's harness was given something to do: one of the daemon's messages, or anything else.
+    fn bot_prompt(&self, params: Params) -> Reply {
+        params.only(&["bot", "message_id"])?;
+        let bot = params.text("bot")?;
+        let message_id = params.optional::<String>("message_id")?;
+        let mut store = self.store();
+        // Of a subagent only the end matters.
+        if store.tasks.find(&bot).is_none() {
+            registry::load(&self.home, &bot)?;
+            store.prompted(&bot, message_id);
+        }
+        Ok(json!({ "bot": bot }))
     }
 
     fn enqueue(&self, params: &Params, to: &str, kind: Kind, from: String) -> Reply {
@@ -978,7 +999,7 @@ impl Service {
             self.preface(&mut store, &config, &terminal)
         };
         let (preface, told) = preface.unzip();
-        let text = preface.unwrap_or_default() + &prompt(&message);
+        let text = preface.unwrap_or_default() + &prompt(&message) + &mark(&message);
         // The store is not locked meanwhile: hc waits for a person to finish typing.
         match self.core.send(&terminal, &text) {
             Ok(()) => {

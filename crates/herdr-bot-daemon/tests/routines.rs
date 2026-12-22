@@ -46,7 +46,17 @@ impl Rig {
         let read = self.deliver(bot, address);
         self.ok("bot.reply", json!({"bot": bot, "text": text}));
         self.tick();
-        read
+        // Without the mark that says which message it is.
+        read.rsplit_once("\n\n[herdr message ").unwrap().0.into()
+    }
+
+    /// Starts the subagent of a fresh run, gives it the job and returns its terminal.
+    fn fresh(&self, task: &str) -> String {
+        self.service().tend(task).unwrap();
+        let terminal = self.ok("task.show", json!({"id": task}))["task"]["terminal"].as_str().unwrap().to_owned();
+        self.core.set_status(&terminal, Status::Idle);
+        self.service().tend(task).unwrap();
+        terminal
     }
 }
 
@@ -294,10 +304,7 @@ fn what_a_session_of_its_own_found_is_no_answer_of_the_bots() {
     rig.tick();
     rig.deliver("a", &a);
     let task = rig.last(&fresh)["task"].as_str().unwrap().to_owned();
-    rig.service().tend(&task).unwrap();
-    let terminal = rig.ok("task.show", json!({"id": task}))["task"]["terminal"].as_str().unwrap().to_owned();
-    rig.core.set_status(&terminal, Status::Idle);
-    rig.service().tend(&task).unwrap();
+    rig.fresh(&task);
     rig.ok("bot.reply", json!({"bot": task, "text": "Two mails"}));
     rig.tick();
     rig.tick();
@@ -305,6 +312,59 @@ fn what_a_session_of_its_own_found_is_no_answer_of_the_bots() {
     rig.ok("bot.reply", json!({"bot": "a", "text": "Summed up"}));
     rig.tick();
     assert_eq!(rig.last(&own)["answer"], "Summed up");
+}
+
+#[test]
+fn an_answer_goes_to_the_message_that_began_the_turn() {
+    let mut rig = Rig::new();
+    let a = rig.bot("a", json!({}));
+    let first = rig.routine(json!({"bot": "a", "prompt": "One", "when": "every 1h"}));
+    let second = rig.routine(json!({"bot": "a", "prompt": "Two", "when": "every 1h"}));
+    rig.advance(HOUR);
+    rig.tick();
+    let mark = |read: &str| read.rsplit_once("[herdr message ").unwrap().1.trim_end_matches(']').to_owned();
+    let read = rig.deliver("a", &a);
+    // Both were due at the same moment.
+    let (first, second) = if read.contains("One") { (first, second) } else { (second, first) };
+    let one = mark(&read);
+    // The harness began a turn with it, but is late with the answer.
+    rig.ok("bot.prompt", json!({"bot": "a", "message_id": one}));
+    let two = mark(&rig.deliver("a", &a));
+    rig.ok("bot.reply", json!({"bot": "a", "text": "First", "answers": one}));
+    rig.tick();
+    assert_eq!((rig.last(&first)["answer"].clone(), rig.last(&second)["state"].clone()), (json!("First"), json!("running")));
+    // What the person asked for in the terminal is nobody's answer.
+    rig.ok("bot.reply", json!({"bot": "a", "text": "Private", "answers": ""}));
+    rig.tick();
+    assert_eq!(rig.last(&second)["state"], "running");
+    rig.ok("bot.prompt", json!({"bot": "a", "message_id": two}));
+    rig.ok("bot.reply", json!({"bot": "a", "text": "Second"}));
+    rig.restart();
+    rig.tick();
+    assert_eq!(rig.last(&second)["answer"], "Second");
+}
+
+#[test]
+fn a_session_of_its_own_is_the_bot_for_events_and_errors() {
+    let rig = Rig::new();
+    rig.bot("a", json!({}));
+    rig.bot("b", json!({}));
+    let waits = rig.routine(json!({"bot": "a", "prompt": "Review", "when": "on done of b"}));
+    let own = rig.routine(json!({"bot": "b", "prompt": "Again", "when": "on done of b"}));
+    let fresh = rig.routine(json!({"bot": "b", "prompt": "Look", "when": "every 1h", "fresh": true, "retries": 0}));
+    rig.advance(HOUR);
+    rig.tick();
+    let task = rig.last(&fresh)["task"].as_str().unwrap().to_owned();
+    let terminal = rig.fresh(&task);
+    let other = rig.ok("task.start", json!({"bot": "b", "text": "Dig"}))["task"]["id"].as_str().unwrap().to_owned();
+    rig.service().on_event(CoreEvent::Snapshot(vec![seen(&terminal, &[("herdr.task", &task)]), seen("t9", &[("herdr.task", &other)])]));
+    rig.event("t9", Status::Done);
+    assert!(rig.runs(&waits).is_empty());
+    rig.event(&terminal, Status::Done);
+    assert_eq!((rig.runs(&waits).len(), rig.runs(&own).len()), (1, 0));
+    rig.ok("bot.reply", json!({"bot": task, "text": "API Error: overloaded", "failed": true}));
+    rig.tick();
+    assert!(rig.last(&fresh)["error"].as_str().unwrap().contains("API Error: overloaded"));
 }
 
 #[test]
