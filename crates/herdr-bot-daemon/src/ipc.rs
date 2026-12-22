@@ -90,6 +90,14 @@ impl Request {
                 | "queue.flush"
                 | "room.member.stop"
                 | "core.status"
+                // Whose terminal asks.
+                | "soul.write"
+                | "memory.write"
+                | "skill.write"
+                | "skill.delete"
+                | "change.approve"
+                | "change.reject"
+                | "change.undo"
         );
         if core || self.params.get("deliver") == Some(&Value::Bool(true)) {
             Duration::from_secs(180)

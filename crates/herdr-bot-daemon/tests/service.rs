@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use herdr_bot_daemon::core::memory::MemoryCore;
 use herdr_bot_daemon::core::{
-    BOT_LABEL, CoreClient, CoreError, CoreInfo, Launch, SEEN_LABEL, Status, Terminal,
+    BOT_LABEL, CoreClient, CoreError, CoreInfo, Launch, SEEN_LABEL, Status, Terminal, TerminalRecord,
 };
 use herdr_bot_daemon::service::RetryPolicy;
 use herdr_bot_daemon::{BotHome, Request, Service, ServiceOptions, ipc, registry};
@@ -394,6 +394,10 @@ struct SlowCore {
 }
 
 impl CoreClient for SlowCore {
+    fn get(&self, address: &str) -> Result<Option<TerminalRecord>, CoreError> {
+        self.inner.get(address)
+    }
+
     fn probe(&self) -> Result<CoreInfo, CoreError> {
         self.inner.probe()
     }
@@ -864,6 +868,9 @@ fn a_message_cancelled_during_its_terminal_lookup_is_not_typed() {
     type Hook = Box<dyn FnOnce() + Send>;
     struct Hooked(Arc<MemoryCore>, std::sync::Mutex<Option<Hook>>);
     impl CoreClient for Hooked {
+        fn get(&self, address: &str) -> Result<Option<TerminalRecord>, CoreError> {
+            self.0.get(address)
+        }
         fn probe(&self) -> Result<CoreInfo, CoreError> {
             self.0.probe()
         }

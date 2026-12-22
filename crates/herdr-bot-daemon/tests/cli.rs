@@ -75,6 +75,37 @@ fn version_and_help_print() {
 }
 
 #[test]
+fn memory_and_skills_from_the_command_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    text(home, &["bot", "create", "ada", "--memory-updates", "auto", "--reflect-every", "5"]);
+    assert_eq!(json(home, &["bot", "show", "ada"])["bot"]["reflect_every"], 5);
+    assert!(text(home, &["bot", "context", "ada"]).starts_with("nothing"));
+    text(home, &["soul", "write", "ada", "You are Ada."]);
+    text(home, &["memory", "propose", "ada", "--add", "--summary", "--summary=why"]);
+    assert_eq!(json(home, &["memory", "show", "ada"])["text"], "- --summary\n");
+    let skill = "---\nname: diff\ndescription: Read a diff\n---\nLook.\n";
+    let mut child = bin(home).args(["skill", "propose", "ada", "diff", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(skill.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let line = String::from_utf8(output.stdout).unwrap();
+    assert!(line.contains("\tpending\tskill:diff\tby ada"), "{line}");
+    let id = line.split('\t').next().unwrap();
+    assert!(text(home, &["change", "show", "ada", id]).contains("Before:\n(no file)"));
+    assert!(text(home, &["change", "list", "ada", "--pending"]).starts_with(id));
+    text(home, &["change", "approve", "ada", id]);
+    assert_eq!(text(home, &["skill", "list", "ada"]), "diff\tRead a diff\n");
+    assert!(text(home, &["skill", "show", "ada", "diff"]).contains("Look."));
+    assert!(text(home, &["bot", "context", "ada"]).contains("You are Ada."));
+    text(home, &["change", "undo", "ada", "memory"]);
+    assert_eq!(text(home, &["memory", "show", "ada"]), "(empty)\n");
+    assert_eq!(json(home, &["memory", "propose", "ada", "password: hunter2hunter2"])["code"], "refused");
+    for wrong in [&["memory", "write", "ada"][..], &["skill", "write", "ada", "x"], &["change", "undo", "ada"], &["soul"], &["skill", "eat", "ada"]] {
+        assert_eq!(run(home, wrong).status.code(), Some(2), "{wrong:?}");
+    }
+}
+
+#[test]
 fn wrong_usage_exits_2_and_failures_exit_1() {
     let tmp = tempfile::tempdir().unwrap();
     for args in [

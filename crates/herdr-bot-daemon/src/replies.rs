@@ -59,7 +59,7 @@ pub fn forget(home: &BotHome, bot: &str) {
 }
 
 /// A literal string where possible: no double quotes for a launcher to trip over.
-fn toml_string(text: &str) -> String {
+pub fn toml_string(text: &str) -> String {
     if text.contains('\'') || text.chars().any(char::is_control) {
         // JSON's escapes are TOML's too.
         Value::from(text).to_string()

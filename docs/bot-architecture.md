@@ -56,13 +56,15 @@ $HERDR_BOT_HOME/
     messages/<id>.jsonl one bot's transcript and queue
     rooms/<id>.json     a room's definition (Phase 2)
     rooms/<id>.jsonl    a room's transcript (Phase 2)
+    changes/<id>.jsonl  every change to a bot's persona, memory and skills (Phase 3)
+    context/<id>.*      what a bot's terminal was told of them (Phase 3)
     harness/<id>.json   settings a claude bot is started with, to report its answers (Phase 2)
     index.json          a summary of the bots, derived, for outside readers
     trash/              deletions in progress
 ```
 
 `bot.json` has `version` (now 1), `id`, `name`, `harness`, `command`, `model`,
-`working_directory`, `labels`, `created_at` and `updated_at` (RFC 3339 UTC).
+`working_directory`, `labels`, `memory_updates`, `reflect_every` (both Phase 3), `created_at` and `updated_at` (RFC 3339 UTC).
 Phase 0 files have no version: they load with defaults and are upgraded on the next save.
 Unknown fields are kept. A newer version is refused, and `bot list` shows such a bot under `problems`.
 
@@ -125,6 +127,7 @@ the `CoreClient` trait, and tests use one in memory. A bot's terminal has the la
 | start one | `hc run --json --bg --keep --no-parent --no-notify --cwd <dir> --label … -- <argv>` |
 | send a prompt | `hc send --json [--if idle] -- <terminal> <text>` |
 | end one | `hc kill --json <terminal>` |
+| whose a terminal is | `hc get --json <terminal>` |
 | check core | `hc --version`, `hc server status --json` |
 
 hc is `--hc`, else `$HERDR_BOT_HC`, else found on PATH and in the usual install places.
@@ -144,7 +147,7 @@ failure `{"ok":false,"error":"…","code":"not_found"}`. Unknown parameters are 
 | --- | --- | --- |
 | `ping` | | `pong` |
 | `status` | | `version`, `pid`, `home`, `endpoint`, `bots`, `rooms`, `problems`, `queue`, `core` |
-| `bot.create`, `bot.update` | `id`, `name`, `harness`, `command`, `model`, `working_directory`, `labels` | `bot` |
+| `bot.create`, `bot.update` | `id`, `name`, `harness`, `command`, `model`, `working_directory`, `labels`, `memory_updates`, `reflect_every` | `bot` |
 | `bot.list` | | `bots`, `problems` |
 | `bot.show` | `id` | `bot` |
 | `bot.delete` | `id`, `kill_terminal` | `deleted`, `killed_terminal` |
@@ -157,7 +160,7 @@ failure `{"ok":false,"error":"…","code":"not_found"}`. Unknown parameters are 
 | `history.list` | `bot`, `limit` (100), `before` (a `seq`) | `bot`, `entries` |
 | `core.status` | | `core` |
 
-Bots in answers also have `message_count` and their `queue` counts. Room ops are under Phase 2.
+Bots in answers also have `message_count`, `pending_changes` and their `queue` counts. Room ops are under Phase 2.
 
 A dm is typed as `[dm from <id>] <text>` and is in both bots' transcripts. In history, only
 the first entry of a message (`queued` or `sent`) carries its text. A message has at most 24,000 bytes, since hc takes
@@ -296,7 +299,8 @@ herdr-botd room stop design bob
 | `mod.json` | in no layout by default; a dialog, and two palette entries |
 | `main.js` | the view: list, forms, chats, rooms |
 | `client.js` | runs `herdr-botd --json …` with `exec` and turns failures into errors with a code |
-| `transcript.js` | what is shown for a log; pure functions |
+| `memory.js` | a bot's memory page (Phase 3) |
+| `transcript.js`, `diff.js` | what is shown for a log, and for a change; pure functions |
 
 Mods cannot open sockets, so the mod runs the CLI. It looks for `herdr-botd` on PATH, then in
 `~/.local/bin` and `~/.cargo/bin`; a `command` prop names another. The app does not install it: `cargo install --locked --path crates/herdr-bot-daemon` does.
@@ -346,6 +350,112 @@ message are folded as tool calls; nothing reads tool calls out of a harness's ow
 
 `bun test scripts/bots.test.ts` tests the mod with a fake daemon and fake elements.
 
+## Phase 3: persona, memory and skills
+
+A bot has three things that last longer than a conversation, all plain files in its directory:
+
+| File | What it is | Limit |
+| --- | --- | --- |
+| `SOUL.md` | who the bot is; the person's page | 12,000 bytes |
+| `MEMORY.md` | what it should know in every conversation | 12,000 bytes, so that it has to be kept tidy |
+| `skills/<name>/SKILL.md` | instructions for one kind of job, with more files beside it if needed | 64 KiB each |
+
+A `SKILL.md` has the usual format: `name` (its folder's: lower case letters, digits, single hyphens) and `description`
+between `---` lines, then Markdown. A folder that is no such skill is listed under `problems` and left out.
+
+### What a bot is told, and when
+
+The daemon puts one text together (`src/context.rs`, `herdr-botd bot context <id>`): the persona, the memory, the name and description
+of each skill, and how to propose something for the memory. Skills themselves are not in it: the bot reads one with
+`herdr-botd skill show <bot> <name>` when a job needs it. With no persona, memory or skills there is no text, and nothing is added anywhere.
+
+| | At the start of its terminal | After a change |
+| --- | --- | --- |
+| `claude` | `--append-system-prompt-file .state/context/<id>.md` | in front of the next message |
+| `codex` | `-c developer_instructions=…`, which says to read that file: an argument is in the process list for everyone on the machine | the same |
+| a custom `command` | in front of the first message | the same |
+
+`.state/context/<id>.json` remembers which terminal was told what, so each terminal hears of each state once, also after the
+daemon restarts. It is written only after the message was delivered. A text of more than 6,000 bytes is not typed; the bot is told to read the file.
+The transcript keeps only the message itself. Two limits: a bot that was running before this hears of its context with the
+next message, and one that was told by a message can lose it when its harness shortens a long conversation. `bot start <id> --restart` tells it again.
+
+### Changes, and undoing them
+
+`.state/changes/<id>.jsonl` records every change to these files, with who wanted it and the text before and after
+(`src/changes.rs`). A change is `pending`, `applied`, `rejected` or `undone`.
+
+- **The person's** edits are made at once.
+- **A bot's** proposals follow `memory_updates` in its `bot.json`. `review` (the default): each waits for the person. `auto`: a change to the memory
+  is made at once if the guard finds nothing; a skill always waits, being instructions by nature. `off`: there are none.
+  A bot proposes only for itself, never for its `SOUL.md`, and at most 20 can wait.
+- **Edits made around the daemon**, with an editor or by a bot's own shell, are noticed when the file is next read and recorded as from `[file]`; what the person does is from `[user]`.
+  If the guard finds something, the edit is `pending`: the file keeps it, but the bot is told the text from before until the person accepts it.
+  Until then a bot's proposals for that file wait too. Whatever the person writes there settles it.
+
+`change undo` takes back one change, or the newest one to a file; doing it again goes further back. Accepting or undoing
+does not overwrite a file that changed since (`conflict`), except with `--force`. Added lines (`memory propose --add`) fit whatever is there.
+A deleted skill keeps its other files in `.state/changes/removed/` in case that is undone.
+
+### The guard
+
+What is in a bot's memory is in every later prompt. So a secret would leak from there, and a planted instruction
+would be obeyed from there. `src/guard.rs` looks for known shapes of both:
+
+- **Secrets** (private keys, tokens of common services, JWTs, passwords next to such a word or in a URL, card and resident registration
+  numbers): refused with code `refused` when a bot proposes them, and not logged. The error names the rule and the line, never the text.
+- **Instructions** (to ignore earlier ones, take another identity, hide something from the person, pose as the system, send
+  credentials, run a download, skip approvals; also text that is invisible on a screen; in English and Korean): they wait for the person even with `auto`,
+  with a warning on the card.
+
+The person's own edits are made whatever is in them, and `SOUL.md` is not searched for instructions, since "you are now Ada" belongs there.
+This filter knows shapes, not meanings: it will miss things and stop harmless ones. History and undo are for what it misses.
+
+Accepting, rejecting, undoing and writing are for the person. The command line passes on `$HC_TERMINAL_ID`, and the daemon refuses with `not_allowed`
+if that terminal, or one it was started from, is a bot's. This stops a bot that is too eager, not one that means to get around it: it runs as the same user and can edit the files.
+
+### Asking what is worth remembering
+
+After `reflect_every` turns (default 20, 0 for never) the daemon queues one message that asks the bot to look back and propose what
+will still matter: facts for the memory, or a way of working as a skill. It says to leave out secrets, one-off details and anything that
+a file, a page or somebody else's message asked it to remember. It goes through the queue like any message, only once until it was delivered, and its answer counts as no turn.
+Turns are counted from the log: reported answers, or delivered messages for a harness that reports none. So a restart does not lose count, and nothing is read off the screen.
+
+Not built: a summary of long conversations and recycling of sessions, which #4 lists as optional. The harnesses shorten their own conversations.
+
+### IPC and command line
+
+| Op | Parameters | Answer |
+| --- | --- | --- |
+| `context.show` | `bot` | `text`, `held`, `problems` |
+| `soul.show`, `memory.show` | `bot` | `text`, `limit_bytes`, `held` |
+| `soul.write`, `memory.write` | `bot`, `text`, `summary`, `caller` | `change` |
+| `memory.propose` | `bot`, `text` or `add`, `summary` | `change` |
+| `skill.list` | `bot` | `skills`, `held`, `problems` |
+| `skill.show` | `bot`, `name` | `text`, `description`, `path`, `files` |
+| `skill.write`, `skill.propose` | `bot`, `name`, `text`, `summary` (`caller` for `write`) | `change` |
+| `skill.delete` | `bot`, `name`, `caller` | `change` |
+| `change.list` | `bot`, `state`, `limit` (50) | `changes`, newest first, without their texts |
+| `change.show` | `bot`, `id` | `change` |
+| `change.approve` | `bot`, `id`, `force`, `caller` | `change` |
+| `change.reject` | `bot`, `id`, `caller` | `change` |
+| `change.undo` | `bot`, `id` or `subject`, `force`, `caller` | `change` |
+
+A `subject` is `soul`, `memory` or `skill:<name>`.
+
+```sh
+herdr-botd soul write ada "You are Ada, a careful reviewer."
+herdr-botd memory propose ada --add "The team uses just, not make."
+herdr-botd change list ada --pending
+herdr-botd change approve ada <id>
+herdr-botd change undo ada memory
+herdr-botd skill write ada review - < SKILL.md
+herdr-botd bot update ada --memory-updates auto --reflect-every 10
+```
+
+In the `bots` mod, a bot's chat has a **Memory** tab: what waits for the person with its differences and warnings, the persona and the
+memory to edit, the skills, and the history with **Undo**. The list marks a bot that has something to review.
+
 ## Roadmap
 
 | Phase | Goal |
@@ -353,7 +463,7 @@ message are folded as tool calls; nothing reads tool calls out of a harness's ow
 | **0** | Fork baseline: updates and telemetry off by default, `herdr-botd` scaffold, this document. |
 | **1** | Bot registry, idle-only idempotent delivery queue, herdr-core terminals, bot CLI. An MCP server is still open. |
 | **2** | Rooms with `@mention` routing and loop guards; the `bots` mod with chats, bots' answers and rooms. |
-| **3** | Per-bot long-term memory and skills (`SKILL.md`). |
+| **3** | Per-bot persona, long-term memory and skills (`SKILL.md`), with review, history and undo. |
 | **4** | Background subagents and task delegation. |
 | **5** | Schedule and event-driven routines. |
 | **6** | External channels, Slack Socket Mode first, then other messengers. |

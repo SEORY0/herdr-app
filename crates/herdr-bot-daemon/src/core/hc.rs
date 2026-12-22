@@ -5,6 +5,7 @@
 //! | --- | --- |
 //! | probe | `hc --version`, `hc server status --json` |
 //! | find | `hc ls --json --label <key>=<value>` |
+//! | get | `hc get --json <terminal>` |
 //! | start | `hc run --json --bg --keep --no-parent --no-notify --cwd <dir> --label ... -- <argv>` |
 //! | send | `hc send --json [--if idle] -- <terminal> <text>` |
 //! | kill | `hc kill --json <terminal>` |
@@ -18,7 +19,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::{CoreClient, CoreError, CoreInfo, Launch, Status, Terminal};
+use super::{CoreClient, CoreError, CoreInfo, Launch, Status, Terminal, TerminalRecord};
 
 /// Long enough for hc to start a stopped core.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,6 +101,16 @@ impl CoreClient for HcCli {
         Ok(first_terminal(&list))
     }
 
+    fn get(&self, address: &str) -> Result<Option<TerminalRecord>, CoreError> {
+        let args = ["get", "--json", address].map(OsString::from);
+        match self.call(args.into(), CALL_TIMEOUT) {
+            Ok(terminal) => Ok(Some(record(&terminal))),
+            // The kind that `not_found` has here.
+            Err(CoreError::NotReady(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     fn start(&self, launch: &Launch) -> Result<String, CoreError> {
         let started = self.call(run_args(launch), CALL_TIMEOUT)?;
         let address = started["address"].as_str().map(str::to_owned);
@@ -161,6 +172,15 @@ fn first_terminal(list: &Value) -> Option<Terminal> {
             status: Status::from_word(word),
         })
     })
+}
+
+/// The parts of `hc get --json` that say whose a terminal is.
+fn record(terminal: &Value) -> TerminalRecord {
+    let labels = terminal["labels"].as_object().into_iter().flatten();
+    TerminalRecord {
+        labels: labels.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect(),
+        parent: terminal["parent"].as_str().map(str::to_owned),
+    }
 }
 
 /// hc's `{"error":{"kind","message","hint"}}` on stderr.

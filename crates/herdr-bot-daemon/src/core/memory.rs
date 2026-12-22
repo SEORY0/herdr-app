@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-use super::{CoreClient, CoreError, CoreInfo, Launch, Status, Terminal};
+use super::{CoreClient, CoreError, CoreInfo, Launch, Status, Terminal, TerminalRecord};
 
 #[derive(Default)]
 pub struct MemoryCore {
@@ -26,6 +26,7 @@ pub struct MemoryTerminal {
     pub launch: Launch,
     pub status: Status,
     pub received: Vec<String>,
+    pub parent: Option<String>,
 }
 
 impl MemoryCore {
@@ -70,6 +71,14 @@ impl CoreClient for MemoryCore {
         Ok(found)
     }
 
+    fn get(&self, address: &str) -> Result<Option<TerminalRecord>, CoreError> {
+        let state = self.up()?;
+        Ok(state.terminals.get(address).map(|t| TerminalRecord {
+            labels: t.launch.labels.clone(),
+            parent: t.parent.clone(),
+        }))
+    }
+
     /// The program reports nothing until a test says so.
     fn start(&self, launch: &Launch) -> Result<String, CoreError> {
         let mut state = self.up()?;
@@ -82,6 +91,7 @@ impl CoreClient for MemoryCore {
             launch: launch.clone(),
             status: Status::Unknown,
             received: Vec::new(),
+            parent: None,
         };
         state.terminals.insert(address.clone(), terminal);
         Ok(address)

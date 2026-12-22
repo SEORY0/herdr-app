@@ -2,6 +2,8 @@ import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as transcript from "../defaults/mods/bots/transcript.js";
 import * as clientModule from "../defaults/mods/bots/client.js";
+import * as diffModule from "../defaults/mods/bots/diff.js";
+import * as memoryModule from "../defaults/mods/bots/memory.js";
 
 const { clock, complete, fromRoom, hints, items, notices, segments, squeeze, typing, unread } = transcript as any;
 const { client, places } = clientModule as any;
@@ -79,7 +81,7 @@ async function open(options: { answers?: Record<string, any>; props?: object; te
     timer: { after: (_ms: number, f: Function) => { timers.push(f); }, every() {} },
   };
   const globals: Record<string, any> = {
-    ...transcript, ...clientModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
+    ...transcript, ...clientModule, ...memoryModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
     InputState: { new: field }, TextareaState: { new: field }, Input: { new: element }, Textarea: { new: element },
     TextView: { markdown: (_id: string, text: string) => element().child(text) },
     ScrollHandle: { new: () => ({ offset: () => ({ y: area.y }), viewport_size: () => ({ height: area.height }), content_size: () => ({ height: area.content }), scroll_to_item: (i: number) => effects.push(["scroll", i]) }) },
@@ -467,6 +469,111 @@ test("bots and rooms are made from their forms", async () => {
   await s.click("bots-create");
   expect(s.calls).toContainEqual(["room", "create", "design", "--member", "ada"]);
   expect(s.view.selected).toEqual({ kind: "room", id: "design" });
+});
+
+test("a diff shows what changed with a little around it", () => {
+  const { diff } = diffModule as any;
+  const show = (a: string | null, b: string | null) => diff(a, b).map((l: any) => l.kind === "skip" ? `(${l.count})` : `${{ gone: "-", new: "+", same: " " }[l.kind as "new"]}${l.text}`);
+  expect(show("a\nb\nc\nd\ne\nf\n", "a\nb\nc\nd\nX\nf\n")).toEqual(["(2)", " c", " d", "-e", "+X", " f"]);
+  expect(show("", "one\ntwo\n")).toEqual(["+one", "+two"]);
+  expect(show("one\n", null)).toEqual(["-one"]);
+  expect(show("a\nb\n", "b\na\n")).toEqual(["-a", " b", "+a"]);
+  expect(show("same", "same\n")).toEqual(["(1)"]);
+});
+
+const page = {
+  "soul show": ok({ text: "Be **kind**.", limit_bytes: 12000, held: false }),
+  "memory show": ok({ text: "- Likes tea\n", limit_bytes: 12000, held: false }),
+  "skill list": ok({ skills: [{ name: "diff", description: "Read a diff" }], held: ["odd"], problems: [{ id: "Bad", error: "invalid skill name" }] }),
+  // Older than what the history shows, and still waiting.
+  "change list": (args: string[]) => ok({ changes: args.includes("--pending") ? [{ id: "c-2", state: "pending" }] : [{ id: "c-3", state: "pending", subject: "memory", from: "ada" }, { id: "c-1", state: "applied", subject: "memory", from: "[user]", updated_at: "2026-01-01T00:00:00Z" }] }),
+  "change show": ok({ change: { id: "c-2", state: "pending", subject: "memory", from: "ada", append: "Uses just", before: "- Likes tea\n", after: "- Likes tea\n- Uses just\n", findings: [{ risk: "injection", rule: "new_identity", line: 1 }] } }),
+};
+
+test("the memory page shows what a bot is told and what waits for the person", async () => {
+  const s = await open({ props: { bot: "ada" }, answers: { ...page, "bot list": ok({ bots: [{ ...ada, pending_changes: 1 }] }), "change approve": ok({}), "change undo": no("conflict", "memory changed since") } });
+  expect(textOf(find(s.draw(), "bots-bot:ada"))).toContain("to review");
+  expect(textOf(find(s.draw(), "bots-tab-memory"))).toBe("Memory · 1 waiting");
+  await s.click("bots-tab-memory");
+  for (const text of ["Waiting for you (1)", "Ada suggests this: it changes MEMORY.md", "+ - Uses just", "gives it another identity", "Be **kind**.", "Read a diff", "odd is held back", "Bad can't be used", "Applied"]) {
+    expect(s.text()).toContain(text);
+  }
+  expect(find(s.draw(), "bots-send")).toBeNull();
+  await s.click("bots-approve-c-2");
+  expect(s.calls).toContainEqual(["change", "approve", "ada", "c-2"]);
+  await s.click("bots-undo-c-1");
+  expect(s.text()).toContain("memory changed since");
+  await s.click("bots-tab-chat");
+  expect(find(s.draw(), "bots-send")).not.toBeNull();
+  // Another chat opens as a chat.
+  await s.click("bots-tab-memory");
+  await s.click("bots-room:design");
+  expect(find(s.draw(), "bots-send")).not.toBeNull();
+});
+
+test("persona, memory and skills are edited in place, and an edit survives a refresh", async () => {
+  const s = await open({ props: { bot: "ada" }, answers: { ...page, "memory write": no("io", "disk full"), "skill write": ok({}), "skill show": ok({ text: "---\nname: diff\n---\nLook." }), "skill delete": ok({}) } });
+  await s.click("bots-tab-memory");
+  await s.click("bots-edit-memory");
+  expect(find(s.draw(), "bots-save").click).toBeUndefined(); // nothing changed yet
+  s.view.page.area.set_value("--new\n");
+  s.view.tick(s.cx, true);
+  await s.settle();
+  await s.click("bots-save");
+  expect(s.calls).toContainEqual(["memory", "write", "ada", "--", "--new\n"]);
+  expect(s.text()).toContain("disk full");
+  expect(s.view.page.area.value()).toBe("--new\n"); // still there to try again
+  s.answers["memory write"] = ok({});
+  await s.click("bots-save");
+  expect(find(s.draw(), "bots-save")).toBeNull();
+
+  await s.click("bots-skill-diff");
+  expect(s.text()).toContain("Look.");
+  await s.click("bots-edit-skill-diff");
+  s.view.page.area.set_value("---\nname: other\n---\n");
+  await s.click("bots-save");
+  expect(s.calls.findLast((c) => c[0] === "skill" && c[1] === "write")![3]).toBe("diff");
+  s.calls.length = 0;
+  await s.click("bots-delete-skill-diff");
+  expect(s.calls).toContainEqual(["skill", "delete", "ada", "diff"]);
+  await s.click("bots-new-skill");
+  s.view.page.area.set_value("---\nname: \"tidy-up\"\ndescription: x\n---\n");
+  await s.click("bots-save");
+  expect(s.calls.find((c) => c[1] === "write" && c[0] === "skill")!.slice(0, 4)).toEqual(["skill", "write", "ada", "tidy-up"]);
+});
+
+test("a late or failed look at the memory page changes nothing the person sees", async () => {
+  const terminals = [{ address: "t1", state: "live", status: "idle", labels: { "herdr.bot": "ada" } }];
+  const s = await open({ props: { bot: "ada" }, terminals, answers: { ...page } });
+  await s.click("bots-tab-memory");
+  const memory = s.answers["memory show"];
+  let late = (_answer: any) => {};
+  s.answers["memory show"] = () => new Promise((done) => { late = done; });
+  const old = s.view.page.load();
+  while (!s.calls.slice(-1)[0].includes("memory")) await Promise.resolve();
+  s.answers["memory show"] = ok({ text: "The newest.", limit_bytes: 8192 });
+  await s.view.page.load();
+  late(memory);
+  await old;
+  expect(s.text()).toContain("The newest.");
+
+  // An editor opened while a look fails is still there, and clicking its bot again keeps it.
+  await s.click("bots-edit-memory");
+  s.view.page.area.set_value("half a tho");
+  s.answers["memory show"] = no("io", "gone");
+  await s.view.page.load();
+  expect(s.text()).toContain("Couldn't load it: gone");
+  await s.click("bots-bot:ada");
+  expect(find(s.draw(), "bots-save")).not.toBeNull();
+  expect(s.view.page.area.value()).toBe("half a tho");
+  await s.click("bots-peek");
+  expect(textOf(find(s.draw(), "bots-screen"))).toContain("$ screen");
+});
+
+test("what the daemon asks by itself is one quiet line in the chat", async () => {
+  const entries = [{ event: "queued", at: "2026-01-01T00:00:00Z", message: { message_id: "m1", bot: "ada", from: "[herdr]", kind: "reflection", state: "queued", text: "[herdr memory check] long text" } }];
+  const s = await open({ props: { bot: "ada" }, answers: { history: ok({ entries }) } });
+  expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toStartWith("Asked what is worth remembering · queued");
 });
 
 test("narrow, the list and the chat take turns", async () => {
