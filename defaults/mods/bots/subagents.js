@@ -57,7 +57,8 @@ export class SubagentsPage {
 
   start(cx) {
     const text = this.job.value().trim();
-    if (text) this.act(cx, "task:start", ["task", "start", "--bot", this.id, "--", text === "-" ? "- " : text]);
+    // What follows a -- would be its program. The space keeps a text from being taken for an option.
+    if (text) this.act(cx, "task:start", ["task", "start", "--bot", this.id, text.startsWith("-") ? ` ${text}` : text]);
   }
 
   // Drawing

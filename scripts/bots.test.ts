@@ -598,7 +598,7 @@ test("subagents are listed under their bot, and one that needs the person leads 
   expect(find(s.draw(), "bots-task-start").click).toBeUndefined();
   s.view.page.job.set_value("--look here");
   await s.click("bots-task-start");
-  expect(s.calls).toContainEqual(["task", "start", "--bot", "ada", "--", "--look here"]);
+  expect(s.calls).toContainEqual(["task", "start", "--bot", "ada", " --look here"]);
   expect(s.view.page.job.value()).toBe("");
 });
 
