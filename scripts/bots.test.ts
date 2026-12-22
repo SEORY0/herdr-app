@@ -271,8 +271,10 @@ test("a chat stays at its end until the person scrolls up", async () => {
   // A message was laid out later.
   expect(await look({ content: 1200 })).toEqual([["scroll", 10]]);
   expect(await look({ y: 900 })).toEqual([["scroll", 10]]);
-  // Something was opened.
+  // Something was opened, and a look came before it was laid out.
   s.view.toggle("steps-m1", s.cx);
+  expect(await look({})).toEqual([]);
+  s.view.scroll.held = 0;
   expect(await look({ content: 1300 })).toEqual([]);
   expect(await look({ y: 700, content: 1000 })).toEqual([["scroll", 10]]);
   // Scrolled up, also in between a change of its size and the next look.
@@ -280,6 +282,12 @@ test("a chat stays at its end until the person scrolls up", async () => {
   s.answers["room history"] = said(11);
   expect(await look({ height: 500 })).toEqual([]);
   expect(await look({ y: 700, height: 300 })).toEqual([["scroll", 11]]);
+  // What the person sends is shown, wherever they were.
+  expect(await look({ y: 100 })).toEqual([]);
+  s.answers["room send"] = ok({ message: {} });
+  s.view.composer.set_value("@ada hi");
+  await s.click("bots-send");
+  expect(s.effects).toContainEqual(["scroll", 11]);
 });
 
 test("a daemon that is down, missing or broken is said, not thrown", async () => {
