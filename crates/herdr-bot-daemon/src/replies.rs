@@ -20,7 +20,8 @@ pub const MAX_REPLY_BYTES: usize = 100_000;
 
 /// Tools of ours that claude need not ask for: they only look, or suggest what the person then decides about.
 /// Without this, a bot stands still at its first look into a skill while nobody is there.
-const HARMLESS: [&str; 5] = ["check_subagent", "list_routines", "propose_routine", "read_skill", "remember"];
+const HARMLESS: [&str; 7] =
+    ["check_subagent", "list_channels", "list_routines", "post_to_channel", "propose_routine", "read_skill", "remember"];
 
 /// What a chat shows when a turn's messages, asked or answered, did not fit on a Windows command line.
 const OMITTED: &str = "(Codex could not pass on this turn: its report was too long. The bot's terminal has it.)";
