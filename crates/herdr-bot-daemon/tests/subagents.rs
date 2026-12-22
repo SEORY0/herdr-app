@@ -206,6 +206,20 @@ fn core_being_down_costs_nothing() {
 }
 
 #[test]
+fn one_stopped_while_core_is_down_is_ended_later() {
+    let rig = Rig::new();
+    rig.bot("a", json!({}));
+    let id = rig.job(json!({"bot": "a", "text": "Look", "keep_open": true}));
+    let terminal = rig.under_way(&id);
+    rig.core.state().down = true;
+    assert_eq!(rig.ok("task.stop", json!({"id": id}))["task"]["state"], "stopped");
+    rig.core.state().down = false;
+    rig.advance(60_000);
+    rig.step(&id);
+    assert!(!rig.core.state().terminals.contains_key(&terminal));
+}
+
+#[test]
 fn a_program_without_hooks_reports_itself_or_is_taken_for_finished() {
     let rig = Rig::new();
     rig.bot("a", json!({"command": ["agent"]}));
@@ -238,6 +252,8 @@ fn subagents_are_limited_in_number_depth_and_in_a_row() {
     let terminal = rig.under_way(&first);
     assert_eq!(rig.ask("task.start", json!({"bot": "a", "text": "deeper", "caller": terminal})), Err("not_allowed".into()));
     assert_eq!(rig.ask("task.start", json!({"text": "whose?"})), Err("invalid".into()));
+    rig.ok("bot.create", json!({"id": "other"}));
+    assert_eq!(rig.ask("task.start", json!({"bot": "other", "text": "x", "caller": bot})), Err("not_allowed".into()));
     for _ in 0..3 {
         rig.job(json!({"bot": "a", "text": "more"}));
     }

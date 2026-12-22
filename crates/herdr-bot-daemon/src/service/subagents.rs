@@ -43,6 +43,9 @@ impl Service {
             return Err(ServiceError::new("not_allowed", "a subagent cannot start subagents; report what else is needed"));
         }
         let bot = match (params.optional::<String>("bot")?, owner) {
+            (Some(bot), Some((_, own))) if bot != own => {
+                return Err(ServiceError::new("not_allowed", format!("{own} can only start subagents of its own")));
+            }
             (Some(bot), _) => bot,
             (None, Some((_, bot))) => bot,
             (None, None) => return Err(ServiceError::new("invalid", "say which bot it is for")),
@@ -151,7 +154,11 @@ impl Service {
         }
         // First on record: a step under way must not start or finish it again.
         self.finish(&id, TaskState::Stopped, None, Some("stopped".into()), !by_bot)?;
-        self.end_terminal(&id)?;
+        match self.end_terminal(&id) {
+            // `clean` ends it once core is back.
+            Err(e) if e.code == "core_unavailable" => {}
+            ended => ended?,
+        }
         let task = self.store().tasks.get(&id)?.clone();
         Ok(json!({ "task": task_json(&task)?, "stopped": true }))
     }
@@ -297,7 +304,7 @@ impl Service {
 
     /// Its terminal goes once the program had time to end its turn.
     fn clean(&self, task: &Task) -> Result<(), ServiceError> {
-        if task.keep_open {
+        if task.keep_open && task.state == TaskState::Done {
             self.store().tasks.change(&task.id, self.now(), |t| t.cleaned = true)?;
             return Ok(());
         }

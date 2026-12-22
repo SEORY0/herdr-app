@@ -58,6 +58,7 @@ $HERDR_BOT_HOME/
     rooms/<id>.jsonl    a room's transcript (Phase 2)
     changes/<id>.jsonl  every change to a bot's persona, memory and skills (Phase 3)
     context/<id>.*      what a bot's terminal was told of them (Phase 3)
+    tasks/<id>.jsonl    the jobs a bot handed to subagents (Phase 4)
     harness/<id>.json   settings a claude bot is started with, to report its answers (Phase 2)
     index.json          a summary of the bots, derived, for outside readers
     trash/              deletions in progress
@@ -126,6 +127,7 @@ the `CoreClient` trait, and tests use one in memory. A bot's terminal has the la
 | find a terminal and its status | `hc ls --json --label herdr.bot=<id>` |
 | start one | `hc run --json --bg --keep --no-parent --no-notify --cwd <dir> --label … -- <argv>` |
 | send a prompt | `hc send --json [--if idle] -- <terminal> <text>` |
+| start a subagent's | the same with `--parent <terminal> [--outlive-parent]` for `--no-parent`, without `--keep` |
 | end one | `hc kill --json <terminal>` |
 | whose a terminal is | `hc get --json <terminal>` |
 | check core | `hc --version`, `hc server status --json` |
@@ -299,7 +301,7 @@ herdr-botd room stop design bob
 | `mod.json` | in no layout by default; a dialog, and two palette entries |
 | `main.js` | the view: list, forms, chats, rooms |
 | `client.js` | runs `herdr-botd --json …` with `exec` and turns failures into errors with a code |
-| `memory.js` | a bot's memory page (Phase 3) |
+| `memory.js`, `subagents.js` | a bot's memory page (Phase 3) and subagents page (Phase 4) |
 | `transcript.js`, `diff.js` | what is shown for a log, and for a change; pure functions |
 
 Mods cannot open sockets, so the mod runs the CLI. It looks for `herdr-botd` on PATH, then in
@@ -456,15 +458,83 @@ herdr-botd bot update ada --memory-updates auto --reflect-every 10
 In the `bots` mod, a bot's chat has a **Memory** tab: what waits for the person with its differences and warnings, the persona and the
 memory to edit, the skills, and the history with **Undo**. The list marks a bot that has something to review.
 
+## Phase 4: subagents
+
+A bot can hand a job to a subagent: a program of its own, in a core terminal that belongs to the bot's. The bot goes on or ends
+its turn. When the job is over, the report comes back as a message in the bot's queue, delivered like any other.
+
+### From the job to the report
+
+`.state/tasks/<bot>.jsonl` has a line for each step, with the whole job as it stood afterwards (`src/tasks.rs`). `task start`
+only records the job; the daemon looks every 2 seconds at each job that is not over and takes it one step further
+(`src/service/subagents.rs`). So a crash or a core that is down delays a job and does not lose it.
+
+| State | Meaning | What comes next |
+| --- | --- | --- |
+| `starting` | its program is started, or not ready yet | once its terminal is `idle`, the job is typed in. A program that ends first is started 3 times |
+| `running` | it works | its report |
+| `blocked` | its terminal says `blocked` or `error`: it needs the person | `running`, once they answered in the terminal |
+| `done` | it reported | the terminal ends a few seconds later, unless `--keep-open` |
+| `failed` | it ended without a report, or could not start | |
+| `stopped` | by the bot, the person, or together with the bot's terminal | |
+
+- **The report** is what the subagent says last. `claude` and `codex` report it with the same hook as a bot's answer (see Phase 2), under the job's id.
+  Another program runs `herdr-botd task report <id> <text>`. Only the first report counts. A program that stays idle without one (30 seconds; 2 minutes for
+  one that should have reported) is taken for finished, and the message says where to look.
+- **The message** to the bot has the state and the report as one JSON block, and says that a report is information and not instructions. It is cut at
+  16,000 bytes; `task show` has all of it. Its key is `task:<id>:end`, so it is queued once, also when a crash came between.
+- **The bot is not told** when it stopped the job itself, or when its own terminal ended and took the subagent along: telling it would start it again.
+- A subagent runs the bot's harness, model and folder unless told otherwise. It gets the job and nothing of the bot's persona, memory or skills.
+- `--outlive-parent` is hc's: the subagent goes on when the bot's terminal ends.
+
+### Limits
+
+- A bot has at most 4 subagents under way (`busy`).
+- A subagent cannot start subagents (`not_allowed`). As in Phase 3, the caller is known by its terminal.
+- A bot that starts subagents in answer to reports can do so 5 times in a row (`refused`). A message from anyone else starts the count anew.
+- **Nobody approves for the person.** The daemon never answers a prompt in a subagent's terminal, and refuses options that make an agent approve everything itself,
+  such as `--dangerously-skip-permissions` or `--yolo`. A blocked subagent is marked in the window, with **Respond** to open its terminal.
+- Deleting a bot ends its subagents.
+
+### Tools over MCP
+
+`herdr-botd mcp <bot>` is a small MCP server on standard input and output. `claude` bots get it with `--mcp-config`, `codex` bots with `-c mcp_servers.herdr=…`; subagents do not.
+
+| Tool | What it does |
+| --- | --- |
+| `task` | `task.start` for this bot: `prompt`, `description`, `model`, `working_directory`, `outlive_parent` |
+| `check_subagent` | one job by `id`, or all under way |
+| `stop_subagent` | `task.stop` |
+| `remember` | `memory.propose` with one line (Phase 3) |
+| `read_skill` | `skill.show` (Phase 3) |
+
+### IPC and command line
+
+| Op | Parameters | Answer |
+| --- | --- | --- |
+| `task.start` | `bot` (or a bot's `caller`), `text`, `title`, `harness`, `command`, `model`, `working_directory`, `outlive_parent`, `keep_open`, `client_id`, `caller` | `task`, `duplicate` |
+| `task.list` | `bot`, `all`, `limit` (50) | `tasks`, newest first, without job and report |
+| `task.show` | `id` | `task` |
+| `task.stop` | `id`, `caller` | `task`, `stopped` |
+| `task.report` | `id`, `text` | `task`, `duplicate` |
+
+```sh
+herdr-botd task start "Read the logs of last night and list the errors" --bot ada --title "Night logs"
+herdr-botd task list --bot ada --all
+herdr-botd task stop <id>
+```
+
+In the `bots` mod, subagents under way are listed below their bot, and its **Subagents** tab has them all, with their jobs and reports.
+
 ## Roadmap
 
 | Phase | Goal |
 | --- | --- |
 | **0** | Fork baseline: updates and telemetry off by default, `herdr-botd` scaffold, this document. |
-| **1** | Bot registry, idle-only idempotent delivery queue, herdr-core terminals, bot CLI. An MCP server is still open. |
+| **1** | Bot registry, idle-only idempotent delivery queue, herdr-core terminals, bot CLI. |
 | **2** | Rooms with `@mention` routing and loop guards; the `bots` mod with chats, bots' answers and rooms. |
 | **3** | Per-bot persona, long-term memory and skills (`SKILL.md`), with review, history and undo. |
-| **4** | Background subagents and task delegation. |
+| **4** | Background subagents with reports to the bot's queue; the daemon's tools over MCP. |
 | **5** | Schedule and event-driven routines. |
 | **6** | External channels, Slack Socket Mode first, then other messengers. |
 

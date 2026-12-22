@@ -1188,7 +1188,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   (chats with bots and `@mention` rooms, through the `herdr-botd` program,
   which has to be installed; the palette's Bots, `mod.open {"name": "bots"}`
   or a block with props `{bot}` or `{room}` to open on one; a bot's Memory tab
-  has its persona, long-term memory, skills and the changes it suggests to them; see
+  has its persona, long-term memory, skills and the changes it suggests to them, its Subagents tab the jobs it handed to others; see
   `herdr-botd --help`). Shipped mods are Herdr's; duplicate with `mod.clone` before editing.
 
 ### Terminal link handlers

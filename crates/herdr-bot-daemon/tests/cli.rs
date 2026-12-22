@@ -106,6 +106,37 @@ fn memory_and_skills_from_the_command_line() {
 }
 
 #[test]
+fn subagents_from_the_command_line_and_over_mcp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    text(home, &["bot", "create", "ada"]);
+    let started = json(home, &["task", "start", "Look here", "--bot", "ada", "--client-id", "k", "--", "agent", "-x"]);
+    let id = started["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(started["task"]["argv"], json!(["agent", "-x"]));
+    assert_eq!(json(home, &["task", "start", "Look here", "--bot=ada", "--client-id", "k"])["duplicate"], true);
+    assert!(text(home, &["task", "list"]).contains("starting\tLook here"));
+    assert_eq!(json(home, &["task", "stop", &id])["task"]["state"], "stopped");
+    assert_eq!(text(home, &["task", "list"]), "no subagents\n");
+    assert_eq!(json(home, &["task", "list", "--all"])["tasks"].as_array().unwrap().len(), 1);
+
+    let mut mcp = bin(home).args(["mcp", "ada"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = mcp.stdin.take().unwrap();
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "task", "arguments": {"prompt": "Dig", "description": "Digging"}}}),
+    ] {
+        writeln!(input, "{message}").unwrap();
+    }
+    drop(input);
+    let output = String::from_utf8(mcp.wait_with_output().unwrap().stdout).unwrap();
+    let answers: Vec<Value> = output.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(answers.iter().map(|a| &a["id"]).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(answers[1]["result"]["isError"], false, "{output}");
+    assert!(text(home, &["task", "list"]).contains("starting\tDigging"));
+}
+
+#[test]
 fn wrong_usage_exits_2_and_failures_exit_1() {
     let tmp = tempfile::tempdir().unwrap();
     for args in [

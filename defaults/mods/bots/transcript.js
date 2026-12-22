@@ -52,6 +52,19 @@ export function fromRoom(message) {
   return { room, text };
 }
 
+/** A subagent's end as the bot was told it: what it is about and what came of it; null for other messages. */
+export function fromTask(message) {
+  if (message.kind !== "task") return null;
+  const text = message.text ?? "";
+  try {
+    const end = JSON.parse(text.slice(text.indexOf("```json\n") + 8, text.lastIndexOf("\n```")));
+    const how = end.state === "done" ? "" : `**${end.state === "stopped" ? "Stopped" : "Failed"}**${end.error ? `: ${end.error}` : ""}`;
+    return { title: end.title ?? "", text: [how, end.report].filter(Boolean).join("\n\n") || text };
+  } catch {
+    return { title: "", text };
+  }
+}
+
 /** One item per message from a bot's log, where each delivery step is a line of its own.
  *  `outgoing`: the bot wrote it, to another bot or as its answer. */
 export function items(entries) {
@@ -63,8 +76,8 @@ export function items(entries) {
     if (!item) {
       // The message itself is on an older page.
       if (!message.text) continue;
-      const room = fromRoom(message);
-      item = { id, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, text: room?.text ?? message.text, at, outgoing, steps: [] };
+      const room = fromRoom(message), task = fromTask(message);
+      item = { id, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, at, outgoing, steps: [] };
       all.set(id, item);
     }
     item.state = message.state;
