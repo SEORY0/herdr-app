@@ -24,6 +24,8 @@ const MAX_LAUNCHES: u32 = 3;
 const IDLE_MS: u64 = 30_000;
 /// The same for one that should have reported: its hooks may be turned off.
 const SILENT_MS: u64 = 120_000;
+/// A report may still be on its way when the terminal is gone.
+const GONE_MS: u64 = 5_000;
 /// How long the program has to end its turn after its report, before its terminal is ended.
 const CLEAN_MS: u64 = 5_000;
 const CLEAN_ANYWAY_MS: u64 = 60_000;
@@ -113,7 +115,8 @@ impl Service {
         Ok(json!({ "task": task_json(&task)?, "duplicate": duplicate }))
     }
 
-    /// Without `bot`, every bot's; without `all`, those not over.
+    /// Without `bot`, every bot's; without `all`, those not over. `limit` is for
+    /// those that are, the latest first, and `more` says that it left some out.
     pub(super) fn task_list(&self, params: Params) -> Reply {
         params.only(&["bot", "all", "limit"])?;
         let bot = params.optional::<String>("bot")?;
@@ -123,9 +126,15 @@ impl Service {
         let all = params.flag("all")?;
         let limit = params.optional("limit")?.unwrap_or(DEFAULT_TASKS);
         let store = self.store();
+        let mut over = 0;
         let tasks = store.tasks.all().rev().filter(|t| bot.as_ref().is_none_or(|bot| *bot == t.bot));
-        let tasks = tasks.filter(|t| all || t.state.open()).take(limit);
-        let tasks = tasks.map(|task| {
+        let tasks: Vec<_> = tasks
+            .filter(|t| {
+                over += usize::from(all && !t.state.open());
+                t.state.open() || all && over <= limit
+            })
+            .collect();
+        let tasks = tasks.into_iter().map(|task| {
             let mut task = task_json(task)?;
             // `task.show` has them.
             for long in ["text", "report"] {
@@ -133,7 +142,7 @@ impl Service {
             }
             Ok(task)
         });
-        Ok(json!({ "tasks": tasks.collect::<Result<Vec<Value>, ServiceError>>()? }))
+        Ok(json!({ "tasks": tasks.collect::<Result<Vec<Value>, ServiceError>>()?, "more": over > limit }))
     }
 
     pub(super) fn task_show(&self, params: Params) -> Reply {
@@ -208,9 +217,13 @@ impl Service {
     pub(super) fn end_subagents(&self, bot: &str) {
         let open: Vec<_> = self.store().tasks.of(bot).filter(|t| t.state.open() || !t.cleaned || t.keep_open).map(|t| t.id.clone()).collect();
         for id in open {
-            // Without core there is nothing to end, and the bot goes either way.
             let _ = self.finish(&id, TaskState::Stopped, None, Some("its bot was deleted".into()), false);
-            let _ = self.end_terminal(&id);
+            if self.end_terminal(&id).is_err() {
+                // The bot goes either way; the terminal follows once core can end it.
+                if let Err(e) = self.store().tasks.leave(&id) {
+                    eprintln!("herdr-botd: subagent {id} of the deleted {bot} may go on: {e}");
+                }
+            }
         }
     }
 
@@ -248,9 +261,9 @@ impl Service {
     }
 
     /// Queues the message about a job's end, once: also after a crash came between.
-    pub(super) fn tell_owner(&self, store: &mut Store, id: &str) -> Result<(), ServiceError> {
+    fn tell_owner(&self, store: &mut Store, id: &str) -> Result<(), ServiceError> {
         let task = store.tasks.get(id)?.clone();
-        if task.state.open() || !task.tell || task.message_id.is_some() || !registry::exists(&self.home, &task.bot)? {
+        if !untold(&task) || !registry::exists(&self.home, &task.bot)? {
             return Ok(());
         }
         let new = NewMessage {
@@ -268,7 +281,9 @@ impl Service {
 
     /// Jobs that want a next step.
     pub(super) fn tended(&self) -> Vec<String> {
-        self.store().tasks.all().filter(|t| t.state.open() || !t.cleaned).map(|t| t.id.clone()).collect()
+        let store = self.store();
+        let wants = store.tasks.all().filter(|t| t.state.open() || !t.cleaned || untold(t));
+        wants.map(|t| &t.id).chain(store.tasks.left()).cloned().collect()
     }
 
     /// One look at each job, each in its own thread: typing one in can wait for a person's draft.
@@ -293,9 +308,22 @@ impl Service {
         let Some(_tending) = Flushing::begin(&self.tending, id) else {
             return Ok(self.store().tasks.get(id)?.state);
         };
+        if self.store().tasks.left().contains(id) {
+            if let Some(terminal) = self.core.find(TASK_LABEL, id)? {
+                self.core.kill(&terminal.address)?;
+            }
+            self.store().tasks.settle(id)?;
+            replies::forget(&self.home, id);
+            return Ok(TaskState::Stopped);
+        }
         let task = self.store().tasks.get(id)?.clone();
         if !task.state.open() {
-            self.clean(&task)?;
+            // Again, if the message could not be queued when it ended.
+            let told = self.tell_owner(&mut self.store(), id);
+            if !task.cleaned {
+                self.clean(&task)?;
+            }
+            told?;
         } else if !task.sent {
             self.hand_over(&task)?;
         } else {
@@ -335,7 +363,7 @@ impl Service {
         }
         let prompt = job(task, &self.command());
         // Recorded first: typed twice is worse than having to look why nothing happens.
-        let sent = {
+        {
             let mut store = self.store();
             // Stopped while the terminal was looked up.
             if !store.tasks.get(id)?.state.open() {
@@ -345,8 +373,8 @@ impl Service {
                 t.sent = true;
                 t.state = TaskState::Running;
                 t.error = None;
-            })?
-        };
+            })?;
+        }
         match self.core.send(&terminal, &prompt) {
             Ok(()) => Ok(()),
             // Nothing was typed.
@@ -360,8 +388,13 @@ impl Service {
                 }
                 Ok(())
             }
+            // Perhaps typed all the same, such as when hc took too long: what the
+            // program does next tells (see `follow`).
             Err(CoreError::Failed(error)) => {
-                self.finish(&sent.id, TaskState::Failed, None, Some(error), true)?;
+                let mut store = self.store();
+                if store.tasks.get(id)?.state.open() {
+                    store.tasks.change(id, self.now(), |t| t.error = Some(clip(error, MAX_ERROR_BYTES)))?;
+                }
                 Ok(())
             }
         }
@@ -419,7 +452,9 @@ impl Service {
     /// The job is typed in: notices when it needs the person, and when it is over without a report.
     fn follow(&self, task: &Task) -> Result<(), ServiceError> {
         let Some(terminal) = self.core.find(TASK_LABEL, &task.id)? else {
-            // Its harness may have reported while it ended.
+            if !self.lasted(&task.id, "gone", GONE_MS) {
+                return Ok(());
+            }
             let with_bot = !task.outlive_parent && task.parent_terminal.is_some() && {
                 let bot = self.core.find(BOT_LABEL, &task.bot)?;
                 bot.map(|t| t.address) != task.parent_terminal
@@ -433,19 +468,42 @@ impl Service {
         };
         if terminal.status.ready() {
             let limit = if task.known_harness { SILENT_MS } else { IDLE_MS };
-            let mut idle = self.idle.lock().unwrap();
-            let since = *idle.entry(task.id.clone()).or_insert_with(|| self.now());
-            if self.now().saturating_sub(since) >= limit {
-                idle.remove(&task.id);
-                drop(idle);
+            if self.lasted(&task.id, "idle", limit) {
+                if let Some(error) = &task.error {
+                    // The job never got to it.
+                    self.finish(&task.id, TaskState::Failed, None, Some(error.clone()), true)?;
+                    return Ok(());
+                }
                 let note = format!("(It ended its turn without a report. Its screen: hc read {})", terminal.address);
                 self.finish(&task.id, TaskState::Done, Some(note), None, true)?;
                 return Ok(());
             }
         } else {
-            self.idle.lock().unwrap().remove(&task.id);
+            self.since.lock().unwrap().remove(&task.id);
+            if task.error.is_some() && terminal.status == Status::Working {
+                // So it got the job.
+                let mut store = self.store();
+                if store.tasks.get(&task.id)?.state.open() {
+                    store.tasks.change(&task.id, self.now(), |t| t.error = None)?;
+                }
+            }
         }
         self.note(task, terminal.status)
+    }
+
+    /// Whether the job has been seen like this, and in no other way between, for so long.
+    fn lasted(&self, id: &str, how: &'static str, ms: u64) -> bool {
+        let mut since = self.since.lock().unwrap();
+        let now = self.now();
+        let seen = since.entry(id.to_owned()).or_insert((how, now));
+        if seen.0 != how {
+            *seen = (how, now);
+        }
+        let lasted = now.saturating_sub(seen.1) >= ms;
+        if lasted {
+            since.remove(id);
+        }
+        lasted
     }
 
     /// Whether it needs the person now.
@@ -531,10 +589,9 @@ fn outcome(task: &Task, command: &str) -> String {
     text
 }
 
-/// After a restart: ends that were recorded but not told.
-pub(super) fn untold(store: &Store) -> Vec<String> {
-    let untold = store.tasks.all().filter(|t| !t.state.open() && t.tell && t.message_id.is_none());
-    untold.map(|t| t.id.clone()).collect()
+/// An end that is on record, but not in the bot's queue.
+fn untold(task: &Task) -> bool {
+    !task.state.open() && task.tell && task.message_id.is_none()
 }
 
 impl From<ServiceError> for io::Error {

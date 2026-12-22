@@ -569,7 +569,7 @@ test("subagents are listed under their bot, and one that needs the person leads 
   const s = await open({
     terminals: [{ address: "t8", state: "live", status: "blocked", labels: { "herdr.task": "s-1" } }],
     answers: {
-      "task list": (args: string[]) => ok({ tasks: args.includes("--all") ? [job, over] : [job] }),
+      "task list": (args: string[]) => ok(args.includes("--all") ? { tasks: [job, over], more: args.includes("50") } : { tasks: [job] }),
       "task show": ok({ task: { ...over, text: "Read **them**", report: "Nothing there." } }), "task stop": ok({}), "task start": ok({}),
     },
   });
@@ -581,6 +581,9 @@ test("subagents are listed under their bot, and one that needs the person leads 
   await s.click("bots-task-s-0");
   expect(s.text()).toContain("Read **them**");
   expect(s.text()).toContain("Nothing there.");
+  await s.click("bots-tasks-older");
+  expect(s.calls).toContainEqual(["task", "list", "--bot", "ada", "--all", "--limit", "100"]);
+  expect(find(s.draw(), "bots-tasks-older")).toBeNull();
   await s.click("bots-task-open-s-1");
   expect(s.effects.at(-1)).toEqual(["terminal.peek", { terminal: "t8" }]);
   await s.click("bots-task-stop-s-1");
