@@ -309,7 +309,7 @@ Open it with **Bots** or **Bots in a tab** in the palette, or put it in a layout
 ```
 
 - **Status** comes from the app's own terminals with the label `herdr.bot`, on this computer.
-- **Unread** counts are kept in the mod's `localStorage`, per app home.
+- **Unread** counts are kept as the shared value `bots.seen`, per app home, so every view of the mod agrees on them.
 - **Ctrl+Enter** (Cmd+Enter on a Mac) sends. A send that got no answer keeps its text, and sending it again uses the same `client_id`.
 - **Stop** on a member runs `room stop`. It also presses Escape in the bot's terminal if that is working and has a pane in the
   window; otherwise it opens the terminal and says so.
