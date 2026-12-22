@@ -280,51 +280,79 @@ fn call_windows(home: &BotHome, line: &str) -> io::Result<String> {
 }
 
 #[cfg(windows)]
-fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+fn create_named_pipe_instance(
+    name: &[u16],
+    first: bool,
+) -> io::Result<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
+
+    let mut open_mode = PIPE_ACCESS_DUPLEX;
+    if first {
+        open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
+    let handle = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            open_mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES,
+            4096,
+            4096,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        let err = io::Error::last_os_error();
+        if first && matches!(err.raw_os_error(), Some(5 | 231)) {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "herdr-botd is already serving this home",
+            ));
+        }
+        return Err(err);
+    }
+    Ok(handle)
+}
+
+#[cfg(windows)]
+fn serve_named_pipe_client(mut file: std::fs::File, home: &BotHome) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
+    use windows_sys::Win32::System::Pipes::DisconnectNamedPipe;
+
+    serve_connection(&mut file, home);
+    let handle = file.as_raw_handle();
+    // Wait until the client has read the reply; otherwise Windows reports
+    // ERROR_PIPE_NOT_CONNECTED (233) on the next request.
+    unsafe {
+        FlushFileBuffers(handle as _);
+        DisconnectNamedPipe(handle as _);
+    }
+    drop(file);
+}
+
+#[cfg(windows)]
+fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
 
     let name = wide(&home.pipe_name());
     wake_pipe_on_stop(home.pipe_name(), stop.clone());
-    let mut first = true;
-    while !stop.load(Ordering::Relaxed) {
-        let mut open_mode = PIPE_ACCESS_DUPLEX;
-        if first {
-            open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    let mut handle = create_named_pipe_instance(&name, true)?;
+    eprintln!("herdr-botd {} serving {}", crate::VERSION, home.pipe_name());
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            unsafe { CloseHandle(handle) };
+            return Ok(());
         }
-        let handle = unsafe {
-            CreateNamedPipeW(
-                name.as_ptr(),
-                open_mode,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                PIPE_UNLIMITED_INSTANCES,
-                4096,
-                4096,
-                0,
-                std::ptr::null_mut(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            let err = io::Error::last_os_error();
-            if first && matches!(err.raw_os_error(), Some(5 | 231)) {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "herdr-botd is already serving this home",
-                ));
-            }
-            return Err(err);
-        }
-        if first {
-            eprintln!("herdr-botd {} serving {}", crate::VERSION, home.pipe_name());
-        }
-        first = false;
         let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
         if connected == 0 {
             let err = io::Error::last_os_error();
@@ -341,23 +369,21 @@ fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
             unsafe { CloseHandle(handle) };
             return Ok(());
         }
-        let home = home.clone();
-        let mut file = unsafe { std::fs::File::from_raw_handle(handle as _) };
-        // Handle this client while the accept loop creates the next instance,
-        // so a live daemon never has a gap with no listening pipe.
-        std::thread::spawn(move || {
-            serve_connection(&mut file, &home);
-            let handle = file.as_raw_handle();
-            // Wait until the client has read the reply; otherwise Windows reports
-            // ERROR_PIPE_NOT_CONNECTED (233) on the next request.
-            unsafe {
-                FlushFileBuffers(handle as _);
-                DisconnectNamedPipe(handle as _);
+        // Create the next listener while this connected instance is still open,
+        // so a fast worker cannot drop the last pipe name.
+        let next = match create_named_pipe_instance(&name, false) {
+            Ok(next) => next,
+            Err(err) => {
+                let file = unsafe { std::fs::File::from_raw_handle(handle as _) };
+                serve_named_pipe_client(file, home);
+                return Err(err);
             }
-            drop(file);
-        });
+        };
+        let home = home.clone();
+        let file = unsafe { std::fs::File::from_raw_handle(handle as _) };
+        std::thread::spawn(move || serve_named_pipe_client(file, &home));
+        handle = next;
     }
-    Ok(())
 }
 
 #[cfg(windows)]
