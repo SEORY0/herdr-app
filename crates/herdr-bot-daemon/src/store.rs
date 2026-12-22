@@ -341,7 +341,7 @@ impl Store {
     }
 
     /// Records one change to a message. One that would queue a revoked message
-    /// again cancels it.
+    /// again, or give up on it, cancels it.
     pub fn change(
         &mut self,
         bot: &str,
@@ -357,7 +357,7 @@ impl Store {
             )
         })?;
         change(&mut message);
-        if message.state == State::Queued && message.revoked.is_some() {
+        if matches!(message.state, State::Queued | State::Failed) && message.revoked.is_some() {
             event = Event::Cancelled;
             message.state = State::Cancelled;
             message.next_attempt_ms = None;

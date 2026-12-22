@@ -955,12 +955,19 @@ fn a_new_room_with_an_old_id_delivers_a_reused_message_id() {
 
 #[test]
 fn a_message_stopped_while_it_is_typed_is_not_tried_again() {
-    for error in [CoreError::NotReady("busy".into()), CoreError::Failed("lost".into())] {
+    let lost = || CoreError::Failed("lost".into());
+    // The last one is the attempt that would be final.
+    for errors in [vec![CoreError::NotReady("busy".into())], vec![lost()], vec![lost(), lost(), lost()]] {
         let mut rig = with_room(json!({}));
         rig.ok("bot.start", json!({"id": "a"}));
         rig.core.set_status("t1", Status::Idle);
         say(&rig, "user", "@a hi");
-        rig.core.state().send_errors = vec![error];
+        let before = errors.len() - 1;
+        rig.core.state().send_errors = errors;
+        for _ in 0..before {
+            assert_eq!(rig.tick(), "failed");
+            rig.advance(1000);
+        }
         let (service, enters, go) = rig.slow(LONG);
         thread::scope(|scope| {
             let delivery = scope.spawn(|| service.flush_bot("a", false).unwrap());
@@ -976,7 +983,8 @@ fn a_message_stopped_while_it_is_typed_is_not_tried_again() {
         rig.restart();
         rig.advance(1000);
         assert_eq!(rig.tick(), "empty");
-        assert_eq!(rig.events("a"), ["queued", "delivering", "revoked", "cancelled"]);
+        assert!(rig.events("a").ends_with(&["delivering", "revoked", "cancelled"].map(String::from)));
+        assert_eq!(queued(&rig, "a")[0]["state"], "cancelled");
         assert_eq!(queued(&rig, "a")[0]["last_error"], "stopped");
         assert!(rig.core.received("t1").is_empty());
     }
