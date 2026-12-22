@@ -29,6 +29,7 @@ Remote connections use SSH through the core.
 
 ## Updates and signing
 
+This fork leaves updates Off by default so an upstream Herdr release cannot replace a customized build.
 Installed releases check the Herdr release service, download an update, and check its SHA-256 checksum against the release manifest before unpacking it.
 In Automatic mode, the app switches to the downloaded version on quit. Notify only fetches release metadata hourly and downloads on request. Off checks only on request. In Notify only and Off, a staged update applies when you choose Restart to update. Set `HERDR_APP_NO_UPDATE=1` to disable in-app checks and updates.
 On macOS, Finder and Dock launches don’t inherit shell environment variables. Set `"updates": "off"` in `settings.json` to turn off automatic updates for GUI installs, including Homebrew casks.
@@ -45,17 +46,17 @@ Do not assume every download is notarized or signed.
 
 ## Telemetry
 
-Usage telemetry is **on by default**. Release builds send a small daily report to `https://telemetry.herdr.dev/v1/report` with a random install ID.
+Usage telemetry is **off by default** in this fork. Set `"telemetry": true` in `settings.json` to opt in. Release builds then send a small daily report to `https://telemetry.herdr.dev/v1/report` with a random install ID.
 Reports include app and core versions, OS and architecture, bucketed usage time and counts, known agent names, built-in layout names, mod counts, app command names, and fixed event counters.
 Custom layout names become `custom`; custom mod names are not sent.
 Terminal text, prompts, file contents, folder paths and free-text names are not included.
 
-Turn it off in **Settings → Privacy**. That page also lets you inspect the report.
-Or set this field in your existing `settings.json`:
+Turn it on or off in **Settings → Privacy**. That page also lets you inspect the report.
+To opt in from `settings.json`:
 
 ```json
 {
-  "telemetry": false
+  "telemetry": true
 }
 ```
 

@@ -1,0 +1,375 @@
+//! Local JSON control endpoint: one request line, one response line.
+//!
+//! Unix uses a domain socket. Windows prefers a named pipe and falls back to
+//! localhost TCP with the chosen port written next to the bot home.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use crate::VERSION;
+use crate::paths::BotHome;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Endpoint {
+    Unix(PathBuf),
+    #[cfg(windows)]
+    NamedPipe(String),
+    #[cfg(windows)]
+    Localhost(u16),
+}
+
+impl Endpoint {
+    pub fn for_home(home: &BotHome) -> Self {
+        #[cfg(unix)]
+        {
+            Endpoint::Unix(home.socket_path())
+        }
+        #[cfg(windows)]
+        {
+            if let Ok(port) = std::fs::read_to_string(home.port_path()) {
+                if let Ok(port) = port.trim().parse() {
+                    return Endpoint::Localhost(port);
+                }
+            }
+            Endpoint::NamedPipe(home.pipe_name())
+        }
+    }
+
+    pub fn display(&self) -> String {
+        match self {
+            Endpoint::Unix(path) => path.display().to_string(),
+            #[cfg(windows)]
+            Endpoint::NamedPipe(name) => name.clone(),
+            #[cfg(windows)]
+            Endpoint::Localhost(port) => format!("127.0.0.1:{port}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub op: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Response {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(flatten)]
+    pub body: Value,
+}
+
+impl Response {
+    fn ok(body: Value) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            body,
+        }
+    }
+
+    fn err(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: Some(message.into()),
+            body: json!({}),
+        }
+    }
+}
+
+pub fn handle_request(request: &Request, home: &BotHome, pid: u32) -> Response {
+    match request.op.as_str() {
+        "ping" => Response::ok(json!({ "pong": true })),
+        "status" => Response::ok(json!({
+            "version": VERSION,
+            "pid": pid,
+            "home": home.root(),
+            "endpoint": Endpoint::for_home(home).display(),
+        })),
+        other => Response::err(format!("unknown op {other:?}")),
+    }
+}
+
+pub fn parse_request(line: &str) -> Result<Request, String> {
+    let value: Value =
+        serde_json::from_str(line.trim()).map_err(|e| format!("bad request: {e}"))?;
+    if let Some(op) = value.get("op").and_then(Value::as_str) {
+        return Ok(Request { op: op.to_owned() });
+    }
+    if value.get("ping").is_some() {
+        return Ok(Request { op: "ping".into() });
+    }
+    if value.get("status").is_some() {
+        return Ok(Request {
+            op: "status".into(),
+        });
+    }
+    Err("bad request: expected {\"op\":\"ping\"} or {\"op\":\"status\"}".into())
+}
+
+pub fn serve(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
+    home.ensure()?;
+    #[cfg(unix)]
+    {
+        serve_unix(home, stop)
+    }
+    #[cfg(windows)]
+    {
+        serve_windows(home, stop)
+    }
+}
+
+pub fn call(home: &BotHome, request: &Request) -> io::Result<Response> {
+    let line = serde_json::to_string(request)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let reply = call_raw(home, &line)?;
+    serde_json::from_str(&reply).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn call_raw(home: &BotHome, line: &str) -> io::Result<String> {
+    #[cfg(unix)]
+    {
+        let mut stream = std::os::unix::net::UnixStream::connect(home.socket_path())?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+        writeln!(stream, "{line}")?;
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply)?;
+        Ok(reply)
+    }
+    #[cfg(windows)]
+    {
+        call_windows(home, line)
+    }
+}
+
+fn serve_connection<S: io::Read + Write>(stream: &mut S, home: &BotHome) {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let response = match parse_request(&line) {
+        Ok(request) => handle_request(&request, home, std::process::id()),
+        Err(error) => Response::err(error),
+    };
+    let stream = reader.into_inner();
+    let _ = writeln!(
+        stream,
+        "{}",
+        serde_json::to_string(&response).unwrap_or_else(|_| "{\"ok\":false}".into())
+    );
+}
+
+#[cfg(unix)]
+fn serve_unix(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let path = home.socket_path();
+    if UnixStream::connect(&path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!("{} is already serving", path.display()),
+        ));
+    }
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)?;
+    listener.set_nonblocking(true)?;
+    while !stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let home = home.clone();
+                std::thread::spawn(move || serve_connection(&mut stream, &home));
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn serve_windows(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
+    match serve_named_pipe(home, stop.clone()) {
+        Ok(()) => Ok(()),
+        Err(pipe_error) => {
+            eprintln!(
+                "herdr-botd: named pipe unavailable ({pipe_error}); falling back to localhost"
+            );
+            serve_localhost(home, stop)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn serve_localhost(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    std::fs::write(home.port_path(), format!("{port}\n"))?;
+    let result = loop {
+        if stop.load(Ordering::Relaxed) {
+            break Ok(());
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let home = home.clone();
+                std::thread::spawn(move || serve_connection(&mut stream, &home));
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    let _ = std::fs::remove_file(home.port_path());
+    result
+}
+
+#[cfg(windows)]
+fn call_windows(home: &BotHome, line: &str) -> io::Result<String> {
+    if home.port_path().is_file() {
+        let port: u16 = std::fs::read_to_string(home.port_path())?
+            .trim()
+            .parse()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+        writeln!(stream, "{line}")?;
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply)?;
+        return Ok(reply);
+    }
+    call_named_pipe(&home.pipe_name(), line)
+}
+
+#[cfg(windows)]
+fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_TYPE_BYTE, PIPE_WAIT,
+    };
+
+    let name = wide(&home.pipe_name());
+    while !stop.load(Ordering::Relaxed) {
+        let handle = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
+        if connected == 0 {
+            let err = io::Error::last_os_error();
+            // ERROR_PIPE_CONNECTED: a client arrived between create and connect.
+            if err.raw_os_error() != Some(535) {
+                unsafe { CloseHandle(handle) };
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                return Err(err);
+            }
+        }
+        let mut file = unsafe { std::fs::File::from_raw_handle(handle as _) };
+        serve_connection(&mut file, home);
+        unsafe {
+            DisconnectNamedPipe(handle);
+        }
+        drop(file);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn call_named_pipe(name: &str, line: &str) -> io::Result<String> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(name)?;
+    writeln!(file, "{line}")?;
+    let mut reply = String::new();
+    BufReader::new(file).read_line(&mut reply)?;
+    Ok(reply)
+}
+
+#[cfg(windows)]
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+    use std::time::Instant;
+
+    #[test]
+    fn parse_request_accepts_op_and_shorthand() {
+        assert_eq!(parse_request(r#"{"op":"ping"}"#).unwrap().op, "ping");
+        assert_eq!(parse_request(r#"{"ping":true}"#).unwrap().op, "ping");
+        assert_eq!(parse_request(r#"{"status":true}"#).unwrap().op, "status");
+        assert!(parse_request("not-json").is_err());
+    }
+
+    #[test]
+    fn ping_and_status_round_trip_over_ipc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = BotHome::from_vars(Some(tmp.path().to_path_buf()), None, None, None).unwrap();
+        home.ensure().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_home = home.clone();
+        let server_stop = stop.clone();
+        let server = thread::spawn(move || serve(&server_home, server_stop));
+
+        let start = Instant::now();
+        let ping = loop {
+            match call(&home, &Request { op: "ping".into() }) {
+                Ok(response) => break response,
+                Err(_) if start.elapsed() < Duration::from_secs(3) => {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => panic!("daemon did not answer ping: {e}"),
+            }
+        };
+        assert!(ping.ok);
+        assert_eq!(ping.body["pong"], true);
+
+        let status = call(
+            &home,
+            &Request {
+                op: "status".into(),
+            },
+        )
+        .unwrap();
+        assert!(status.ok);
+        assert_eq!(status.body["version"], VERSION);
+        assert_eq!(status.body["home"], home.root().to_string_lossy().as_ref());
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = call(&home, &Request { op: "ping".into() });
+        server.join().unwrap().unwrap();
+    }
+}
