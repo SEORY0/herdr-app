@@ -1,0 +1,672 @@
+//! The durable message store: one append-only JSONL log per bot in
+//! `<home>/.state/messages/<id>.jsonl`.
+//!
+//! A log is both the transcript and the queue: every line is one event with the
+//! message as it stood afterwards, and the queue is what replaying the lines
+//! gives. A change therefore lands in history and queue together or not at all.
+//! Each append is synced before it is acknowledged. A line cut short by a crash
+//! was never acknowledged and is dropped on open.
+//!
+//! One process owns the store at a time (`.state/lock`).
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::hash::{BuildHasher, Hasher};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+
+use crate::files::FileLock;
+use crate::paths::{BotHome, validate_bot_id};
+use crate::registry;
+use crate::time;
+
+/// `hc send` takes the text as one argument, and Windows caps a command line at 32,767 characters.
+pub const MAX_TEXT_BYTES: usize = 24_000;
+const MAX_KEY_BYTES: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Queued,
+    Delivering,
+    Delivered,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// From the person.
+    Message,
+    /// From another bot.
+    Dm,
+}
+
+/// What a history line records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    Queued,
+    /// The bot had no terminal, so one was started for this message.
+    TerminalStarted,
+    Delivering,
+    Delivered,
+    /// Nothing was typed: the bot stopped being ready. Not counted as an attempt.
+    Deferred,
+    /// An attempt failed; another follows after a backoff.
+    Retrying,
+    Failed,
+    /// Found half-delivered after a restart and queued again.
+    Recovered,
+    /// This bot wrote a dm to `message.bot`.
+    Sent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub message_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// The recipient.
+    pub bot: String,
+    pub kind: Kind,
+    /// `user`, or the sending bot's id.
+    pub from: String,
+    /// Left out of history lines after the first one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    pub state: State,
+    pub attempts: u32,
+    /// Terminals started for this message.
+    #[serde(default)]
+    pub launches: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// The terminal of the last attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    /// Rises by one per line of this bot's log.
+    pub seq: u64,
+    pub at: String,
+    pub event: Event,
+    pub message: Message,
+}
+
+#[derive(Clone, Debug)]
+pub struct NewMessage {
+    pub bot: String,
+    pub kind: Kind,
+    pub from: String,
+    pub text: String,
+    /// The caller's own id for the message; made up when missing.
+    pub message_id: Option<String>,
+    /// The caller's idempotency key, unique per recipient and sender.
+    pub client_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Counts {
+    pub queued: usize,
+    pub delivering: usize,
+    pub delivered: usize,
+    pub failed: usize,
+}
+
+#[derive(Default)]
+struct Log {
+    next_seq: u64,
+    /// Messages to this bot, oldest first.
+    messages: Vec<Message>,
+    /// Ids of the dms this bot wrote.
+    sent: HashSet<String>,
+}
+
+pub struct Store {
+    home: BotHome,
+    logs: BTreeMap<String, Log>,
+    _lock: FileLock,
+}
+
+impl Store {
+    /// `None` while another process owns the store. Finishes what a crash
+    /// interrupted: half-done deletions, and deliveries whose outcome nobody
+    /// recorded, which are queued again.
+    pub fn try_open(home: &BotHome, now: u64) -> io::Result<Option<Self>> {
+        let state = home.state_dir();
+        create_private_dir(&state)?;
+        let Some(lock) = FileLock::try_acquire(&state.join("lock"))? else {
+            return Ok(None);
+        };
+        create_private_dir(&state.join("messages"))?;
+        let mut store = Self {
+            home: home.clone(),
+            logs: BTreeMap::new(),
+            _lock: lock,
+        };
+        for id in registry::trashed(home)? {
+            // The log of an id in use again is the new bot's: creating it
+            // dropped the old one (see `finish_deletion`).
+            if !registry::exists(home, &id)? {
+                store.remove_bot(&id)?;
+            }
+            registry::empty_trash(home, &id)?;
+        }
+        for entry in fs::read_dir(state.join("messages"))? {
+            let name = entry?.file_name();
+            let Some(bot) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
+                continue;
+            };
+            if validate_bot_id(bot).is_ok() {
+                let log = store.replay(bot)?;
+                store.logs.insert(bot.to_owned(), log);
+            }
+        }
+        store.recover(now)?;
+        Ok(Some(store))
+    }
+
+    /// Whether some process owns the store of `home` now.
+    pub fn in_use(home: &BotHome) -> bool {
+        matches!(FileLock::try_acquire(&home.state_dir().join("lock")), Ok(None))
+    }
+
+    fn path(&self, bot: &str) -> PathBuf {
+        let messages = self.home.state_dir().join("messages");
+        messages.join(format!("{bot}.jsonl"))
+    }
+
+    fn replay(&self, bot: &str) -> io::Result<Log> {
+        let path = self.path(bot);
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let mut log = Log::default();
+        let mut reader = BufReader::new(&file);
+        let (mut line, mut whole, mut number) = (Vec::new(), 0u64, 0);
+        while reader.read_until(b'\n', &mut line)? > 0 {
+            if line.last() != Some(&b'\n') {
+                file.set_len(whole)?;
+                file.sync_all()?;
+                break;
+            }
+            whole += line.len() as u64;
+            number += 1;
+            match serde_json::from_slice::<HistoryEntry>(&line) {
+                Ok(entry) => log.apply(bot, entry),
+                Err(e) => eprintln!(
+                    "herdr-botd: skipping {}:{number}: {e}",
+                    path.display()
+                ),
+            }
+            line.clear();
+        }
+        Ok(log)
+    }
+
+    fn recover(&mut self, now: u64) -> io::Result<()> {
+        let stuck: Vec<(String, String)> = self
+            .logs
+            .iter()
+            .flat_map(|(bot, log)| {
+                let stuck = log.messages.iter().filter(|m| m.state == State::Delivering);
+                stuck.map(|m| (bot.clone(), m.message_id.clone()))
+            })
+            .collect();
+        for (bot, id) in stuck {
+            self.change(&bot, &id, Event::Recovered, now, |m| {
+                m.state = State::Queued;
+                m.next_attempt_ms = None;
+                m.last_error = Some("the daemon stopped during delivery".into());
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Appends one line, then applies it. On an error neither the file nor memory changed.
+    fn append(&mut self, bot: &str, event: Event, message: Message, now: u64) -> io::Result<()> {
+        let mut entry = HistoryEntry {
+            seq: self.logs.get(bot).map_or(1, |log| log.next_seq.max(1)),
+            at: time::rfc3339(now),
+            event,
+            message,
+        };
+        if !matches!(event, Event::Queued | Event::Sent) {
+            entry.message.text = String::new();
+        }
+        let mut line = serde_json::to_vec(&entry)?;
+        line.push(b'\n');
+        let path = self.path(bot);
+        let new = !path.exists();
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let before = file.metadata()?.len();
+        if let Err(e) = file.write_all(&line).and_then(|()| file.sync_data()) {
+            let _ = file.set_len(before);
+            return Err(e);
+        }
+        if new {
+            crate::files::sync_dir(&self.home.state_dir().join("messages"));
+        }
+        let log = self.logs.entry(bot.to_owned()).or_default();
+        log.apply(bot, entry);
+        Ok(())
+    }
+
+    /// Queues a message, or returns the one already stored under the same
+    /// `message_id`, or `client_id` from the same sender, with `true`.
+    pub fn enqueue(&mut self, new: NewMessage, now: u64) -> io::Result<(Message, bool)> {
+        validate_bot_id(&new.bot)?;
+        validate_text(&new.text)?;
+        for key in [&new.message_id, &new.client_id].into_iter().flatten() {
+            validate_key(key)?;
+        }
+        let known = self.messages(&new.bot).iter().find(|m| {
+            new.message_id.as_ref() == Some(&m.message_id)
+                || (new.client_id.is_some()
+                    && (&new.client_id, new.kind, &new.from) == (&m.client_id, m.kind, &m.from))
+        });
+        let (message, duplicate) = match known {
+            Some(message) => (message.clone(), true),
+            None => {
+                let at = time::rfc3339(now);
+                let message = Message {
+                    message_id: new.message_id.unwrap_or_else(|| new_message_id(now)),
+                    client_id: new.client_id,
+                    bot: new.bot.clone(),
+                    kind: new.kind,
+                    from: new.from,
+                    text: new.text,
+                    state: State::Queued,
+                    attempts: 0,
+                    launches: 0,
+                    next_attempt_ms: None,
+                    last_error: None,
+                    terminal: None,
+                    created_at: at.clone(),
+                    updated_at: at,
+                };
+                self.append(&new.bot, Event::Queued, message.clone(), now)?;
+                (message, false)
+            }
+        };
+        // Also on a repeat: a crash may have come between the two logs.
+        if message.kind == Kind::Dm
+            && !self
+                .logs
+                .get(&message.from)
+                .is_some_and(|log| log.sent.contains(&message.message_id))
+        {
+            let sender = message.from.clone();
+            self.append(&sender, Event::Sent, message.clone(), now)?;
+        }
+        Ok((message, duplicate))
+    }
+
+    /// Records one change to a message.
+    pub fn change(
+        &mut self,
+        bot: &str,
+        message_id: &str,
+        event: Event,
+        now: u64,
+        change: impl FnOnce(&mut Message),
+    ) -> io::Result<Message> {
+        let mut message = self.get(bot, message_id).cloned().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no message {message_id:?} for {bot:?}"),
+            )
+        })?;
+        change(&mut message);
+        message.updated_at = time::rfc3339(now);
+        self.append(bot, event, message.clone(), now)?;
+        Ok(message)
+    }
+
+    pub fn messages(&self, bot: &str) -> &[Message] {
+        self.logs.get(bot).map_or(&[], |log| &log.messages)
+    }
+
+    pub fn get(&self, bot: &str, message_id: &str) -> Option<&Message> {
+        self.messages(bot)
+            .iter()
+            .find(|m| m.message_id == message_id)
+    }
+
+    /// The oldest unfinished message: later ones wait for it, so a bot reads them in order.
+    pub fn head(&self, bot: &str) -> Option<&Message> {
+        self.messages(bot)
+            .iter()
+            .find(|m| matches!(m.state, State::Queued | State::Delivering))
+    }
+
+    /// Bots with something queued.
+    pub fn pending_bots(&self) -> Vec<String> {
+        let bots = self.logs.keys();
+        bots.filter(|bot| self.head(bot).is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// For one bot, or for all of them.
+    pub fn counts(&self, bot: Option<&str>) -> Counts {
+        let mut counts = Counts::default();
+        for (id, log) in &self.logs {
+            if bot.is_some_and(|bot| bot != id) {
+                continue;
+            }
+            for message in &log.messages {
+                *match message.state {
+                    State::Queued => &mut counts.queued,
+                    State::Delivering => &mut counts.delivering,
+                    State::Delivered => &mut counts.delivered,
+                    State::Failed => &mut counts.failed,
+                } += 1;
+            }
+        }
+        counts
+    }
+
+    /// The newest `limit` entries with `seq` below `before`, oldest first.
+    pub fn history(
+        &self,
+        bot: &str,
+        limit: usize,
+        before: Option<u64>,
+    ) -> io::Result<Vec<HistoryEntry>> {
+        let file = match fs::File::open(self.path(bot)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut entries = Vec::new();
+        for line in BufReader::new(file).split(b'\n') {
+            let entry = serde_json::from_slice::<HistoryEntry>(&line?).ok();
+            entries.extend(entry.filter(|entry| before.is_none_or(|before| entry.seq < before)));
+        }
+        entries.drain(..entries.len().saturating_sub(limit));
+        Ok(entries)
+    }
+
+    /// Before an id is used again: drops what a deletion that failed halfway left of it.
+    pub fn finish_deletion(&mut self, bot: &str) -> io::Result<()> {
+        // A log beside a live bot is that bot's own, whatever is in the trash.
+        let live = registry::exists(&self.home, bot)?;
+        if !live && registry::trashed(&self.home)?.iter().any(|id| id == bot) {
+            self.remove_bot(bot)?;
+            // Only the log could reach the new bot. Opening the store tries the rest again.
+            let _ = registry::empty_trash(&self.home, bot);
+        }
+        Ok(())
+    }
+
+    pub fn remove_bot(&mut self, bot: &str) -> io::Result<()> {
+        self.logs.remove(bot);
+        match fs::remove_file(self.path(bot)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Log {
+    fn apply(&mut self, bot: &str, entry: HistoryEntry) {
+        self.next_seq = entry.seq + 1;
+        let mut message = entry.message;
+        if entry.event == Event::Sent {
+            self.sent.insert(message.message_id);
+            return;
+        }
+        debug_assert_eq!(message.bot, bot);
+        let known = self
+            .messages
+            .iter_mut()
+            .rfind(|m| m.message_id == message.message_id);
+        match known {
+            Some(known) => {
+                if message.text.is_empty() {
+                    message.text = std::mem::take(&mut known.text);
+                }
+                *known = message;
+            }
+            None => self.messages.push(message),
+        }
+    }
+}
+
+fn validate_text(text: &str) -> io::Result<()> {
+    let problem = if text.trim().is_empty() {
+        "a message needs text".to_owned()
+    } else if text.len() > MAX_TEXT_BYTES {
+        format!("a message can have at most {MAX_TEXT_BYTES} bytes")
+    } else if text.contains('\0') {
+        "a message cannot contain NUL".to_owned()
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidInput, problem))
+}
+
+fn validate_key(key: &str) -> io::Result<()> {
+    if key.is_empty() || key.len() > MAX_KEY_BYTES || key.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("a message id has 1-{MAX_KEY_BYTES} printable bytes"),
+        ));
+    }
+    Ok(())
+}
+
+/// Sorts by time and doesn't repeat across processes.
+pub fn new_message_id(now: u64) -> String {
+    // Each RandomState is keyed differently: std's only source of randomness.
+    let random = std::hash::RandomState::new().build_hasher().finish();
+    format!("m-{now:011x}-{random:016x}")
+}
+
+/// Transcripts are private to the account.
+fn create_private_dir(dir: &std::path::Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home() -> (tempfile::TempDir, BotHome) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = BotHome::at(tmp.path()).unwrap();
+        (tmp, home)
+    }
+
+    fn open(home: &BotHome) -> Store {
+        Store::try_open(home, 0).unwrap().unwrap()
+    }
+
+    fn message(text: &str, client_id: Option<&str>) -> NewMessage {
+        NewMessage {
+            bot: "a".into(),
+            kind: Kind::Message,
+            from: "user".into(),
+            text: text.into(),
+            message_id: None,
+            client_id: client_id.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn messages_and_history_survive_reopening() {
+        let (_tmp, home) = home();
+        let mut store = open(&home);
+        let (first, _) = store.enqueue(message("one\ntwo", None), 5).unwrap();
+        store.enqueue(message("three", None), 6).unwrap();
+        let id = &first.message_id;
+        store
+            .change("a", id, Event::Delivering, 7, |m| m.state = State::Delivering)
+            .unwrap();
+        let done = store
+            .change("a", id, Event::Delivered, 8, |m| m.state = State::Delivered)
+            .unwrap();
+        drop(store);
+
+        let store = open(&home);
+        assert_eq!(store.get("a", id), Some(&done));
+        assert_eq!(done.text, "one\ntwo");
+        assert_eq!(store.head("a").unwrap().text, "three");
+        let history = store.history("a", 10, None).unwrap();
+        let events: Vec<_> = history.iter().map(|e| (e.seq, e.event)).collect();
+        assert_eq!(
+            events,
+            [
+                (1, Event::Queued),
+                (2, Event::Queued),
+                (3, Event::Delivering),
+                (4, Event::Delivered)
+            ]
+        );
+        let page = store.history("a", 2, Some(4)).unwrap();
+        assert_eq!(page.iter().map(|e| e.seq).collect::<Vec<_>>(), [2, 3]);
+    }
+
+    #[test]
+    fn the_same_key_returns_the_first_record_even_after_reopening() {
+        let (_tmp, home) = home();
+        let mut store = open(&home);
+        let (first, duplicate) = store.enqueue(message("hi", Some("k1")), 1).unwrap();
+        assert!(!duplicate);
+        drop(store);
+        let mut store = open(&home);
+        let (again, duplicate) = store.enqueue(message("changed", Some("k1")), 2).unwrap();
+        assert!(duplicate);
+        assert_eq!(again, first);
+        let by_id = NewMessage {
+            message_id: Some(first.message_id.clone()),
+            ..message("other", None)
+        };
+        assert!(store.enqueue(by_id, 3).unwrap().1);
+        // The key belongs to its sender.
+        let dm = NewMessage {
+            kind: Kind::Dm,
+            from: "b".into(),
+            ..message("hi", Some("k1"))
+        };
+        assert!(!store.enqueue(dm, 4).unwrap().1);
+        assert_eq!(store.messages("a").len(), 2);
+    }
+
+    #[test]
+    fn a_torn_last_line_is_dropped_and_a_bad_line_is_skipped() {
+        let (_tmp, home) = home();
+        let mut store = open(&home);
+        store.enqueue(message("one", None), 1).unwrap();
+        let path = store.path("a");
+        drop(store);
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"garbage\n{\"seq\":9,\"at\"").unwrap();
+        drop(file);
+
+        let mut store = open(&home);
+        store.enqueue(message("two", None), 2).unwrap();
+        drop(store);
+        let store = open(&home);
+        let texts: Vec<_> = store.messages("a").iter().map(|m| &m.text).collect();
+        assert_eq!(texts, ["one", "two"]);
+    }
+
+    #[test]
+    fn interrupted_deliveries_are_queued_again() {
+        let (_tmp, home) = home();
+        let mut store = open(&home);
+        let (m, _) = store.enqueue(message("hi", None), 1).unwrap();
+        store
+            .change("a", &m.message_id, Event::Delivering, 2, |m| {
+                m.state = State::Delivering;
+                m.attempts = 1;
+            })
+            .unwrap();
+        drop(store);
+        let store = open(&home);
+        let m = store.head("a").unwrap();
+        assert_eq!((m.state, m.attempts), (State::Queued, 1));
+        let last = store.history("a", 1, None).unwrap().remove(0);
+        assert_eq!(last.event, Event::Recovered);
+    }
+
+    #[test]
+    fn a_dm_is_in_both_transcripts_but_one_queue() {
+        let (_tmp, home) = home();
+        let mut store = open(&home);
+        let dm = NewMessage {
+            kind: Kind::Dm,
+            from: "b".into(),
+            ..message("psst", Some("k"))
+        };
+        store.enqueue(dm.clone(), 1).unwrap();
+        store.enqueue(dm, 2).unwrap();
+        let sent = store.history("b", 10, None).unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].event, sent[0].message.bot.as_str()), (Event::Sent, "a"));
+        assert_eq!(store.pending_bots(), ["a"]);
+    }
+
+    #[test]
+    fn only_one_owner_at_a_time() {
+        let (_tmp, home) = home();
+        let store = open(&home);
+        assert!(Store::try_open(&home, 0).unwrap().is_none());
+        drop(store);
+        assert!(Store::try_open(&home, 0).unwrap().is_some());
+    }
+
+    #[test]
+    fn opening_finishes_an_interrupted_deletion() {
+        let (_tmp, home) = home();
+        let mut store = open(&home);
+        let config = crate::BotConfig::new("a", "A").unwrap();
+        registry::create(&home, config.clone(), 1).unwrap();
+        store.enqueue(message("hi", None), 1).unwrap();
+        registry::move_to_trash(&home, "a").unwrap();
+        drop(store); // the process died here
+        let store = open(&home);
+        assert!(store.messages("a").is_empty());
+        assert!(!store.path("a").exists());
+        assert!(registry::trashed(&home).unwrap().is_empty());
+    }
+
+    #[test]
+    fn leftover_trash_does_not_touch_a_bot_created_since() {
+        let (_tmp, home) = home();
+        let mut store = open(&home);
+        let config = crate::BotConfig::new("a", "A").unwrap();
+        registry::create(&home, config.clone(), 1).unwrap();
+        registry::move_to_trash(&home, "a").unwrap();
+        registry::create(&home, config, 2).unwrap();
+        store.enqueue(message("for the new one", None), 2).unwrap();
+        drop(store);
+        let store = open(&home);
+        assert_eq!(store.head("a").unwrap().text, "for the new one");
+        assert!(registry::exists(&home, "a").unwrap());
+        assert!(registry::trashed(&home).unwrap().is_empty());
+    }
+
+    #[test]
+    fn bad_messages_are_rejected() {
+        let (_tmp, home) = home();
+        let mut store = open(&home);
+        for text in ["", " \n", "a\0b", &"x".repeat(MAX_TEXT_BYTES + 1)] {
+            assert!(store.enqueue(message(text, None), 1).is_err());
+        }
+        assert!(store.enqueue(message("ok", Some("")), 1).is_err());
+        assert!(store.messages("a").is_empty());
+    }
+}

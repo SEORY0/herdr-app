@@ -1,15 +1,24 @@
-//! Bot daemon library: home paths, `bot.json` config, and local JSON IPC.
+//! Bot daemon library: the bot registry, the durable message queue, its
+//! delivery into herdr-core terminals, and local JSON IPC.
 //!
-//! The desktop app stays a thin client. This crate is the persistent process
-//! (`herdr-botd`) that later phases will run under herdr-core (`hc`).
+//! The desktop app stays a thin client. `herdr-botd` is the persistent process
+//! that owns all of this, meant to run in a herdr-core (`hc`) terminal.
 
 pub mod config;
+pub mod core;
+pub mod daemon;
+pub mod files;
 pub mod ipc;
 pub mod paths;
+pub mod registry;
+pub mod service;
+pub mod store;
+pub mod time;
 
-pub use config::BotManifest;
+pub use config::{BotConfig, BotManifest};
 pub use ipc::{Endpoint, Request, Response};
 pub use paths::{BotHome, BotPaths};
+pub use service::{Service, ServiceOptions};
 
 /// Crate version reported by `herdr-botd version` and IPC `status`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

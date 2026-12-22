@@ -30,12 +30,20 @@ pub struct BotPaths {
 
 impl BotHome {
     pub fn resolve() -> io::Result<Self> {
-        Self::from_vars(
+        let home = Self::from_vars(
             env_path("HERDR_BOT_HOME"),
             env_path("HERDR_APP_HOME"),
             env_path("XDG_CONFIG_HOME"),
             home_dir(),
-        )
+        )?;
+        Self::at(&home.root)
+    }
+
+    /// A home at `root`, made absolute: the daemon runs in another folder than its callers.
+    pub fn at(root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            root: std::path::absolute(root)?,
+        })
     }
 
     pub fn from_vars(
@@ -74,8 +82,17 @@ impl BotHome {
     }
 
     pub fn pipe_name(&self) -> String {
-        let digest = simple_id(&self.root);
-        format!(r"\\.\pipe\herdr-botd-{digest}")
+        format!(r"\\.\pipe\herdr-botd-{}", self.instance_id())
+    }
+
+    /// Tells daemons for different homes apart (pipe name, core label).
+    pub fn instance_id(&self) -> String {
+        simple_id(&self.root)
+    }
+
+    /// The daemon's own data. The leading dot keeps it out of the bot id space.
+    pub fn state_dir(&self) -> PathBuf {
+        self.root.join(".state")
     }
 
     pub fn ensure(&self) -> io::Result<()> {

@@ -1,75 +1,272 @@
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+//! The `herdr-botd` program, with and without a daemon, and never with a real hc.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use herdr_bot_daemon::ipc::{self, Request};
-use herdr_bot_daemon::paths::BotHome;
+use herdr_bot_daemon::BotHome;
+use herdr_bot_daemon::ipc;
+use serde_json::{Value, json};
 
-fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_herdr-botd"))
+fn bin(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_herdr-botd"));
+    command
+        .env("HERDR_BOT_HOME", home)
+        .env("HERDR_BOT_HC", home.join("no-hc-here"))
+        .current_dir(home);
+    command
+}
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    bin(home).args(args).output().unwrap()
+}
+
+/// The JSON a command prints, checked against its exit code.
+fn json(home: &Path, args: &[&str]) -> Value {
+    let output = bin(home).arg("--json").args(args).output().unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!("{args:?}: {e}: {output:?}");
+    });
+    assert_eq!(value["ok"], output.status.success(), "{args:?}: {value}");
+    value
+}
+
+fn text(home: &Path, args: &[&str]) -> String {
+    let output = run(home, args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// `herdr-botd serve`, killed when the test ends.
+struct Daemon(Child);
+
+impl Daemon {
+    fn start(home: &Path) -> Self {
+        let child = bin(home).arg("serve").stderr(Stdio::null()).spawn().unwrap();
+        let daemon = Self(child);
+        let start = Instant::now();
+        while !ipc::daemon_running(&BotHome::at(home).unwrap()) {
+            assert!(start.elapsed() < Duration::from_secs(10), "daemon did not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+        daemon
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]
 fn version_and_help_print() {
-    let version = bin().arg("version").output().unwrap();
-    assert!(version.status.success());
-    let text = String::from_utf8_lossy(&version.stdout);
-    assert!(text.starts_with("herdr-botd "), "{text}");
-
-    let help = bin().arg("--help").output().unwrap();
-    assert!(help.status.success());
-    let text = String::from_utf8_lossy(&help.stdout);
-    assert!(text.contains("serve"));
-    assert!(text.contains("status"));
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(text(tmp.path(), &["version"]).starts_with("herdr-botd "));
+    assert!(json(tmp.path(), &["version"])["version"].is_string());
+    let help = text(tmp.path(), &["--help"]);
+    for word in ["serve", "status", "core ensure", "bot create", "send", "dm", "queue flush", "history"] {
+        assert!(help.contains(word), "{word}");
+    }
+    assert_eq!(text(tmp.path(), &["bot", "create", "--help"]), help);
 }
 
 #[test]
-fn status_talks_to_a_running_daemon() {
+fn wrong_usage_exits_2_and_failures_exit_1() {
     let tmp = tempfile::tempdir().unwrap();
-    let home = BotHome::from_vars(Some(tmp.path().to_path_buf()), None, None, None).unwrap();
-    home.ensure().unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
-    let server_home = home.clone();
-    let server_stop = stop.clone();
-    let server = thread::spawn(move || ipc::serve(&server_home, server_stop));
-
-    let start = Instant::now();
-    loop {
-        if ipc::call(&home, &Request { op: "ping".into() }).is_ok() {
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(3) {
-            panic!("daemon did not start");
-        }
-        thread::sleep(Duration::from_millis(20));
+    for args in [
+        &["dance"][..],
+        &["bot"],
+        &["bot", "dance"],
+        &["bot", "create"],
+        &["bot", "show", "a", "b"],
+        &["bot", "create", "a", "--nope"],
+        &["bot", "create", "a", "--label", "x"],
+        &["send", "a"],
+        &["send", "a", "hi", "--from", "b"],
+        &["dm", "a", "hi"],
+        &["history", "a", "--limit", "x"],
+    ] {
+        let output = run(tmp.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(json(tmp.path(), args)["code"], "usage", "{args:?}");
     }
+    let output = run(tmp.path(), &["bot", "show", "nobody"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no bot \"nobody\""));
+    assert_eq!(json(tmp.path(), &["bot", "show", "nobody"])["code"], "not_found");
+    assert_eq!(json(tmp.path(), &["status"])["code"], "not_running");
+}
 
-    let output = bin()
-        .arg("status")
-        .env("HERDR_BOT_HOME", tmp.path())
+/// The same commands give the same answers whoever runs them.
+fn drive(home: &Path) {
+    let created = json(home, &[
+        "bot", "create", "ada", "--name", "Ada", "--model", "opus", "--cwd", "work", "--label", "team=x",
+    ]);
+    let bot = &created["bot"];
+    assert_eq!((&bot["id"], &bot["name"]), (&json!("ada"), &json!("Ada")));
+    // Relative to where the command ran. macOS names its temp folder twice.
+    let cwd = Path::new(bot["working_directory"].as_str().unwrap());
+    assert!(cwd.is_absolute() && cwd.ends_with("work"), "{cwd:?}");
+    for file in ["bot.json", "SOUL.md", "MEMORY.md", "skills"] {
+        assert!(home.join("ada").join(file).exists(), "{file}");
+    }
+    let custom = json(home, &["bot", "create", "bob", "--harness", "mine", "--", "my-agent", "--json"]);
+    assert_eq!(custom["bot"]["command"], json!(["my-agent", "--json"]));
+    let updated = json(home, &["bot", "update", "ada", "--model", "", "--label", "team="]);
+    assert!(updated["bot"].get("model").is_none() && updated["bot"].get("labels").is_none());
+    assert_eq!(json(home, &["bot", "show", "ada"])["bot"]["name"], "Ada");
+
+    let first = json(home, &["send", "ada", "hello", "--client-id", "k1"]);
+    assert_eq!((&first["duplicate"], &first["message"]["state"]), (&json!(false), &json!("queued")));
+    let again = json(home, &["send", "ada", "hello", "--client-id", "k1"]);
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["message"]["message_id"], first["message"]["message_id"]);
+    let dm = json(home, &["dm", "ada", "--from", "bob", "--", "--dashes"]);
+    assert_eq!(dm["message"]["text"], "--dashes");
+
+    let queue = json(home, &["queue", "list", "--bot", "ada"]);
+    assert_eq!(queue["messages"].as_array().unwrap().len(), 2);
+    let flushed = json(home, &["queue", "flush", "--bot", "ada"]);
+    // The daemon's own loop may be looking at the same moment.
+    let outcome = flushed["results"][0]["outcome"].as_str().unwrap();
+    assert!(["core_unavailable", "busy"].contains(&outcome), "{flushed}");
+    let history = json(home, &["history", "ada"]);
+    assert_eq!(history["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(history["entries"][0]["event"], "queued");
+    assert_eq!(json(home, &["history", "bob"])["entries"][0]["event"], "sent");
+    assert_eq!(json(home, &["core", "status"])["core"]["state"], "unavailable");
+    assert_eq!(json(home, &["bot", "start", "ada"])["code"], "core_unavailable");
+
+    assert!(text(home, &["bot", "list"]).contains("ada\tAda\tclaude\t2 queued"));
+    assert!(text(home, &["queue", "list"]).contains("hello"));
+    assert!(text(home, &["history", "ada"]).contains("user -> ada: hello"));
+
+    assert_eq!(json(home, &["bot", "delete", "bob"])["deleted"], "bob");
+    let bots = json(home, &["bot", "list"]);
+    assert_eq!(bots["bots"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn commands_work_without_a_daemon() {
+    let tmp = tempfile::tempdir().unwrap();
+    drive(tmp.path());
+    let output = run(tmp.path(), &["send", "ada", "more"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no daemon runs"));
+}
+
+#[test]
+fn commands_go_through_a_running_daemon_and_outlive_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(tmp.path());
+    drive(tmp.path());
+
+    let output = run(tmp.path(), &["status"]);
+    assert!(output.status.success(), "{output:?}");
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["ok"], true);
+    assert_eq!(status["pid"], daemon.0.id());
+    assert_eq!(status["home"], tmp.path().to_string_lossy().as_ref());
+    assert!(status["version"].is_string() && status["endpoint"].is_string());
+    assert_eq!((&status["bots"], &status["queue"]["queued"]), (&json!(1), &json!(2)));
+    let second = run(tmp.path(), &["serve"]);
+    assert_eq!(second.status.code(), Some(1));
+
+    drop(daemon); // killed: no chance to tidy up
+    assert_eq!(json(tmp.path(), &["queue", "list"])["messages"].as_array().unwrap().len(), 2);
+    let _daemon = Daemon::start(tmp.path());
+    assert_eq!(json(tmp.path(), &["queue", "list"])["messages"][0]["text"], "hello");
+}
+
+#[test]
+fn text_can_come_from_standard_input() {
+    let tmp = tempfile::tempdir().unwrap();
+    text(tmp.path(), &["bot", "create", "ada"]);
+    let mut child = bin(tmp.path())
+        .args(["send", "ada", "-", "--json"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .unwrap();
-    stop.store(true, Ordering::Relaxed);
-    let finished = thread::spawn(move || server.join().unwrap());
-    let start = Instant::now();
-    while !finished.is_finished() {
-        if start.elapsed() > Duration::from_secs(3) {
-            panic!("daemon did not stop after the stop flag");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    finished.join().unwrap().unwrap();
+    child.stdin.take().unwrap().write_all(b"one\ntwo\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let sent: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(sent["message"]["text"], "one\ntwo");
+}
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let body: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(body["ok"], true);
-    assert_eq!(body["home"], tmp.path().to_string_lossy().as_ref());
+#[test]
+fn concurrent_commands_without_a_daemon_lose_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    text(tmp.path(), &["bot", "create", "ada"]);
+    let children: Vec<Child> = (0..8)
+        .map(|i| {
+            let mut command = bin(tmp.path());
+            command.args(["send", "ada", &format!("m{i}")]);
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            command.spawn().unwrap()
+        })
+        .collect();
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    let queue = json(tmp.path(), &["queue", "list"]);
+    assert_eq!(queue["messages"].as_array().unwrap().len(), 8);
+}
+
+#[test]
+fn core_ensure_prints_the_command_and_fails_clearly_without_hc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let printed = json(tmp.path(), &["core", "ensure", "--print"]);
+    let command: Vec<&str> = printed["command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert_eq!(command[..5], ["hc", "run", "--json", "--bg", "--keep"]);
+    assert_eq!(*command.last().unwrap(), "serve");
+    let home = tmp.path().to_string_lossy();
+    assert!(command.windows(2).any(|w| w == ["--home", &home]), "{command:?}");
+    assert!(text(tmp.path(), &["core", "ensure", "--print"]).starts_with("hc run --json"));
+    assert_eq!(json(tmp.path(), &["core", "ensure"])["code"], "core_unavailable");
+}
+
+/// The whole path through the program: `serve` finds the bot's terminal with
+/// hc and sends to it once it is idle. The hc is a script.
+#[cfg(unix)]
+#[test]
+fn a_daemon_delivers_through_hc() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let hc = tmp.path().join("hc");
+    let script = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  --version) echo "hc 0.1.23" ;;
+  server) echo '{}' ;;
+  ls) printf '{"terminals":[{"address":"t1","state":"live","status":"%s"}]}\n' "$(cat "$dir/word")" ;;
+  send) for last; do :; done; printf '%s\n' "$last" >>"$dir/got"; echo working >"$dir/word"; echo '{"turn":1}' ;;
+esac
+"#;
+    std::fs::write(&hc, script).unwrap();
+    std::fs::set_permissions(&hc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(tmp.path().join("word"), "blocked").unwrap();
+    text(tmp.path(), &["bot", "create", "ada"]);
+    text(tmp.path(), &["send", "ada", "do it"]);
+    let mut serve = bin(tmp.path());
+    let serve = serve.args(["--hc", hc.to_str().unwrap(), "serve"]).stderr(Stdio::null());
+    let _daemon = Daemon(serve.spawn().unwrap());
+    thread::sleep(Duration::from_millis(500));
+    assert!(!tmp.path().join("got").exists());
+    std::fs::write(tmp.path().join("word"), "idle").unwrap();
+    let start = Instant::now();
+    while json(tmp.path(), &["queue", "list", "--all"])["messages"][0]["state"] != "delivered" {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(std::fs::read_to_string(tmp.path().join("got")).unwrap(), "do it\n");
 }
