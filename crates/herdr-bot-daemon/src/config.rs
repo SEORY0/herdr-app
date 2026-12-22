@@ -17,10 +17,11 @@ pub const DEFAULT_HARNESS: &str = "claude";
 pub const DEFAULT_REFLECT_EVERY: u32 = 20;
 /// Labels bots cannot set: the daemon puts them on terminals itself, the
 /// bots' and its own.
-pub const RESERVED_LABELS: [&str; 3] = [
+pub const RESERVED_LABELS: [&str; 4] = [
     crate::core::BOT_LABEL,
     crate::core::SEEN_LABEL,
     crate::core::DAEMON_LABEL,
+    crate::core::TASK_LABEL,
 ];
 
 /// On-disk identity and launch settings for one bot.
@@ -188,6 +189,11 @@ impl BotConfig {
         }
         Ok(argv)
     }
+}
+
+/// Whether its options are known, for reporting answers and the like.
+pub fn is_known_harness(harness: &str) -> bool {
+    harness_argv(harness).is_some()
 }
 
 /// The same commands as the desktop app's `defaults/programs.json`.

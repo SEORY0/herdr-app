@@ -8,7 +8,7 @@ use super::{HERDR, Params, Reply, Service, ServiceError, to_json};
 use crate::changes::{BY_USER, Change, ChangeState, Edit, MAX_MEMORY_BYTES, MAX_SOUL_BYTES, Subject};
 use crate::config::{BotConfig, MemoryUpdates};
 use crate::context::{self, Context};
-use crate::core::{BOT_LABEL, Terminal};
+use crate::core::Terminal;
 use crate::paths::BotHome;
 use crate::registry;
 use crate::shell::quoted;
@@ -66,17 +66,8 @@ impl Service {
     /// its instructions a little too far, not one that sets out to deceive: it
     /// runs as the same user.
     pub(super) fn person_only(&self, params: &Params) -> Result<(), ServiceError> {
-        let Some(mut address) = params.optional::<String>("caller")? else {
-            return Ok(());
-        };
-        for _ in 0..16 {
-            let Some(terminal) = self.core.get(&address)? else { break };
-            if terminal.labels.contains_key(BOT_LABEL) {
-                let error = "only the person can do this, not a bot; ask them";
-                return Err(ServiceError::new("not_allowed", error));
-            }
-            let Some(parent) = terminal.parent else { break };
-            address = parent;
+        if self.owner(params)?.is_some() {
+            return Err(ServiceError::new("not_allowed", "only the person can do this, not a bot; ask them"));
         }
         Ok(())
     }

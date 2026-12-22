@@ -8,7 +8,8 @@
 //! was never acknowledged and is dropped on open.
 //!
 //! Rooms live beside the logs in `<home>/.state/rooms` (see `rooms`), changes to
-//! bots' memory and skills in `<home>/.state/changes` (see `changes`).
+//! bots' memory and skills in `<home>/.state/changes` (see `changes`), subagents
+//! in `<home>/.state/tasks` (see `tasks`).
 //!
 //! One process owns the store at a time (`.state/lock`).
 
@@ -25,6 +26,7 @@ use crate::paths::{BotHome, validate_bot_id};
 use crate::mentions::USER;
 use crate::registry;
 use crate::replies::MAX_REPLY_BYTES;
+use crate::tasks::Tasks;
 use crate::rooms::{Rooms, delivery_prefix};
 use crate::time;
 
@@ -54,6 +56,8 @@ pub enum Kind {
     Dm,
     /// From a room, with its context (see `rooms`).
     Room,
+    /// The end of a subagent, with its report; `from` is its id (see `tasks`).
+    Task,
     /// Asks the bot what is worth remembering (see `service::knowledge`).
     Reflection,
     /// What the bot answered in its terminal (see `replies`).
@@ -190,6 +194,7 @@ pub struct Store {
     logs: BTreeMap<String, Log>,
     pub rooms: Rooms,
     pub changes: Changes,
+    pub tasks: Tasks,
     _lock: FileLock,
 }
 
@@ -210,6 +215,7 @@ impl Store {
             logs: BTreeMap::new(),
             rooms: Rooms::open(state.join("rooms"))?,
             changes: Changes::open(state.join("changes"))?,
+            tasks: Tasks::open(state.join("tasks"))?,
             _lock: lock,
         };
         for id in registry::trashed(home)? {
@@ -523,6 +529,7 @@ impl Store {
     pub fn remove_bot(&mut self, bot: &str, now: u64) -> io::Result<()> {
         self.rooms.forget_bot(bot, now)?;
         self.changes.forget_bot(bot)?;
+        self.tasks.forget_bot(bot)?;
         self.logs.remove(bot);
         match fs::remove_file(self.path(bot)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),

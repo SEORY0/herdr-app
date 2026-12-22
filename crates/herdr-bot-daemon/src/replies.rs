@@ -17,6 +17,10 @@ pub const CODEX: &str = "codex";
 /// A longer answer is cut: it has to fit in one request to the daemon.
 pub const MAX_REPLY_BYTES: usize = 100_000;
 
+/// Tools of ours that claude need not ask for: they only look, or suggest what the person then decides about.
+/// Without this, a bot stands still at its first look into a skill while nobody is there.
+const HARMLESS: [&str; 3] = ["check_subagent", "read_skill", "remember"];
+
 /// What a chat shows when a turn's messages, asked or answered, did not fit on a Windows command line.
 const OMITTED: &str = "(Codex could not pass on this turn: its report was too long. The bot's terminal has it.)";
 
@@ -29,7 +33,8 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> i
         CLAUDE => {
             let run = json!([{ "hooks": [{ "type": "command", "command": program, "args": hook, "timeout": 30 }] }]);
             // The second one runs instead when the turn ends in an API error.
-            let settings = json!({ "hooks": { "Stop": run, "StopFailure": run } });
+            let allow = HARMLESS.map(|tool| format!("mcp__herdr__{tool}"));
+            let settings = json!({ "hooks": { "Stop": run, "StopFailure": run }, "permissions": { "allow": allow } });
             // A file: JSON as an argument would not survive every Windows launcher.
             let path = settings_path(home, bot)?;
             if let Some(dir) = path.parent() {
@@ -46,6 +51,30 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> i
     }
 }
 
+/// What a harness adds to its command line to give `bot` the daemon's tools
+/// (`herdr-botd mcp`). It has nothing after it on the line that is no option:
+/// claude takes every such word for one more file.
+pub fn tool_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> io::Result<Vec<String>> {
+    let root = home.root().to_string_lossy().into_owned();
+    let args = ["--home", &root, "mcp", bot];
+    match harness {
+        CLAUDE => {
+            let path = settings_path(home, bot)?.with_extension("mcp.json");
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            let config = json!({ "mcpServers": { "herdr": { "command": program, "args": args } } });
+            write_atomic(&path, format!("{config:#}\n").as_bytes())?;
+            Ok(vec!["--mcp-config".into(), path.to_string_lossy().into_owned()])
+        }
+        CODEX => {
+            let args = args.map(toml_string).join(",");
+            Ok(vec!["-c".into(), format!("mcp_servers.herdr={{command={},args=[{args}]}}", toml_string(program))])
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
 fn settings_path(home: &BotHome, bot: &str) -> io::Result<PathBuf> {
     validate_bot_id(bot)?;
     Ok(home.state_dir().join("harness").join(format!("{bot}.json")))
@@ -54,6 +83,7 @@ fn settings_path(home: &BotHome, bot: &str) -> io::Result<PathBuf> {
 /// After the bot is deleted. What is left behind does no harm.
 pub fn forget(home: &BotHome, bot: &str) {
     if let Ok(path) = settings_path(home, bot) {
+        let _ = fs::remove_file(path.with_extension("mcp.json"));
         let _ = fs::remove_file(path);
     }
 }
@@ -119,6 +149,8 @@ mod tests {
             assert_eq!(hook["command"], "/opt/a b/herdr-botd");
             assert_eq!(hook["args"], json!(["--home", home.root(), "hook", "claude", "ada"]));
         }
+        let allowed = settings["permissions"]["allow"].as_array().unwrap();
+        assert!(allowed.contains(&json!("mcp__herdr__read_skill")) && !allowed.contains(&json!("mcp__herdr__task")));
         forget(&home, "ada");
         assert!(!PathBuf::from(&args[1]).exists());
     }
@@ -131,6 +163,20 @@ mod tests {
         let notify = format!(r"notify=['C:\bin\herdr-botd.exe','--home',{root},'hook','codex','ada']");
         assert_eq!(args, ["-c".to_owned(), notify]);
         assert!(launch_args(&home, "mine", "ada", "x").unwrap().is_empty());
+    }
+
+    #[test]
+    fn known_harnesses_get_the_daemons_tools() {
+        let (_tmp, home) = home();
+        let args = tool_args(&home, CLAUDE, "ada", "/opt/a b/herdr-botd").unwrap();
+        let config: Value = serde_json::from_str(&fs::read_to_string(&args[1]).unwrap()).unwrap();
+        assert_eq!(args[0], "--mcp-config");
+        assert_eq!(config["mcpServers"]["herdr"]["args"], json!(["--home", home.root(), "mcp", "ada"]));
+        let args = tool_args(&home, CODEX, "ada", r"C:\bin\herdr-botd.exe").unwrap();
+        assert!(args[1].starts_with(r"mcp_servers.herdr={command='C:\bin\herdr-botd.exe',args=['--home',"), "{args:?}");
+        assert!(args[1].ends_with("'mcp','ada']}"), "{args:?}");
+        forget(&home, "ada");
+        assert_eq!(fs::read_dir(home.state_dir().join("harness")).unwrap().count(), 0);
     }
 
     #[test]

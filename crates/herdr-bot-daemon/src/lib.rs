@@ -21,6 +21,7 @@ pub mod service;
 pub mod shell;
 pub mod skills;
 pub mod store;
+pub mod tasks;
 pub mod time;
 
 pub use config::{BotConfig, BotManifest};

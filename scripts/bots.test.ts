@@ -4,6 +4,7 @@ import * as transcript from "../defaults/mods/bots/transcript.js";
 import * as clientModule from "../defaults/mods/bots/client.js";
 import * as diffModule from "../defaults/mods/bots/diff.js";
 import * as memoryModule from "../defaults/mods/bots/memory.js";
+import * as subagentsModule from "../defaults/mods/bots/subagents.js";
 
 const { clock, complete, fromRoom, hints, items, notices, segments, squeeze, typing, unread } = transcript as any;
 const { client, places } = clientModule as any;
@@ -62,7 +63,7 @@ const design = { id: "design", name: "Design", members: ["ada", "bob"], default_
 /** The mod with a herdr-botd that answers from `answers`, by the command's first words. */
 async function open(options: { answers?: Record<string, any>; props?: object; terminals?: any[]; panes?: any[]; seen?: object; data?: Map<string, any>; checking?: boolean } = {}) {
   const answers: Record<string, any> = {
-    status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }),
+    status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }),
     history: ok({ entries: [] }), "room history": ok({ room: design, messages: [] }), ...options.answers,
   };
   const calls: string[][] = [], effects: any[] = [], tasks: Promise<unknown>[] = [], timers: Function[] = [];
@@ -81,7 +82,7 @@ async function open(options: { answers?: Record<string, any>; props?: object; te
     timer: { after: (_ms: number, f: Function) => { timers.push(f); }, every() {} },
   };
   const globals: Record<string, any> = {
-    ...transcript, ...clientModule, ...memoryModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
+    ...transcript, ...clientModule, ...memoryModule, ...subagentsModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
     InputState: { new: field }, TextareaState: { new: field }, Input: { new: element }, Textarea: { new: element },
     TextView: { markdown: (_id: string, text: string) => element().child(text) },
     ScrollHandle: { new: () => ({ offset: () => ({ y: area.y }), viewport_size: () => ({ height: area.height }), content_size: () => ({ height: area.content }), scroll_to_item: (i: number) => effects.push(["scroll", i]) }) },
@@ -574,6 +575,51 @@ test("what the daemon asks by itself is one quiet line in the chat", async () =>
   const entries = [{ event: "queued", at: "2026-01-01T00:00:00Z", message: { message_id: "m1", bot: "ada", from: "[herdr]", kind: "reflection", state: "queued", text: "[herdr memory check] long text" } }];
   const s = await open({ props: { bot: "ada" }, answers: { history: ok({ entries }) } });
   expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toStartWith("Asked what is worth remembering · queued");
+});
+
+const job = { id: "s-1", bot: "ada", title: "Read the logs", state: "blocked", created_at: "2026-01-01T00:00:00Z" };
+
+test("subagents are listed under their bot, and one that needs the person leads to its terminal", async () => {
+  const over = { ...job, id: "s-0", title: "Old one", state: "failed", error: "its program ended without a report" };
+  const s = await open({
+    terminals: [{ address: "t8", state: "live", status: "blocked", labels: { "herdr.task": "s-1" } }],
+    answers: {
+      "task list": (args: string[]) => ok(args.includes("--all") ? { tasks: [job, over], more: args.includes("50") } : { tasks: [job] }),
+      "task show": ok({ task: { ...over, text: "Read **them**", report: "Nothing there." } }), "task stop": ok({}), "task start": ok({}),
+    },
+  });
+  expect(textOf(find(s.draw(), "bots-sub-s-1"))).toBe("Read the logs needs you");
+  await s.click("bots-sub-s-1");
+  expect(textOf(find(s.draw(), "bots-tab-tasks"))).toBe("Subagents · 1");
+  expect(s.text()).toContain("its program ended without a report");
+  expect(find(s.draw(), "bots-task-stop-s-0")).toBeNull();
+  await s.click("bots-task-s-0");
+  expect(s.text()).toContain("Read **them**");
+  expect(s.text()).toContain("Nothing there.");
+  await s.click("bots-tasks-older");
+  expect(s.calls).toContainEqual(["task", "list", "--bot", "ada", "--all", "--limit", "100"]);
+  expect(find(s.draw(), "bots-tasks-older")).toBeNull();
+  await s.click("bots-task-open-s-1");
+  expect(s.effects.at(-1)).toEqual(["terminal.peek", { terminal: "t8" }]);
+  await s.click("bots-task-stop-s-1");
+  expect(s.calls).toContainEqual(["task", "stop", "s-1"]);
+  expect(find(s.draw(), "bots-task-start").click).toBeUndefined();
+  s.view.page.job.set_value("--look here");
+  await s.click("bots-task-start");
+  expect(s.calls).toContainEqual(["task", "start", "--bot", "ada", " --look here"]);
+  expect(s.view.page.job.value()).toBe("");
+});
+
+test("a subagent's report is in the chat in its own words", async () => {
+  const text = `[herdr subagent] The subagent you started failed.\n\`\`\`json\n${JSON.stringify({ id: "s-1", title: "Logs", state: "failed", report: null, error: "gone" }, null, 2)}\n\`\`\``;
+  const entries = [{ event: "queued", at: "2026-01-01T00:00:00Z", message: { message_id: "m1", bot: "ada", from: "s-1", kind: "task", state: "queued", text } }];
+  const s = await open({ props: { bot: "ada" }, answers: { history: ok({ entries }) } });
+  expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toStartWith("Subagent Logs");
+  expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toContain("**Failed**: gone");
+  const dm = [{ ...entries[0], message: { ...entries[0].message, kind: "dm", text: "hi" } }];
+  const other = await open({ props: { bot: "ada" }, answers: { history: ok({ entries: dm }) } });
+  expect(textOf(find(other.draw(), "bots-msg-in-m1"))).toStartWith("@s-1");
+  expect((transcript as any).fromTask({ kind: "task", text: "odd" })).toEqual({ title: "", text: "odd" });
 });
 
 test("narrow, the list and the chat take turns", async () => {

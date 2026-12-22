@@ -91,6 +91,8 @@ impl Request {
                 | "room.member.stop"
                 | "core.status"
                 // Whose terminal asks.
+                | "task.start"
+                | "task.stop"
                 | "soul.write"
                 | "memory.write"
                 | "skill.write"

@@ -10,6 +10,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, S
 import { exec, hc, home, terminals, agents, panes, run, theme, props, settings, window, checking, closeOverlay, shared, setShared } from "herdr";
 import { client, places } from "./client.js";
 import { MemoryPage } from "./memory.js";
+import { SubagentsPage, taskColor, TASK_WORDS } from "./subagents.js";
 import { clock, complete, hints, items, notices, segments, squeeze, unread } from "./transcript.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -43,6 +44,7 @@ export default class Bots extends View {
     this.bots = [];
     this.rooms = [];
     this.problems = [];
+    this.tasks = []; // subagents under way, of every bot
     this.selected = p.bot ? { kind: "bot", id: p.bot } : p.room ? { kind: "room", id: p.room } : null;
     this.form = null; // "bot" | "room"
     this.log = null; // { items, room, more } of the selected one
@@ -118,6 +120,8 @@ export default class Bots extends View {
     try {
       const bots = await this.botd(["bot", "list"]);
       const rooms = await this.botd(["room", "list"]);
+      const tasks = await this.botd(["task", "list"]);
+      this.tasks = tasks.tasks ?? [];
       this.bots = bots.bots ?? [];
       this.rooms = rooms.rooms ?? [];
       this.problems = [...(bots.problems ?? []), ...(rooms.problems ?? [])];
@@ -189,8 +193,16 @@ export default class Bots extends View {
     if (JSON.stringify(next) !== JSON.stringify(seen)) setShared("bots.seen", next);
   }
 
+  labelled(label, id) {
+    return terminals().find((t) => t.labels?.[label] === id && t.state !== "finished" && !t.address.includes("/")) ?? null;
+  }
+
   terminal(bot) {
-    return terminals().find((t) => t.labels?.["herdr.bot"] === bot && t.state !== "finished" && !t.address.includes("/")) ?? null;
+    return this.labelled("herdr.bot", bot);
+  }
+
+  taskTerminal(id) {
+    return this.labelled("herdr.task", id);
   }
 
   status(bot) {
@@ -441,6 +453,19 @@ export default class Bots extends View {
         .when(bot.pending_changes > 0, (el) => el.child(this.badge(t, "to review", t.accent))));
   }
 
+  /** Its subagents under way, below it. */
+  taskRow(t, task) {
+    const color = taskColor(task.state);
+    return h_flex().id(`bots-sub-${task.id}`).flex_none().mr(6).ml(26).px(8).py(4).gap(7).items_center().rounded(7).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
+        this.show({ kind: "bot", id: task.bot }, cx);
+        this.turn(new SubagentsPage(this, UI, task.bot), cx);
+      })
+      .child(this.dot(t, color))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(task.title))
+      .child(div().flex_none().text_size(11).text_color(task.state === "blocked" ? t.blocked : t.dim).child(TASK_WORDS[task.state] ?? task.state));
+  }
+
   roomRow(t, room) {
     return this.row(t, { kind: "room", id: room.id }, room.name, svg(I("layers")).size(14).flex_none().text_color(t.dim),
       div().truncate().text_size(11).text_color(t.dim).child(room.members.length ? room.members.join(", ") : "nobody yet"));
@@ -462,7 +487,7 @@ export default class Bots extends View {
       .when(this.floating(), (el) => this.narrow() ? el.rounded(8) : el.rounded_l(8))
       .when(Boolean(banner), (el) => el.child(banner))
       .child(heading("Bots", "bot"))
-      .children(this.bots.length ? this.bots.map((bot) => this.botRow(t, bot)) : [empty(loading ? "Looking…" : "No bots yet")])
+      .children(this.bots.length ? this.bots.flatMap((bot) => [this.botRow(t, bot), ...this.tasks.filter((task) => task.bot === bot.id).map((task) => this.taskRow(t, task))]) : [empty(loading ? "Looking…" : "No bots yet")])
       .child(heading("Rooms", "room"))
       .children(this.rooms.length ? this.rooms.map((room) => this.roomRow(t, room)) : [empty(loading ? "Looking…" : "No rooms yet")])
       .children(this.problems.map((p, i) => div().id(`bots-problem-${i}`).px(14).py(4).text_size(11.5).text_color(t.blocked).child(`${p.id}: ${p.error}`)));
@@ -491,12 +516,12 @@ export default class Bots extends View {
       .children(text.split("\n").map((line) => div().flex_none().min_h(15).child(line)));
   }
 
-  bubble(t, id, { from, note, at, text, foot }) {
+  bubble(t, id, { from, who, note, at, text, foot }) {
     const mine = from === "user";
     return v_flex().id(`bots-msg-${id}`).flex_none().when(mine, (el) => el.ml(36)).when(!mine, (el) => el.mr(36))
       .p(10).gap(6).rounded(10).bg(mine ? t.raised : t.background).border_1().border_color(t.border)
       .child(h_flex().gap(7).items_center()
-        .child(div().flex_none().text_size(12).font_semibold().text_color(mine ? t.foreground : t.accent).child(mine ? "You" : `@${from}`))
+        .child(div().flex_none().text_size(12).font_semibold().text_color(mine ? t.foreground : t.accent).child(mine ? "You" : who ?? `@${from}`))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(note ?? ""))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(clock(at))))
       .children(this.body(t, id, text))
@@ -521,8 +546,8 @@ export default class Bots extends View {
     const detail = m.steps.map((s) => div().pl(16).text_size(11).text_color(t.dim)
       .child(`${clock(s.at)}  ${STEPS[s.event] ?? s.event}${s.error ? `: ${s.error}` : ""}`));
     return this.bubble(t, m.id, {
-      from: m.from, at: m.at, text: m.text,
-      note: m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : "",
+      from: m.from, who: m.kind === "task" ? "Subagent" : undefined, at: m.at, text: m.text,
+      note: m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : m.title ?? "",
       // What became of a message it wrote is in the other bot's log.
       foot: m.outgoing ? [] : [state, ...(open ? detail : [])],
     });
@@ -562,11 +587,13 @@ export default class Bots extends View {
       }),
       this.button(t, "bots-terminal", "Terminal", () => this.openTerminal(terminal.address)),
     ] : [this.button(t, "bots-start", starting ? "Starting…" : "Start", (_e, cx) => this.startBot(bot.id, cx), { off: starting })];
-    const waiting = bot.pending_changes ?? 0;
+    const waiting = bot.pending_changes ?? 0, tasks = this.tasks.filter((task) => task.bot === bot.id);
+    const tab = (name, label, Page) => this.chip(t, `bots-tab-${name}`, label,
+      (_e, cx) => { if (!(this.page instanceof Page)) this.turn(new Page(this, UI, bot.id), cx); }, this.page instanceof Page);
     const tabs = h_flex().flex_none().px(12).py(6).gap(6).border_b(1).border_color(t.border)
       .child(this.chip(t, "bots-tab-chat", "Chat", (_e, cx) => this.turn(null, cx), !this.page))
-      .child(this.chip(t, "bots-tab-memory", waiting ? `Memory · ${waiting} waiting` : "Memory",
-        (_e, cx) => { if (!(this.page instanceof MemoryPage)) this.turn(new MemoryPage(this, UI, bot.id), cx); }, this.page instanceof MemoryPage));
+      .child(tab("memory", waiting ? `Memory · ${waiting} waiting` : "Memory", MemoryPage))
+      .child(tab("tasks", tasks.length ? `Subagents · ${tasks.length}` : "Subagents", SubagentsPage));
     return v_flex().flex_none().child(this.header(t, bot.name, `@${bot.id} · ${[bot.harness, bot.model].filter(Boolean).join(" · ")} · ${WORDS[word]}`, buttons)).child(tabs);
   }
 

@@ -5,7 +5,7 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,7 @@ use crate::store::{
 use crate::time;
 
 mod knowledge;
+mod subagents;
 
 /// The sender of messages from the daemon itself. No bot can have this name:
 /// it is not a valid id.
@@ -197,6 +198,10 @@ pub struct Service {
     flushing: Slots,
     /// Held from looking for a bot's terminal to starting one, so two callers never start two.
     launching: Mutex<()>,
+    /// Subagents a step is under way for.
+    tending: Slots,
+    /// Subagents that seem over without a report: how, and since when.
+    since: Mutex<HashMap<String, (&'static str, u64)>>,
     /// The last word on core, for `status`, which must answer at once.
     core_health: Mutex<Value>,
     /// This program, for the commands that prompts tell bots to run. Asked for
@@ -233,6 +238,8 @@ impl Service {
             options,
             flushing: Slots::default(),
             launching: Mutex::default(),
+            tending: Slots::default(),
+            since: Mutex::default(),
             core_health: Mutex::new(json!({ "state": "unknown" })),
             program: program.unwrap_or_else(|_| "herdr-botd".into()),
         };
@@ -303,6 +310,11 @@ impl Service {
             "change.approve" => self.change_approve(params),
             "change.reject" => self.change_reject(params),
             "change.undo" => self.change_undo(params),
+            "task.start" => self.task_start(params),
+            "task.list" => self.task_list(params),
+            "task.show" => self.task_show(params),
+            "task.stop" => self.task_stop(params),
+            "task.report" => self.task_report(params),
             "queue.list" => self.queue_list(params),
             "queue.flush" => self.queue_flush(params),
             "history.list" => self.history_list(params),
@@ -429,6 +441,7 @@ impl Service {
             // Also one that the delivery just started.
             killed = self.kill_terminal(&id)?.or(killed);
         }
+        self.end_subagents(&id);
         let mut store = self.store();
         registry::move_to_trash(&self.home, &id)?;
         store.remove_bot(&id, self.now())?;
@@ -495,6 +508,8 @@ impl Service {
         if config.command.is_none() {
             let args = replies::launch_args(&self.home, &config.harness, &config.id, &self.program);
             argv.extend(args.map_err(failed)?);
+            let tools = replies::tool_args(&self.home, &config.harness, &config.id, &self.program);
+            argv.extend(tools.map_err(failed)?);
             // Without it the bot still starts; its first message says it then.
             let text = self.context(&mut self.store(), config).map(|c| c.text).unwrap_or_default();
             let args = context::launch_args(&self.home, &config.harness, &config.id, &text).map_err(failed)?;
@@ -505,6 +520,8 @@ impl Service {
             argv,
             cwd,
             labels,
+            keep: true,
+            ..Default::default()
         })?;
         if let Some(text) = told {
             // Not remembered, it is only said once more.
@@ -557,6 +574,11 @@ impl Service {
     fn bot_reply(&self, params: Params) -> Reply {
         params.only(&["bot", "text", "message_id"])?;
         let bot = params.text("bot")?;
+        // A subagent's harness reports the same way, under the job's id.
+        if self.store().tasks.find(&bot).is_some() {
+            let new = self.take_report(&bot, params.text("text")?)?;
+            return Ok(json!({ "bot": bot, "message_id": null, "duplicate": !new }));
+        }
         let mut store = self.store();
         let config = registry::load(&self.home, &bot)?;
         let id = params.optional("message_id")?;
@@ -1040,6 +1062,7 @@ impl Service {
                 self.probe_core();
                 probed = Some(Instant::now());
             }
+            self.tend_all();
             let waiting = self.store().pending_bots();
             for bot in waiting {
                 if self.flushing.taken(&bot) {
@@ -1065,7 +1088,7 @@ impl Service {
 /// What the bot reads. A dm says who wrote it.
 fn prompt(message: &Message) -> String {
     match message.kind {
-        Kind::Message | Kind::Room | Kind::Reflection | Kind::Reply => message.text.clone(),
+        Kind::Message | Kind::Room | Kind::Task | Kind::Reflection | Kind::Reply => message.text.clone(),
         Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
     }
 }

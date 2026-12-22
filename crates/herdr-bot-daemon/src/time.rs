@@ -20,6 +20,19 @@ pub fn rfc3339(ms: u64) -> String {
     )
 }
 
+/// The milliseconds of a time that [`rfc3339`] wrote.
+pub fn parse(text: &str) -> Option<u64> {
+    let number = |at: std::ops::Range<usize>| text.get(at)?.parse::<u64>().ok();
+    let (y, m, d) = (number(0..4)? as i64, number(5..7)? as i64, number(8..10)? as i64);
+    // The other way round (`days_from_civil`).
+    let y = if m <= 2 { y - 1 } else { y };
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let days = y.div_euclid(400) * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let seconds = number(11..13)? * 3600 + number(14..16)? * 60 + number(17..19)?;
+    Some((u64::try_from(days).ok()? * 86_400 + seconds) * 1000 + number(20..23)?)
+}
+
 /// Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's `civil_from_days`).
 fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
@@ -40,6 +53,10 @@ mod tests {
 
     #[test]
     fn formats_known_instants() {
+        for ms in [0, 951_782_400_000, 951_868_799_999, 1_798_761_599_042, 1_798_761_600_000] {
+            assert_eq!(parse(&rfc3339(ms)), Some(ms));
+        }
+        assert_eq!(parse("yesterday"), None);
         assert_eq!(rfc3339(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(rfc3339(951_782_400_000), "2000-02-29T00:00:00.000Z");
         assert_eq!(rfc3339(1_798_761_599_042), "2026-12-31T23:59:59.042Z");
