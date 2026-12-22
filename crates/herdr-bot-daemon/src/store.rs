@@ -67,6 +67,8 @@ pub enum Event {
     Retrying,
     Failed,
     Cancelled,
+    /// Taken back while it was being typed: not queued again if that fails.
+    Revoked,
     /// Found half-delivered after a restart and queued again.
     Recovered,
     /// This bot wrote a dm to `message.bot`.
@@ -98,6 +100,9 @@ pub struct Message {
     /// The terminal of the last attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// Why it is cancelled instead of being queued again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -274,6 +279,7 @@ impl Store {
                     next_attempt_ms: None,
                     last_error: None,
                     terminal: None,
+                    revoked: None,
                     created_at: at.clone(),
                     updated_at: at,
                 };
@@ -294,12 +300,13 @@ impl Store {
         Ok((message, duplicate))
     }
 
-    /// Records one change to a message.
+    /// Records one change to a message. One that would queue a revoked message
+    /// again cancels it.
     pub fn change(
         &mut self,
         bot: &str,
         message_id: &str,
-        event: Event,
+        mut event: Event,
         now: u64,
         change: impl FnOnce(&mut Message),
     ) -> io::Result<Message> {
@@ -310,6 +317,12 @@ impl Store {
             )
         })?;
         change(&mut message);
+        if message.state == State::Queued && message.revoked.is_some() {
+            event = Event::Cancelled;
+            message.state = State::Cancelled;
+            message.next_attempt_ms = None;
+            message.last_error = message.revoked.clone();
+        }
         message.updated_at = time::rfc3339(now);
         self.append(bot, event, message.clone(), now)?;
         Ok(message)
@@ -398,16 +411,22 @@ impl Store {
         self.logs.get(bot).map_or(0, |log| log.messages.len() + log.sent.len())
     }
 
-    /// Takes back what a room has queued for a bot and is not being typed yet.
+    /// Takes back what a room has queued for a bot, and returns that. What is
+    /// being typed now cannot be, but is not queued again if it fails.
     pub fn cancel_room(&mut self, bot: &str, room: &str, why: &str, now: u64) -> io::Result<Vec<String>> {
         let prefix = delivery_prefix(room);
         let from_room = |m: &&Message| {
             m.kind == Kind::Room
-                && m.state == State::Queued
                 && m.client_id.as_ref().is_some_and(|key| key.starts_with(&prefix))
         };
-        let waiting = self.messages(bot).iter().filter(from_room);
-        let waiting: Vec<String> = waiting.map(|m| m.message_id.clone()).collect();
+        let ids = |state: State, messages: &[Message]| -> Vec<String> {
+            let found = messages.iter().filter(from_room).filter(|m| m.state == state);
+            found.filter(|m| m.revoked.is_none()).map(|m| m.message_id.clone()).collect()
+        };
+        let waiting = ids(State::Queued, self.messages(bot));
+        for id in ids(State::Delivering, self.messages(bot)) {
+            self.change(bot, &id, Event::Revoked, now, |m| m.revoked = Some(why.to_owned()))?;
+        }
         for id in &waiting {
             self.change(bot, id, Event::Cancelled, now, |m| {
                 m.state = State::Cancelled;

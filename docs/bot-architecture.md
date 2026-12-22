@@ -213,7 +213,8 @@ Unknown fields are kept. A bot called `user` or `everyone` cannot join, since th
 
 A message is recorded with all its targets before any of them is queued. After a crash in between,
 the next start queues the missing ones. The key of each delivery is
-`room:<room_id>:msg:<msg_id>:to:<bot_id>`, so doing it again queues nothing twice.
+`room:<room_id>:msg:<msg_id>:to:<bot_id>:since:<created_at of the room>`, so doing it again queues nothing twice,
+and a new room with a deleted one's id starts clean. A bot that left meanwhile gets nothing.
 
 Deleting a bot also takes it out of its rooms. Deleting a room removes both files; the bots stay.
 
@@ -259,7 +260,8 @@ Answers show each target with a `state`: that of its delivery (`queued`, `delive
 `cancelled`), or `blocked`, `pending` (not queued yet), or `lost` (could not be queued, or its bot was deleted).
 
 `room stop <room> <bot>` cancels what the room still has queued for the bot, and answers with its terminal.
-Leaving the room and deleting it cancel too. A turn already under way goes on; the daemon does not interrupt a program.
+Leaving the room and deleting it cancel too. A message being typed at that moment may still arrive,
+but is cancelled instead of tried again if that fails. A turn already under way goes on; the daemon does not interrupt a program.
 
 ### Room IPC
 

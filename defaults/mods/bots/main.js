@@ -16,7 +16,7 @@ const ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
 const PAGE = 200;
 const WORDS = { working: "working", blocked: "needs you", done: "done", idle: "idle", unknown: "no status", off: "not running", offline: "daemon offline" };
 const STATES = { queued: "Queued", delivering: "Delivering", delivered: "Delivered", failed: "Failed", cancelled: "Cancelled", blocked: "Not asked", pending: "Pending", lost: "Not queued" };
-const STEPS = { queued: "Queued", sent: "Sent", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", recovered: "Queued again after a restart" };
+const STEPS = { queued: "Queued", sent: "Sent", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", revoked: "Stopped while being typed in", recovered: "Queued again after a restart" };
 const keyOf = (at) => `${at.kind}:${at.id}`;
 
 export default class Bots extends View {

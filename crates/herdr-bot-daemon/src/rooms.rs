@@ -575,8 +575,9 @@ fn address(room: &Room, from: &str, text: &str) -> (Mentions, Vec<String>) {
 }
 
 /// One delivery's key in the bot's queue: queueing it again finds the first.
-pub fn delivery_key(room: &str, message_id: &str, bot: &str) -> String {
-    format!("{}{message_id}:to:{bot}", delivery_prefix(room))
+/// It has the room's age, so a new room with a deleted one's id starts clean.
+pub fn delivery_key(room: &Room, message_id: &str, bot: &str) -> String {
+    format!("{}{message_id}:to:{bot}:since:{}", delivery_prefix(&room.id), room.created_at)
 }
 
 /// What the keys of all of a room's deliveries start with.

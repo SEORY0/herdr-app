@@ -668,7 +668,7 @@ fn a_room_message_lands_in_each_mentioned_bots_queue_once() {
 
     let queue = queued(&rig, "a");
     assert_eq!(queue.len(), 1);
-    assert_eq!(queue[0]["client_id"], format!("room:r:msg:{id}:to:a"));
+    assert_eq!(queue[0]["client_id"], format!("room:r:msg:{id}:to:a:since:1970-01-01T00:16:40.000Z"));
     assert_eq!((&queue[0]["kind"], &queue[0]["from"]), (&json!("room"), &json!("user")));
     let text = queue[0]["text"].as_str().unwrap();
     assert!(text.contains("\"name\": \"Design\"") && text.contains("@a and @b, look. @a!"), "{text}");
@@ -847,6 +847,88 @@ fn a_message_cancelled_during_its_terminal_lookup_is_not_typed() {
     }));
     assert_eq!(json!(service.flush_bot("a", false).unwrap().outcome), "empty");
     assert!(rig.core.received("t1").is_empty());
+}
+
+#[test]
+fn a_bot_that_left_gets_nothing_that_was_still_missing() {
+    let mut rig = with_room(json!({}));
+    let sent = say(&rig, "user", "@a @b hi");
+    rig.service = None;
+    // As if queueing for b had failed, and b had left after that.
+    let log = rig.tmp.path().join(".state/rooms/r.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, text.lines().take(2).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    std::fs::remove_file(rig.tmp.path().join(".state/messages/b.jsonl")).unwrap();
+    let file = rig.tmp.path().join(".state/rooms/r.json");
+    let mut room: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    room["members"] = json!(["a", "c"]);
+    std::fs::write(&file, room.to_string()).unwrap();
+    rig.restart();
+    let again = json!({"room": "r", "text": "@a @b hi", "message_id": sent["message"]["message_id"]});
+    let again = rig.ok("room.send", again);
+    assert_eq!((&again["duplicate"], targets(&again["message"])), (&json!(true), vec!["a queued".into(), "b lost".into()]));
+    assert_eq!(again["message"]["targets"][1]["last_error"], "the bot left the room");
+    assert!(queued(&rig, "b").is_empty());
+}
+
+#[test]
+fn removing_a_member_or_room_again_takes_back_what_was_left() {
+    let mut rig = with_room(json!({}));
+    say(&rig, "user", "@a @b hi");
+    rig.service = None;
+    // Gone from the files, with the deliveries still queued.
+    for name in ["r.json", "r.jsonl"] {
+        std::fs::remove_file(rig.tmp.path().join(".state/rooms").join(name)).unwrap();
+    }
+    rig.restart();
+    let leave = json!({"room": "r", "bot": "a"});
+    assert_eq!(rig.ask("room.member.remove", leave), Err("not_found".into()));
+    assert_eq!(queued(&rig, "a")[0]["state"], "cancelled");
+    assert_eq!(rig.ask("room.delete", json!({"id": "r"})), Err("not_found".into()));
+    assert_eq!(queued(&rig, "b")[0]["state"], "cancelled");
+}
+
+#[test]
+fn a_new_room_with_an_old_id_delivers_a_reused_message_id() {
+    let rig = with_room(json!({}));
+    let send = json!({"room": "r", "text": "@a hi", "message_id": "m-1"});
+    rig.ok("room.send", send.clone());
+    rig.ok("room.delete", json!({"id": "r"}));
+    rig.advance(1);
+    rig.ok("room.create", json!({"id": "r", "members": ["a"]}));
+    let sent = rig.ok("room.send", send.clone());
+    assert_eq!((&sent["duplicate"], targets(&sent["message"])), (&json!(false), vec!["a queued".into()]));
+    assert_eq!(rig.ok("room.send", send)["duplicate"], true);
+    assert_eq!(queued(&rig, "a").len(), 2);
+}
+
+#[test]
+fn a_message_stopped_while_it_is_typed_is_not_tried_again() {
+    for error in [CoreError::NotReady("busy".into()), CoreError::Failed("lost".into())] {
+        let mut rig = with_room(json!({}));
+        rig.ok("bot.start", json!({"id": "a"}));
+        rig.core.set_status("t1", Status::Idle);
+        say(&rig, "user", "@a hi");
+        rig.core.state().send_errors = vec![error];
+        let (service, enters, go) = rig.slow(LONG);
+        thread::scope(|scope| {
+            let delivery = scope.spawn(|| service.flush_bot("a", false).unwrap());
+            enters.recv_timeout(LONG).unwrap();
+            for _ in 0..2 {
+                let stop = ask(&service, "room.member.stop", json!({"room": "r", "bot": "a"})).unwrap();
+                assert_eq!(stop["cancelled"], json!([]));
+            }
+            go.send(()).unwrap();
+            delivery.join().unwrap();
+        });
+        drop(service);
+        rig.restart();
+        rig.advance(1000);
+        assert_eq!(rig.tick(), "empty");
+        assert_eq!(rig.events("a"), ["queued", "delivering", "revoked", "cancelled"]);
+        assert_eq!(queued(&rig, "a")[0]["last_error"], "stopped");
+        assert!(rig.core.received("t1").is_empty());
+    }
 }
 
 #[test]

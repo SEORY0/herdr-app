@@ -661,10 +661,11 @@ impl Service {
         params.only(&["id"])?;
         let id = params.text("id")?;
         let mut store = self.store();
-        store.rooms.delete(&id)?;
-        for bot in registry::list(&self.home)?.0 {
-            store.cancel_room(&bot.id, &id, "the room was deleted", self.now())?;
+        // First, so that a crash in between leaves a room that can be deleted again.
+        for bot in store.pending_bots() {
+            store.cancel_room(&bot, &id, "the room was deleted", self.now())?;
         }
+        store.rooms.delete(&id)?;
         Ok(json!({ "deleted": id }))
     }
 
@@ -686,8 +687,9 @@ impl Service {
         params.only(&["room", "bot"])?;
         let (id, bot) = (params.text("room")?, params.text("bot")?);
         let mut store = self.store();
-        let room = store.rooms.leave(&id, &bot, self.now())?;
+        // First, so that a crash in between leaves a member that can be removed again.
         let cancelled = store.cancel_room(&bot, &id, "the bot left the room", self.now())?;
+        let room = store.rooms.leave(&id, &bot, self.now())?;
         Ok(json!({ "room": room_json(&store, &room)?, "cancelled": cancelled }))
     }
 
@@ -754,7 +756,11 @@ impl Service {
         let Some(message) = known.cloned() else {
             return Ok(());
         };
-        let outcome = if let Err(e) = registry::load(&self.home, bot) {
+        let definition = store.rooms.get(room)?.clone();
+        let outcome = if !definition.has(bot) {
+            // Since the message was recorded.
+            Err("the bot left the room".into())
+        } else if let Err(e) = registry::load(&self.home, bot) {
             Err(e.to_string())
         } else {
             let home = self.home.root().to_string_lossy().into_owned();
@@ -770,7 +776,7 @@ impl Service {
                 from: message.from,
                 text: store.rooms.prompt(room, message_id, bot, &reply)?,
                 message_id: None,
-                client_id: Some(delivery_key(room, message_id, bot)),
+                client_id: Some(delivery_key(&definition, message_id, bot)),
             };
             match store.enqueue(new, now) {
                 Ok((delivery, _)) => Ok(delivery.message_id),
