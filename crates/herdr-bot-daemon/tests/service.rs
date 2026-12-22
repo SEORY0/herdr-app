@@ -52,6 +52,7 @@ impl Rig {
             clock: Box::new(move || clock.load(Ordering::Relaxed)),
             lock_wait: Duration::from_secs(5),
             delivery_wait: Duration::from_secs(10),
+            notify: None,
         }
     }
 

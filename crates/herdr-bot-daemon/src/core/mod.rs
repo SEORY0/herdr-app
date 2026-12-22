@@ -65,6 +65,27 @@ pub struct TerminalRecord {
     pub parent: Option<String>,
 }
 
+/// A live terminal as [`CoreClient::watch`] shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub address: String,
+    pub status: Status,
+    pub labels: BTreeMap<String, String>,
+}
+
+/// What happens to terminals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoreEvent {
+    /// All there are, at the start and after some events were missed.
+    Snapshot(Vec<Seen>),
+    Started(Seen),
+    Status { address: String, status: Status },
+    /// All labels it has now.
+    Labels { address: String, labels: BTreeMap<String, String> },
+    Exited { address: String, reason: String, exit_code: Option<i64> },
+    Removed { address: String },
+}
+
 /// A program to start in a terminal of its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
@@ -117,4 +138,9 @@ pub trait CoreClient: Send + Sync {
     /// Types `text` and submits it, unless the program is busy.
     fn send(&self, terminal: &Terminal, text: &str) -> Result<(), CoreError>;
     fn kill(&self, address: &str) -> Result<(), CoreError>;
+    /// Passes on what happens until `each` returns `false` or core goes away.
+    /// Now and then `each` gets nothing, so that it can end this.
+    fn watch(&self, _each: &mut dyn FnMut(Option<CoreEvent>) -> bool) -> Result<(), CoreError> {
+        Err(CoreError::Unavailable("this core tells of nothing".into()))
+    }
 }

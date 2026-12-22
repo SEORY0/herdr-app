@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use crate::files::write_atomic;
 use crate::paths::{BotHome, validate_bot_id};
+use crate::store::{Turn, marked_message};
 
 pub const CLAUDE: &str = "claude";
 pub const CODEX: &str = "codex";
@@ -19,7 +20,7 @@ pub const MAX_REPLY_BYTES: usize = 100_000;
 
 /// Tools of ours that claude need not ask for: they only look, or suggest what the person then decides about.
 /// Without this, a bot stands still at its first look into a skill while nobody is there.
-const HARMLESS: [&str; 3] = ["check_subagent", "read_skill", "remember"];
+const HARMLESS: [&str; 5] = ["check_subagent", "list_routines", "propose_routine", "read_skill", "remember"];
 
 /// What a chat shows when a turn's messages, asked or answered, did not fit on a Windows command line.
 const OMITTED: &str = "(Codex could not pass on this turn: its report was too long. The bot's terminal has it.)";
@@ -32,9 +33,12 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> i
     match harness {
         CLAUDE => {
             let run = json!([{ "hooks": [{ "type": "command", "command": program, "args": hook, "timeout": 30 }] }]);
-            // The second one runs instead when the turn ends in an API error.
             let allow = HARMLESS.map(|tool| format!("mcp__herdr__{tool}"));
-            let settings = json!({ "hooks": { "Stop": run, "StopFailure": run }, "permissions": { "allow": allow } });
+            // The second one runs instead when the turn ends in an API error, the third when one begins.
+            let settings = json!({
+                "hooks": { "Stop": run, "StopFailure": run, "UserPromptSubmit": run },
+                "permissions": { "allow": allow },
+            });
             // A file: JSON as an argument would not survive every Windows launcher.
             let path = settings_path(home, bot)?;
             if let Some(dir) = path.parent() {
@@ -103,11 +107,26 @@ pub fn toml_string(text: &str) -> String {
 pub struct Reply {
     pub text: String,
     pub id: Option<String>,
+    /// The turn ended in an error, and the text says which.
+    pub failed: bool,
+    /// What began the turn, if the harness says so here.
+    pub turn: Option<Turn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Report {
+    /// A turn begins, with one of the daemon's messages or with something else.
+    Prompt(Option<String>),
+    Reply(Reply),
 }
 
 /// Reads what a harness gives its hook. `None` when the turn ended without words.
-pub fn parse(harness: &str, input: &str) -> Result<Option<Reply>, String> {
+pub fn parse(harness: &str, input: &str) -> Result<Option<Report>, String> {
     let input: Value = serde_json::from_str(input).map_err(|e| format!("not JSON: {e}"))?;
+    if harness == CLAUDE && input["hook_event_name"] == "UserPromptSubmit" {
+        // Only which message it was: what the person types is nobody's business.
+        return Ok(Some(Report::Prompt(marked_message(input["prompt"].as_str().unwrap_or_default()))));
+    }
     let (text, id) = match harness {
         CLAUDE => (&input["last_assistant_message"], None),
         CODEX if input["type"] != "agent-turn-complete" => return Ok(None),
@@ -117,7 +136,14 @@ pub fn parse(harness: &str, input: &str) -> Result<Option<Reply>, String> {
     let omitted = harness == CODEX && input["messages-omitted"] == true;
     let text = clipped(text.as_str().unwrap_or(if omitted { OMITTED } else { "" }));
     let id = id.map(|id| format!("{harness}-{id}"));
-    Ok((!text.is_empty()).then_some(Reply { text, id }))
+    let failed = input["hook_event_name"] == "StopFailure";
+    let prompts = input["input-messages"].as_array().filter(|prompts| harness == CODEX && !prompts.is_empty());
+    let turn = prompts.map(|prompts| {
+        let mut ids = prompts.iter().map(|prompt| marked_message(prompt.as_str().unwrap_or_default()));
+        let first = ids.next().flatten();
+        Turn { mixed: first.is_some() && ids.next().is_some(), message_id: first }
+    });
+    Ok((!text.is_empty()).then_some(Report::Reply(Reply { text, id, failed, turn })))
 }
 
 fn clipped(text: &str) -> String {
@@ -144,7 +170,7 @@ mod tests {
         let args = launch_args(&home, CLAUDE, "ada", "/opt/a b/herdr-botd").unwrap();
         assert_eq!(args[0], "--settings");
         let settings: Value = serde_json::from_str(&fs::read_to_string(&args[1]).unwrap()).unwrap();
-        for event in ["Stop", "StopFailure"] {
+        for event in ["Stop", "StopFailure", "UserPromptSubmit"] {
             let hook = &settings["hooks"][event][0]["hooks"][0];
             assert_eq!(hook["command"], "/opt/a b/herdr-botd");
             assert_eq!(hook["args"], json!(["--home", home.root(), "hook", "claude", "ada"]));
@@ -179,14 +205,43 @@ mod tests {
         assert_eq!(fs::read_dir(home.state_dir().join("harness")).unwrap().count(), 0);
     }
 
+    fn reply(harness: &str, input: &str) -> Reply {
+        match parse(harness, input).unwrap() {
+            Some(Report::Reply(reply)) => reply,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_harness_says_what_began_a_turn() {
+        let claude = |prompt: &str| parse(CLAUDE, &json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}).to_string()).unwrap();
+        assert_eq!(claude("Sum up\n\n[herdr message m-1]\n"), Some(Report::Prompt(Some("m-1".into()))));
+        // As claude 2.1.355 has it, from a longer text on.
+        assert_eq!(claude("<pasted_content id=\"8f89\">\nLook\n\n[herdr message m-1]\n</pasted_content id=\"8f89\">\n"), Some(Report::Prompt(Some("m-1".into()))));
+        // Quoted in something else it says nothing.
+        let pasted = "<pasted_content id=\"1\">\n[herdr message m-1]\n</pasted_content id=\"1\">";
+        let (before, after) = (format!("my password is {pasted}"), format!("{pasted}\nand my password is"));
+        for prompt in ["my password is", "what is [herdr message m-1] about?", "[herdr message ]", "", &before, &after] {
+            assert_eq!(claude(prompt), Some(Report::Prompt(None)), "{prompt}");
+        }
+        let codex = |prompts: Value| reply(CODEX, &json!({"type": "agent-turn-complete", "last-assistant-message": "Done", "input-messages": prompts}).to_string()).turn;
+        let mine = "Sum up\n\n[herdr message m-1]";
+        assert_eq!(codex(json!([mine])), Some(Turn { message_id: Some("m-1".into()), mixed: false }));
+        assert_eq!(codex(json!([mine, "and this"])), Some(Turn { message_id: Some("m-1".into()), mixed: true }));
+        assert_eq!(codex(json!(["hi"])), Some(Turn::default()));
+        assert_eq!(codex(json!([])), None);
+    }
+
     #[test]
     fn the_last_message_of_a_turn_is_the_answer() {
         let claude = r#"{"hook_event_name":"Stop","session_id":"s","last_assistant_message":" Done. "}"#;
-        assert_eq!(parse(CLAUDE, claude).unwrap(), Some(Reply { text: "Done.".into(), id: None }));
+        assert_eq!(reply(CLAUDE, claude), Reply { text: "Done.".into(), id: None, failed: false, turn: None });
+        let failure = r#"{"hook_event_name":"StopFailure","last_assistant_message":"Overloaded"}"#;
+        assert!(reply(CLAUDE, failure).failed);
         let codex = r#"{"type":"agent-turn-complete","turn-id":"7","last-assistant-message":"Done."}"#;
-        assert_eq!(parse(CODEX, codex).unwrap(), Some(Reply { text: "Done.".into(), id: Some("codex-7".into()) }));
+        assert_eq!(reply(CODEX, codex), Reply { text: "Done.".into(), id: Some("codex-7".into()), failed: false, turn: None });
         let long = r#"{"type":"agent-turn-complete","turn-id":"8","last-assistant-message":null,"messages-omitted":true}"#;
-        assert_eq!(parse(CODEX, long).unwrap(), Some(Reply { text: OMITTED.into(), id: Some("codex-8".into()) }));
+        assert_eq!(reply(CODEX, long), Reply { text: OMITTED.into(), id: Some("codex-8".into()), failed: false, turn: None });
         for (harness, nothing) in [
             (CLAUDE, r#"{"last_assistant_message":""}"#),
             (CLAUDE, "{}"),
@@ -201,7 +256,7 @@ mod tests {
     #[test]
     fn long_answers_are_cut_between_characters() {
         let input = json!({ "last_assistant_message": "한".repeat(MAX_REPLY_BYTES) }).to_string();
-        let text = parse(CLAUDE, &input).unwrap().unwrap().text;
+        let text = reply(CLAUDE, &input).text;
         assert!(text.len() <= MAX_REPLY_BYTES && text.ends_with("한…"), "{}", text.len());
     }
 }

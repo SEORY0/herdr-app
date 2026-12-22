@@ -333,6 +333,30 @@ fn commands_go_through_a_running_daemon_and_outlive_it() {
 }
 
 #[test]
+fn routines_from_the_command_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    text(tmp.path(), &["bot", "create", "ada"]);
+    let made = json(tmp.path(), &[
+        "routine", "create", "ada", "Look at CI", "--when", "weekdays 09:00", "--tz", "Asia/Seoul", "--quiet", "--cooldown", "5m", "--no-notify",
+    ]);
+    let routine = &made["routine"];
+    assert_eq!((&routine["state"], &routine["cooldown_s"], &routine["quiet"], &routine["notify"]), (&json!("active"), &json!(300), &json!(true), &json!(false)));
+    let id = routine["id"].as_str().unwrap();
+    assert!(text(tmp.path(), &["routine", "list"]).contains("\tada\tactive\tweekdays 09:00\tLook at CI\tnext 20"));
+    text(tmp.path(), &["routine", "pause", id]);
+    text(tmp.path(), &["routine", "update", id, "--no-quiet", "--check", "exit 1"]);
+    let shown = text(tmp.path(), &["routine", "show", id]);
+    assert!(shown.contains("state: paused") && shown.contains("quiet: false") && shown.contains("check: exit 1") && shown.ends_with("no runs yet\n"), "{shown}");
+    let proposed = text(tmp.path(), &["routine", "propose", "ada", "Again", "--when", "on done of bob"]);
+    assert!(proposed.contains("\tproposed\ton done of bob\t"), "{proposed}");
+    assert!(text(tmp.path(), &["routine", "notices"]).starts_with("proposed\tada\tAgain"));
+    assert_eq!(text(tmp.path(), &["routine", "preview", "on done"]), "when it happens\n");
+    assert_eq!(json(tmp.path(), &["routine", "create", "ada", "x", "--when", "soon"])["code"], "invalid");
+    assert_eq!(json(tmp.path(), &["routine", "create", "ada", "x"])["code"], "usage");
+    assert!(text(tmp.path(), &["routine", "delete", id]).starts_with("deleted r-"));
+}
+
+#[test]
 fn text_can_come_from_standard_input() {
     let tmp = tempfile::tempdir().unwrap();
     text(tmp.path(), &["bot", "create", "ada"]);

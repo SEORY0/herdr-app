@@ -7,9 +7,10 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { exec, hc, home, terminals, agents, panes, run, theme, props, settings, window, checking, closeOverlay, shared, setShared } from "herdr";
+import { exec, hc, home, terminals, agents, panes, run, theme, props, settings, window, checking, closeOverlay, shared, setShared, notify } from "herdr";
 import { client, places } from "./client.js";
 import { MemoryPage } from "./memory.js";
+import { RoutinesPage, notification } from "./routines.js";
 import { SubagentsPage, taskColor, TASK_WORDS } from "./subagents.js";
 import { clock, complete, hints, items, notices, segments, squeeze, unread } from "./transcript.js";
 
@@ -19,7 +20,7 @@ const PAGE = 200;
 const WORDS = { working: "working", blocked: "needs you", done: "done", idle: "idle", unknown: "no status", off: "not running", offline: "daemon offline" };
 const STATES = { queued: "Queued", delivering: "Delivering", delivered: "Delivered", failed: "Failed", cancelled: "Cancelled", blocked: "Not asked", pending: "Pending", lost: "Not queued" };
 const STEPS = { queued: "Queued", sent: "Sent", replied: "Answered", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", revoked: "Stopped while being typed in", recovered: "Queued again after a restart" };
-const UI = { div, svg, v_flex, h_flex, Textarea, TextareaState, TextView };
+const UI = { div, svg, v_flex, h_flex, Input, InputState, Textarea, TextareaState, TextView };
 const keyOf = (at) => `${at.kind}:${at.id}`;
 const SLACK = 16; // the padding under the last line, which showing it leaves out
 
@@ -121,6 +122,8 @@ export default class Bots extends View {
       const bots = await this.botd(["bot", "list"]);
       const rooms = await this.botd(["room", "list"]);
       const tasks = await this.botd(["task", "list"]);
+      // The daemon tells the first window that asks, and the system when none does.
+      if (this.daemon.state === "online") for (const notice of (await this.botd(["routine", "notices"])).notices ?? []) notify(notification(notice));
       this.tasks = tasks.tasks ?? [];
       this.bots = bots.bots ?? [];
       this.rooms = rooms.rooms ?? [];
@@ -450,7 +453,7 @@ export default class Bots extends View {
         .child(div().flex_none().text_size(11).text_color(word === "blocked" ? t.blocked : t.dim).child(WORDS[word]))
         .child(this.badge(t, [bot.harness, bot.model].filter(Boolean).join(" · ")))
         .when(waiting > 0, (el) => el.child(this.badge(t, `${waiting} queued`, t.working)))
-        .when(bot.pending_changes > 0, (el) => el.child(this.badge(t, "to review", t.accent))));
+        .when((bot.pending_changes ?? 0) + (bot.proposed_routines ?? 0) > 0, (el) => el.child(this.badge(t, "to review", t.accent))));
   }
 
   /** Its subagents under way, below it. */
@@ -546,7 +549,7 @@ export default class Bots extends View {
     const detail = m.steps.map((s) => div().pl(16).text_size(11).text_color(t.dim)
       .child(`${clock(s.at)}  ${STEPS[s.event] ?? s.event}${s.error ? `: ${s.error}` : ""}`));
     return this.bubble(t, m.id, {
-      from: m.from, who: m.kind === "task" ? "Subagent" : undefined, at: m.at, text: m.text,
+      from: m.from, who: { task: "Subagent", routine: "Routine" }[m.kind], at: m.at, text: m.text,
       note: m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : m.title ?? "",
       // What became of a message it wrote is in the other bot's log.
       foot: m.outgoing ? [] : [state, ...(open ? detail : [])],
@@ -593,6 +596,7 @@ export default class Bots extends View {
     const tabs = h_flex().flex_none().px(12).py(6).gap(6).border_b(1).border_color(t.border)
       .child(this.chip(t, "bots-tab-chat", "Chat", (_e, cx) => this.turn(null, cx), !this.page))
       .child(tab("memory", waiting ? `Memory · ${waiting} waiting` : "Memory", MemoryPage))
+      .child(tab("routines", bot.proposed_routines ? `Routines · ${bot.proposed_routines} suggested` : "Routines", RoutinesPage))
       .child(tab("tasks", tasks.length ? `Subagents · ${tasks.length}` : "Subagents", SubagentsPage));
     return v_flex().flex_none().child(this.header(t, bot.name, `@${bot.id} · ${[bot.harness, bot.model].filter(Boolean).join(" · ")} · ${WORDS[word]}`, buttons)).child(tabs);
   }

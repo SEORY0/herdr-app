@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-use super::{CoreClient, CoreError, CoreInfo, Launch, Status, Terminal, TerminalRecord};
+use super::{CoreClient, CoreError, CoreEvent, CoreInfo, Launch, Status, Terminal, TerminalRecord};
 
 #[derive(Default)]
 pub struct MemoryCore {
@@ -20,6 +20,8 @@ pub struct MemoryState {
     /// Errors for the next sends, first one first.
     pub send_errors: Vec<CoreError>,
     pub start_error: Option<CoreError>,
+    /// What the next look of `watch` passes on.
+    pub events: Vec<CoreEvent>,
 }
 
 pub struct MemoryTerminal {
@@ -124,5 +126,17 @@ impl CoreClient for MemoryCore {
             ended.extend(children.map(|(address, _)| address.clone()));
         }
         Ok(())
+    }
+
+    fn watch(&self, each: &mut dyn FnMut(Option<CoreEvent>) -> bool) -> Result<(), CoreError> {
+        loop {
+            let events = std::mem::take(&mut self.up()?.events);
+            for event in events.into_iter().map(Some).chain([None]) {
+                if !each(event) {
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

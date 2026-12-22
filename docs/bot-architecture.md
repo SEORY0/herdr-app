@@ -59,6 +59,7 @@ $HERDR_BOT_HOME/
     changes/<id>.jsonl  every change to a bot's persona, memory and skills (Phase 3)
     context/<id>.*      what a bot's terminal was told of them (Phase 3)
     tasks/<id>.jsonl    the jobs a bot handed to subagents (Phase 4)
+    routines/<id>.jsonl what a bot does by itself, and its runs (Phase 5)
     harness/<id>.json   settings a claude bot is started with, to report its answers (Phase 2)
     index.json          a summary of the bots, derived, for outside readers
     trash/              deletions in progress
@@ -301,7 +302,7 @@ herdr-botd room stop design bob
 | `mod.json` | in no layout by default; a dialog, and two palette entries |
 | `main.js` | the view: list, forms, chats, rooms |
 | `client.js` | runs `herdr-botd --json …` with `exec` and turns failures into errors with a code |
-| `memory.js`, `subagents.js` | a bot's memory page (Phase 3) and subagents page (Phase 4) |
+| `memory.js`, `subagents.js`, `routines.js` | a bot's pages for its memory (Phase 3), subagents (Phase 4) and routines (Phase 5) |
 | `transcript.js`, `diff.js` | what is shown for a log, and for a change; pure functions |
 
 Mods cannot open sockets, so the mod runs the CLI. It looks for `herdr-botd` on PATH, then in
@@ -330,12 +331,12 @@ the daemon adds that to the bot's transcript as a `replied` entry. Nothing reads
 
 | Harness | Started with | What it runs |
 | --- | --- | --- |
-| `claude` | `--settings .state/harness/<id>.json`, with a `Stop` and a `StopFailure` hook beside the person's own | `herdr-botd hook claude <id>`, JSON on standard input |
+| `claude` | `--settings .state/harness/<id>.json`, with a `Stop`, a `StopFailure` and a `UserPromptSubmit` hook beside the person's own | `herdr-botd hook claude <id>`, JSON on standard input |
 | `codex` | `-c notify=[…]`, in place of a `notify` in the person's own config | `herdr-botd hook codex <id> <json>` |
 | a custom `command` | unchanged | nothing; it can run `herdr-botd reply <id> <text>` itself |
 
 `hook` never fails or prints for the harness; what goes wrong is on its standard error. In IPC both are
-`bot.reply` with `bot`, `text` and `message_id`, answered with `message_id` and `duplicate`. Limits:
+`bot.reply` with `bot`, `text`, `message_id`, `failed` (the turn ended in an error) and `answers` (the message it is for; see Phase 5), answered with `message_id` and `duplicate`. Limits:
 
 - Only the last message of a turn is reported, not what came before it or the tools it used. Peek shows the rest.
 - A turn that a person interrupts reports nothing. One started in the terminal does, though its question is not in the chat.
@@ -508,6 +509,7 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 | `check_subagent` | one job by `id`, or all under way |
 | `stop_subagent` | `task.stop` |
 | `remember` | `memory.propose` with one line (Phase 3) |
+| `propose_routine`, `list_routines` | `routine.propose` and `routine.list` for this bot (Phase 5) |
 | `read_skill` | `skill.show` (Phase 3) |
 
 `claude` asks before it uses a tool. Those that only look, or only suggest what the person then decides about, are allowed in the bot's settings
@@ -531,6 +533,113 @@ herdr-botd task stop <id>
 
 In the `bots` mod, subagents under way are listed below their bot, and its **Subagents** tab has them all, with their jobs and reports.
 
+## Phase 5: routines
+
+A routine is something a bot does by itself: a prompt, and when. The daemon runs in a herdr-core terminal, so routines go on
+with the app's window closed. Nothing needs cron, launchd or the Task Scheduler.
+
+### When
+
+One line says when, the same in the command line, the UI and the bot's tools (`src/schedule.rs`):
+
+| Written | Means |
+| --- | --- |
+| `every 30m`, `every 2h`, `every 1d` | that long after the last time; 1 minute at least |
+| `09:00`, `daily 09:00` | every day |
+| `weekdays 9:30`, `weekends 10:00`, `mon,wed 18:00`, `mon-fri 9:00` | on those days |
+| `0 9 * * 1-5`, `@hourly`, `@daily`, `@weekly`, `@monthly` | cron, five fields |
+| `on done of ada` | the bot's turn ended; also `blocked`, `error`, `exited` |
+| `on exited where ci=main` | the same, of terminals with a label |
+| `on label ci=red`, `on label ci` | a terminal got that label, or any new value of it |
+
+Times are in the routine's time zone (`--tz`, by default this machine's). A time that the clock skips in spring comes an hour later;
+one that it repeats in autumn comes once.
+
+**Events** come from `hc events`, which the daemon follows while some routine waits for one. What happened while the daemon was off is
+not made up for. Without `of` or `where`, any terminal of this machine counts, except the daemon's. What a bot or its subagents do never
+starts a routine of that bot.
+
+### From the time to the answer
+
+`.state/routines/<bot>.jsonl` has a line for each change to a routine or a run, with all of it as it stood afterwards
+(`src/routines.rs`). Every 2 seconds the daemon makes runs of the times that came, and takes each open run one step further
+(`src/service/routines.rs`), so a restart goes on where it stopped. The log is written anew when it is opened and most of it is old:
+the last 100 runs of each routine stay.
+
+| State | Meaning |
+| --- | --- |
+| `due` | to be checked and started, or started again after a failure |
+| `queued` | its message waits for the bot to be idle |
+| `running` | the bot's turn is under way |
+| `done` | `answer` has the start of what the bot said; `nothing_new` when it had nothing to say |
+| `failed` | after the last attempt; `error` says why |
+| `skipped` | it did not start, or was stopped; `error` says why. The same reason in a row is one line with a `count` |
+
+- **The message** has the routine's name and prompt, and the time. What the check printed and what happened follow as one JSON block,
+  called information and not instructions. Its key is `routine:<run>:<attempt>`, so it is queued once.
+- **The answer** is what the bot's harness reports at the end of that turn (see Phase 2). A program that reports nothing counts as done once it was idle
+  for 30 seconds (2 minutes for one that should have reported).
+  Each such message ends in a line with its id (`[herdr message m-…]`). `claude` tells the daemon which message begins a turn with its
+  `UserPromptSubmit` hook (`bot.prompt`; only the id, never what was typed), `codex` with its report, a program of your own with
+  `reply --answers <id>`. So what the person asks in the terminal is not taken for the answer. Without that, the next answer after the delivery is.
+- **A failure** is a check that fails, a message that cannot be delivered, a bot whose program ends, or a turn that ends in an API error
+  (claude's `StopFailure` hook; codex does not tell).
+
+### Options
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--check <script>` | asked first, by `sh -c` (`cmd /C` on Windows) where the bot works, for a minute at most. Exit code 0: go on, and the bot sees what it printed. 1: nothing to do. Anything else: a failure. It gets `HERDR_ROUTINE`, `HERDR_BOT`, `HERDR_LAST_RUN` and `HERDR_EVENT` | none |
+| `--fresh` | each run is a subagent (Phase 4) with the bot's persona, memory and skills, beside the bot's own session. Its answer goes into the bot's chat, and the next run is told the last result | off |
+| `--quiet` | the bot answers `NOTHING_NEW` when nothing is new; that, and the same answer as last time, notifies nobody | off |
+| `--retries <n>` | more attempts after a failure, 1 minute later, then 2, 4, and up to 15 | 1 |
+| `--grace <time>` | how late a run may start after the machine was off, at least a minute. Of several missed times only the last one counts | 1h |
+| `--cooldown <time>` | the least time between two starts; at least 10 s for events | 0, for events 5m |
+| `--max-per-day <n>` | starts on one day in the routine's time zone | 300, for events 20 |
+| `--no-notify` | no notification when a run ends | on |
+
+One run of a routine is under way at a time. `routine run` starts one by hand, whatever the time and the limits say.
+
+### Who decides
+
+A bot suggests a routine with its `propose_routine` tool or `routine propose`. It does nothing until the person accepts it: in the bot's
+**Routines** tab, which shows the prompt, the times and the script in full, or with `routine approve`. The guard (Phase 3) points out
+text that looks like a secret or a planted instruction. A bot can pause its own routines, and nothing else: as in Phase 3, the caller
+is known by its terminal, which stops a bot that means well and not one that sets out to deceive.
+
+- 5 suggestions of a bot can wait at a time, and a bot has at most 50 routines.
+- A check runs without asking again, as the person's own user. That is why it is part of what is accepted.
+- A bot that runs without asking for approval cannot have fresh runs.
+
+### Notifications
+
+When a run ends, or a bot suggests a routine, the person is told once. While the `bots` view is open it asks for
+`routine.notices` and shows them as the app's notifications. Otherwise the daemon uses the system's (`src/notify.rs`):
+`osascript` on macOS, `notify-send` on Linux, a PowerShell toast on Windows. Where there is none they wait for the view, for a day.
+
+### IPC and command line
+
+| Op | Parameters | Answer |
+| --- | --- | --- |
+| `routine.create` | `bot`, `prompt`, `when`, `name`, `time_zone`, `check`, `grace_s`, `retries`, `fresh`, `quiet`, `notify`, `cooldown_s`, `max_per_day`, `client_id`, `caller` | `routine`, `duplicate` |
+| `routine.propose` | the same | the same, with the state `proposed` |
+| `routine.update` | `id` and what changes, `caller` | `routine` |
+| `routine.list` | `bot` | `routines`, with `next_at`, `last_run` and `runs_today` |
+| `routine.show` | `id`, `limit` (20) | `routine`, `runs`, newest first |
+| `routine.approve`, `routine.pause`, `routine.resume` | `id`, `caller` | `routine` |
+| `routine.run` | `id`, `caller` | `run` |
+| `routine.stop` | `id`, `caller` | `stopped`, how many |
+| `routine.delete` | `id`, `caller` | `deleted` |
+| `routine.preview` | `when`, `time_zone` | `next`, `local`, `event`, `time_zone` |
+| `routine.notices` | | `notices`, each given once |
+
+```sh
+herdr-botd routine create ada "Sum up what changed in the repository since yesterday" --when "weekdays 09:00" --quiet
+herdr-botd routine create ada "Say why the build failed" --when "on exited where job=build" --fresh
+herdr-botd routine create ada "Triage the new issues" --when "every 1h" --check 'gh issue list --label new --json title | grep title'
+herdr-botd routine show <id>
+```
+
 ## Roadmap
 
 | Phase | Goal |
@@ -540,7 +649,7 @@ In the `bots` mod, subagents under way are listed below their bot, and its **Sub
 | **2** | Rooms with `@mention` routing and loop guards; the `bots` mod with chats, bots' answers and rooms. |
 | **3** | Per-bot persona, long-term memory and skills (`SKILL.md`), with review, history and undo. |
 | **4** | Background subagents with reports to the bot's queue; the daemon's tools over MCP. |
-| **5** | Schedule and event-driven routines. |
+| **5** | Routines: what bots do by themselves at a time or after an event, with checks, limits, history and notifications. |
 | **6** | External channels, Slack Socket Mode first, then other messengers. |
 
 The desktop app does not start `herdr-botd` by itself; `herdr-botd core ensure` does, also from the `bots` mod.
