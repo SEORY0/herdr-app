@@ -28,6 +28,8 @@ const MAX_ALLOWED: usize = 100;
 const MAX_PER_HOUR: u32 = 1_000;
 /// Finished messages kept for each connection, each way.
 const KEPT: usize = 500;
+/// Newer ones are kept, however many: their keys say what was sent already.
+const KEPT_MS: u64 = 48 * 3_600_000;
 
 /// Who reads what is written in a channel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,14 +271,14 @@ impl Channels {
         if let Some(received) = self.received.get_mut(id) {
             let mut old = received.iter().filter(|r| !r.open).count().saturating_sub(KEPT);
             received.retain(|r| {
-                let drop = !r.open && old > 0;
+                let drop = !r.open && old > 0 && now.saturating_sub(r.at_ms) > KEPT_MS;
                 old -= usize::from(drop);
                 !drop
             });
         }
         let over = |o: &&Outgoing| o.connection == id && matches!(o.state, OutState::Sent | OutState::Rejected);
         let old = self.outgoing.values().filter(over).count().saturating_sub(KEPT);
-        let old: Vec<_> = self.outgoing.values().filter(over).take(old).map(|o| o.id.clone()).collect();
+        let old: Vec<_> = self.outgoing.values().filter(over).take(old).filter(|o| time::parse(&o.created_at).is_none_or(|at| now.saturating_sub(at) > KEPT_MS)).map(|o| o.id.clone()).collect();
         for id in old {
             self.outgoing.remove(&id);
         }

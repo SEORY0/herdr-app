@@ -426,7 +426,11 @@ fn an_answer_is_not_lost_to_a_crash_or_a_full_list() {
     std::fs::remove_file(rig.home().state_dir().join("messages/a.jsonl")).unwrap();
     rig.service = Some(Arc::new(herdr_bot_daemon::Service::open(&rig.home(), rig.core.clone(), rig.options()).unwrap()));
     rig.service().channel_tick().unwrap();
-    rig.take(said("1", "U1", "hi"));
+    // It goes where it went first, also when somebody else reads that thread now.
+    rig.bot("b", json!({}));
+    rig.link(json!({"bot": "b", "name": "one", "thread": "1"}));
+    rig.take(Incoming { place: place(Some("1")), ..said("1", "U1", "hi") });
+    assert!(rig.waiting("b").is_empty());
     rig.turn("a", &a, "Hello");
     assert_eq!(rig.send_out(&paper), [(place(Some("1")), "Hello".into())]);
     // Ten wait already, and this answer has to wait, too.

@@ -328,15 +328,22 @@ impl Service {
             seen.truncate(SEEN);
             Ok(())
         };
-        let Some(link) = connection.link(&message.place).cloned() else { return turn_away("the channel is not linked") };
-        if !link.allow.contains(&message.from) {
-            return turn_away("not allowed to write here");
-        }
         let received = store.channels.received(&connection.id);
         let known = received.iter().rfind(|r| r.outer_id == message.id).cloned();
-        // Answered, or its link was taken away meanwhile: who reads the channel now has nothing to do with it.
-        if known.as_ref().is_some_and(|r| !r.open) {
-            return Ok(());
+        // One that comes again goes where it went first, whatever else is linked since. Once it is
+        // answered, or its link was taken away, it goes nowhere.
+        let link = match &known {
+            Some(known) => match connection.links.iter().find(|l| known.open && l.name == known.link && l.reader == known.reader) {
+                Some(link) => link.clone(),
+                None => return Ok(()),
+            },
+            None => match connection.link(&message.place) {
+                Some(link) => link.clone(),
+                None => return turn_away("the channel is not linked"),
+            },
+        };
+        if !link.allow.contains(&message.from) {
+            return turn_away("not allowed to write here");
         }
         if known.is_none() {
             let goes_on = message.place.thread.is_some() && received.iter().any(|r| r.link == link.name && r.reply_to == message.reply_to);
@@ -351,8 +358,10 @@ impl Service {
                 return turn_away("too many messages in an hour");
             }
         }
-        if let Err(e) = self.reads(&store, &link.reader) {
-            return turn_away(&e.message);
+        match self.reads(&store, &link.reader) {
+            Err(e) if ["not_allowed", "not_found"].contains(&e.code) => return turn_away(&e.message),
+            // It could not be read just now: the messenger sends the message again.
+            checked => checked?,
         }
         let received = known.unwrap_or_else(|| Received {
             id: new_message_id(now),
