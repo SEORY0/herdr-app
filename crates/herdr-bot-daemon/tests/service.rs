@@ -850,6 +850,20 @@ fn a_message_cancelled_during_its_terminal_lookup_is_not_typed() {
 }
 
 #[test]
+fn a_new_bot_is_not_in_the_rooms_of_a_deleted_one_with_its_id() {
+    let rig = with_room(json!({"default_host": "a"}));
+    say(&rig, "user", "@a old");
+    // Cut short after the commit: the rooms still list the bot.
+    registry::move_to_trash(&home(rig.tmp.path()), "a").unwrap();
+    assert_eq!(rig.ok("room.show", json!({"id": "r"}))["room"]["members"], json!(["a", "b", "c"]));
+    rig.ok("bot.create", json!({"id": "a"}));
+    let room = &rig.ok("room.show", json!({"id": "r"}))["room"];
+    assert_eq!(room["members"], json!(["b", "c"]));
+    assert!(room["default_host"].is_null());
+    assert!(queued(&rig, "a").is_empty());
+}
+
+#[test]
 fn rooms_work_over_ipc() {
     let mut rig = with_room(json!({"default_host": "c"}));
     let service = Arc::new(rig.service.take().unwrap());
