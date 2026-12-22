@@ -171,6 +171,7 @@ fn serve_connection<S: io::Read + Write>(stream: &mut S, home: &BotHome) {
         "{}",
         serde_json::to_string(&response).unwrap_or_else(|_| "{\"ok\":false}".into())
     );
+    let _ = stream.flush();
 }
 
 #[cfg(unix)]
@@ -283,11 +284,11 @@ fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_WAIT,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
 
     let name = wide(&home.pipe_name());
@@ -303,7 +304,7 @@ fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
                 name.as_ptr(),
                 open_mode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
+                PIPE_UNLIMITED_INSTANCES,
                 4096,
                 4096,
                 0,
@@ -338,7 +339,10 @@ fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
         }
         let mut file = unsafe { std::fs::File::from_raw_handle(handle as _) };
         serve_connection(&mut file, home);
+        // Wait until the client has read the reply; otherwise Windows reports
+        // ERROR_PIPE_NOT_CONNECTED (233) on the next request.
         unsafe {
+            FlushFileBuffers(handle);
             DisconnectNamedPipe(handle);
         }
         drop(file);
@@ -348,11 +352,31 @@ fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
 
 #[cfg(windows)]
 fn call_named_pipe(name: &str, line: &str) -> io::Result<String> {
+    let start = std::time::Instant::now();
+    loop {
+        match call_named_pipe_once(name, line) {
+            Ok(reply) => return Ok(reply),
+            Err(error)
+                if start.elapsed() < Duration::from_secs(3)
+                    && matches!(error.raw_os_error(), Some(2 | 231 | 233)) =>
+            {
+                // 2: pipe not created yet, 231: busy, 233: server disconnected
+                // before the reply was read.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn call_named_pipe_once(name: &str, line: &str) -> io::Result<String> {
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(name)?;
     writeln!(file, "{line}")?;
+    file.flush()?;
     let mut reply = String::new();
     BufReader::new(file).read_line(&mut reply)?;
     Ok(reply)
@@ -414,13 +438,21 @@ mod tests {
         assert!(ping.ok);
         assert_eq!(ping.body["pong"], true);
 
-        let status = call(
-            &home,
-            &Request {
-                op: "status".into(),
-            },
-        )
-        .unwrap();
+        let start = Instant::now();
+        let status = loop {
+            match call(
+                &home,
+                &Request {
+                    op: "status".into(),
+                },
+            ) {
+                Ok(response) => break response,
+                Err(_) if start.elapsed() < Duration::from_secs(3) => {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => panic!("daemon did not answer status: {e}"),
+            }
+        };
         assert!(status.ok);
         assert_eq!(status.body["version"], VERSION);
         assert_eq!(status.body["home"], home.root().to_string_lossy().as_ref());
