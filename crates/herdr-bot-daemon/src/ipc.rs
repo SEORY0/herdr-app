@@ -281,7 +281,7 @@ fn call_windows(home: &BotHome, line: &str) -> io::Result<String> {
 
 #[cfg(windows)]
 fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
-    use std::os::windows::io::FromRawHandle;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
@@ -337,15 +337,25 @@ fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
                 return Err(err);
             }
         }
-        let mut file = unsafe { std::fs::File::from_raw_handle(handle as _) };
-        serve_connection(&mut file, home);
-        // Wait until the client has read the reply; otherwise Windows reports
-        // ERROR_PIPE_NOT_CONNECTED (233) on the next request.
-        unsafe {
-            FlushFileBuffers(handle);
-            DisconnectNamedPipe(handle);
+        if stop.load(Ordering::Relaxed) {
+            unsafe { CloseHandle(handle) };
+            return Ok(());
         }
-        drop(file);
+        let home = home.clone();
+        let mut file = unsafe { std::fs::File::from_raw_handle(handle as _) };
+        // Handle this client while the accept loop creates the next instance,
+        // so a live daemon never has a gap with no listening pipe.
+        std::thread::spawn(move || {
+            serve_connection(&mut file, &home);
+            let handle = file.as_raw_handle();
+            // Wait until the client has read the reply; otherwise Windows reports
+            // ERROR_PIPE_NOT_CONNECTED (233) on the next request.
+            unsafe {
+                FlushFileBuffers(handle as _);
+                DisconnectNamedPipe(handle as _);
+            }
+            drop(file);
+        });
     }
     Ok(())
 }
@@ -357,12 +367,16 @@ fn call_named_pipe(name: &str, line: &str) -> io::Result<String> {
         match call_named_pipe_once(name, line) {
             Ok(reply) => return Ok(reply),
             Err(error)
-                if start.elapsed() < Duration::from_millis(200)
+                if start.elapsed() < Duration::from_secs(3)
                     && matches!(error.raw_os_error(), Some(231 | 233)) =>
             {
                 // 231: pipe busy, 233: server disconnected before the reply was read.
-                // A missing pipe is normal before serve listens and during localhost fallback.
-                std::thread::sleep(Duration::from_millis(20));
+                // A missing pipe still fails immediately so fallback and status stay fast.
+                if error.raw_os_error() == Some(231) {
+                    wait_named_pipe(name, 200);
+                } else {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             }
             Err(error) => return Err(error),
         }
@@ -371,15 +385,35 @@ fn call_named_pipe(name: &str, line: &str) -> io::Result<String> {
 
 #[cfg(windows)]
 fn call_named_pipe_once(name: &str, line: &str) -> io::Result<String> {
-    let mut file = std::fs::OpenOptions::new()
+    let mut file = match std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(name)?;
+        .open(name)
+    {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(231) => {
+            wait_named_pipe(name, 3000);
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(name)?
+        }
+        Err(error) => return Err(error),
+    };
     writeln!(file, "{line}")?;
     file.flush()?;
     let mut reply = String::new();
     BufReader::new(file).read_line(&mut reply)?;
     Ok(reply)
+}
+
+#[cfg(windows)]
+fn wait_named_pipe(name: &str, timeout_ms: u32) {
+    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+    let wide = wide(name);
+    unsafe {
+        WaitNamedPipeW(wide.as_ptr(), timeout_ms);
+    }
 }
 
 #[cfg(windows)]
