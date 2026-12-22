@@ -216,9 +216,11 @@ fn serve_windows(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
         ));
     }
     let _ = std::fs::remove_file(home.port_path());
-    match serve_named_pipe(home, stop.clone()) {
+    let started = Arc::new(AtomicBool::new(false));
+    match serve_named_pipe(home, stop.clone(), started.clone()) {
         Ok(()) => Ok(()),
         Err(pipe_error) if pipe_error.kind() == io::ErrorKind::AddrInUse => Err(pipe_error),
+        Err(pipe_error) if started.load(Ordering::Relaxed) => Err(pipe_error),
         Err(pipe_error) => {
             eprintln!(
                 "herdr-botd: named pipe unavailable ({pipe_error}); falling back to localhost"
@@ -339,14 +341,19 @@ fn serve_named_pipe_client(mut file: std::fs::File, home: &BotHome) {
 }
 
 #[cfg(windows)]
-fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
+fn serve_named_pipe(
+    home: &BotHome,
+    stop: Arc<AtomicBool>,
+    started: Arc<AtomicBool>,
+) -> io::Result<()> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
+    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe};
 
     let name = wide(&home.pipe_name());
     wake_pipe_on_stop(home.pipe_name(), stop.clone());
     let mut handle = create_named_pipe_instance(&name, true)?;
+    started.store(true, Ordering::Relaxed);
     eprintln!("herdr-botd {} serving {}", crate::VERSION, home.pipe_name());
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -356,13 +363,21 @@ fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
         let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
         if connected == 0 {
             let err = io::Error::last_os_error();
-            // ERROR_PIPE_CONNECTED: a client arrived between create and connect.
-            if err.raw_os_error() != Some(535) {
-                unsafe { CloseHandle(handle) };
-                if stop.load(Ordering::Relaxed) {
-                    return Ok(());
+            match err.raw_os_error() {
+                // ERROR_PIPE_CONNECTED: a client arrived between create and connect.
+                Some(535) => {}
+                // ERROR_NO_DATA: a client connected and closed before ConnectNamedPipe.
+                Some(232) => {
+                    unsafe { DisconnectNamedPipe(handle) };
+                    continue;
                 }
-                return Err(err);
+                _ => {
+                    unsafe { CloseHandle(handle) };
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    return Err(err);
+                }
             }
         }
         if stop.load(Ordering::Relaxed) {
