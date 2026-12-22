@@ -127,7 +127,7 @@ export default class Bots extends View {
     if (!at || this.daemon.state === "missing") return;
     const mine = ++this.asked;
     const limit = String(this.limit);
-    let log = null, error = null, screen = null;
+    let log = null, error = null;
     try {
       if (at.kind === "bot") {
         const { entries = [] } = await this.botd(["history", at.id, "--limit", limit]);
@@ -139,19 +139,23 @@ export default class Bots extends View {
     } catch (e) {
       error = e.message;
     }
-    const terminal = this.peeking && at.kind === "bot" ? this.terminal(at.id)?.address : null;
-    if (terminal) {
-      const read = await hc(["read", terminal, "--lines", "40"]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
-      screen = read.code === 0 ? squeeze(read.stdout) : `Couldn't read ${terminal}: ${(read.stderr ?? "").trim()}`;
-    }
     // Another one was chosen, or asked for again, meanwhile.
     if (mine !== this.asked) return;
     this.logError = error;
-    this.screen = screen;
-    if (screen !== null) follow(this.screenScroll, screen.split("\n").length - 1);
-    if (!log) return;
-    this.log = log;
-    follow(this.scroll, log.items.length);
+    if (log) {
+      this.log = log;
+      follow(this.scroll, log.items.length);
+    }
+    await this.peek(at, mine);
+  }
+
+  /** Reads the bot's screen. Not its history: for that hc scrolls the agent's own screen, for seconds. */
+  async peek(at, mine) {
+    const terminal = this.peeking && at.kind === "bot" ? this.terminal(at.id)?.address : null;
+    const read = terminal && await hc(["read", terminal]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+    if (mine !== this.asked) return;
+    this.screen = !read ? null : read.code === 0 ? squeeze(read.stdout) : `Couldn't read ${terminal}: ${(read.stderr ?? "").trim()}`;
+    if (read) follow(this.screenScroll, this.screen.split("\n").length - 1);
   }
 
   item(at) {

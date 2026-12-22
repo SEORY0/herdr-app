@@ -327,7 +327,7 @@ test("a blocked bot asks for an answer in its terminal; peeking reads its screen
   await s.click("bots-respond");
   expect(s.effects.slice(-2)).toEqual([["closeOverlay", "o1"], ["terminal.peek", { terminal: "t1" }]]);
   await s.click("bots-peek");
-  expect(s.effects).toContainEqual(["hc", "read", "t1", "--lines", "40"]);
+  expect(s.effects).toContainEqual(["hc", "read", "t1"]);
   expect(textOf(find(s.draw(), "bots-screen"))).toContain("$ screen");
   await s.click("bots-peek");
   expect(find(s.draw(), "bots-screen")).toBeNull();
