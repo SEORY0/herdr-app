@@ -528,6 +528,34 @@ test("persona, memory and skills are edited in place, and an edit survives a ref
   expect(s.calls.find((c) => c[1] === "write" && c[0] === "skill")!.slice(0, 4)).toEqual(["skill", "write", "ada", "tidy-up"]);
 });
 
+test("a late or failed look at the memory page changes nothing the person sees", async () => {
+  const terminals = [{ address: "t1", state: "live", status: "idle", labels: { "herdr.bot": "ada" } }];
+  const s = await open({ props: { bot: "ada" }, terminals, answers: { ...page } });
+  await s.click("bots-tab-memory");
+  const memory = s.answers["memory show"];
+  let late = (_answer: any) => {};
+  s.answers["memory show"] = () => new Promise((done) => { late = done; });
+  const old = s.view.page.load();
+  while (!s.calls.slice(-1)[0].includes("memory")) await Promise.resolve();
+  s.answers["memory show"] = ok({ text: "The newest.", limit_bytes: 8192 });
+  await s.view.page.load();
+  late(memory);
+  await old;
+  expect(s.text()).toContain("The newest.");
+
+  // An editor opened while a look fails is still there, and clicking its bot again keeps it.
+  await s.click("bots-edit-memory");
+  s.view.page.area.set_value("half a tho");
+  s.answers["memory show"] = no("io", "gone");
+  await s.view.page.load();
+  expect(s.text()).toContain("Couldn't load it: gone");
+  await s.click("bots-bot:ada");
+  expect(find(s.draw(), "bots-save")).not.toBeNull();
+  expect(s.view.page.area.value()).toBe("half a tho");
+  await s.click("bots-peek");
+  expect(textOf(find(s.draw(), "bots-screen"))).toContain("$ screen");
+});
+
 test("what the daemon asks by itself is one quiet line in the chat", async () => {
   const entries = [{ event: "queued", at: "2026-01-01T00:00:00Z", message: { message_id: "m1", bot: "ada", from: "[herdr]", kind: "reflection", state: "queued", text: "[herdr memory check] long text" } }];
   const s = await open({ props: { bot: "ada" }, answers: { history: ok({ entries }) } });

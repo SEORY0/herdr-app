@@ -40,6 +40,7 @@ export class MemoryPage {
     this.data = null; // { soul, memory, skills, held, problems, pending, past }
     this.error = null;
     this.editing = null; // { subject, was, skill }: the skill that was opened, null for a new one
+    this.asked = 0;
     this.open = new Set();
     this.texts = new Map(); // unfolded skills
     this.area = ui.TextareaState.new({ rows: 14 });
@@ -47,7 +48,7 @@ export class MemoryPage {
   }
 
   async load() {
-    const ask = (...args) => this.host.botd(args);
+    const asked = ++this.asked, ask = (...args) => this.host.botd(args);
     try {
       const [soul, memory, skills, waiting, { changes = [] }] = [
         await ask("soul", "show", this.id), await ask("memory", "show", this.id),
@@ -55,13 +56,15 @@ export class MemoryPage {
       ];
       const pending = [];
       for (const { id } of waiting.changes ?? []) pending.push((await ask("change", "show", this.id, id)).change);
+      // An older look must not undo what a newer one shows.
+      if (asked !== this.asked) return;
       this.data = {
         soul, memory, skills: skills.skills ?? [], held: skills.held ?? [], problems: skills.problems ?? [],
         pending, past: changes.filter((c) => c.state !== "pending"),
       };
       this.error = null;
     } catch (e) {
-      this.error = e.message;
+      if (asked === this.asked) this.error = e.message;
     }
   }
 
@@ -183,7 +186,8 @@ export class MemoryPage {
 
   past(t, change) {
     const bot = this.host.item({ kind: "bot", id: this.id }) ?? { name: this.id };
-    const what = `${whose(change, bot)}: ${change.append ?? change.summary ?? subjectName(change.subject)}`;
+    const said = change.append ?? change.summary;
+    const what = said ? `${whose(change, bot)}: ${said}` : whose(change, bot);
     return this.ui.h_flex().flex_none().gap(8).items_center()
       .child(this.ui.div().flex_none().w(110).text_size(11).text_color(t.dim).child(clock(change.updated_at)))
       .child(this.ui.div().flex_none().w(64).text_size(11.5).text_color(change.state === "applied" ? t.done : t.dim).child(DONE[change.state] ?? change.state))
@@ -195,11 +199,13 @@ export class MemoryPage {
   view(t) {
     const { ui, data } = this;
     const frame = ui.v_flex().id(`bots-memory-${this.id}`).flex_1().min_h(0).overflow_y_scroll().p(14).gap(8);
-    if (this.error) return frame.child(ui.div().text_size(12.5).text_color(t.blocked).child(`Couldn't load it: ${this.error}`));
-    if (!data) return frame.child(this.quiet(t, "Loading…"));
+    const failed = this.error && ui.div().text_size(12.5).text_color(t.blocked).child(`Couldn't load it: ${this.error}`);
+    if (!data) return frame.child(failed || this.quiet(t, "Loading…"));
     const adding = this.editing?.subject === "skill";
     const add = this.host.button(t, "bots-new-skill", "New skill", (_e, cx) => this.edit("skill", TEMPLATE, cx));
     return frame
+      // What was read before stays, and with it an open editor.
+      .when(Boolean(failed), (el) => el.child(failed))
       .when(data.pending.length > 0, (el) => el
         .child(this.heading(t, `Waiting for you (${data.pending.length})`))
         .children(data.pending.map((change) => this.proposal(t, change))))

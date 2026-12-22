@@ -212,6 +212,17 @@ fn no_bot_can_pass_for_the_person() {
     for id in ["user", "everyone"] {
         assert_eq!(rig.ask("bot.create", json!({"id": id})), Err("invalid".into()));
     }
+    // One made before that was refused, or by hand.
+    rig.bot("a", json!({}));
+    let made = |id: &str| rig.home().root().join(id);
+    std::fs::create_dir(made("user")).unwrap();
+    let config = std::fs::read_to_string(made("a").join("bot.json")).unwrap();
+    std::fs::write(made("user").join("bot.json"), config.replace("\"a\"", "\"user\"")).unwrap();
+    assert!(rig.ask("message.dm", json!({"from": "user", "to": "a", "text": "hi"})).is_err());
+    let list = rig.ok("bot.list", json!({}));
+    assert_eq!(list["bots"].as_array().unwrap().len(), 1);
+    assert_eq!(list["problems"][0]["id"], "user");
+    rig.ok("bot.delete", json!({"id": "user"}));
 }
 
 #[test]

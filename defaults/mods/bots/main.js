@@ -250,6 +250,8 @@ export default class Bots extends View {
   }
 
   show(at, cx) {
+    // The one that is open stays on its page, with what is being written there.
+    if (this.page && keyOf(this.selected) === keyOf(at)) return;
     this.select(at);
     this.composer.focus();
     cx.notify();
@@ -630,6 +632,13 @@ export default class Bots extends View {
         .child(this.button(t, "bots-send", sending ? "Sending…" : "Send", (_e, cx) => this.send(cx), { primary: true, off })));
   }
 
+  /** The bot's screen, under its chat or its page. */
+  peeked(t) {
+    if (!this.peeking) return [];
+    return [this.lines(t, this.screen ?? "Reading its screen…").id("bots-screen").flex_none().mx(12).mb(8).max_h(260)
+      .overflow_y_scroll().track_scroll(this.screenScroll.handle).rounded(8).border_1().bg(t.background)];
+  }
+
   chat(t) {
     const at = this.selected, isRoom = at.kind === "room";
     const item = this.item(at);
@@ -638,7 +647,7 @@ export default class Bots extends View {
     const messages = this.log?.items ?? [];
     const hint = this.logError ? null : !this.log ? "Loading…" : messages.length ? null
       : isRoom ? "Mention a member to ask them something: @<bot>, or @everyone." : "Nothing said yet.";
-    if (this.page) return v_flex().size_full().min_h(0).child(this.botHead(t, item)).child(this.page.view(t)).child(this.noticeView(t));
+    if (this.page) return v_flex().size_full().min_h(0).child(this.botHead(t, item)).child(this.page.view(t)).children(this.peeked(t)).child(this.noticeView(t));
     return v_flex().size_full().min_h(0)
       .child(isRoom ? this.roomHead(t, room) : this.botHead(t, item))
       .when(Boolean(this.log?.more), (el) => el.child(h_flex().flex_none().pt(8).justify_center()
@@ -652,8 +661,7 @@ export default class Bots extends View {
         // What following scrolls to: a last message taller than the chat has no one place of its own.
         .child(div().flex_none().h(4)))
       .when(Boolean(this.logError), (el) => el.child(div().flex_none().px(12).py(6).text_size(12).text_color(t.blocked).child(`Couldn't load the messages: ${this.logError}`)))
-      .when(!isRoom && this.peeking, (el) => el.child(this.lines(t, this.screen ?? "Reading its screen…").id("bots-screen").flex_none().mx(12).mb(8).max_h(260)
-        .overflow_y_scroll().track_scroll(this.screenScroll.handle).rounded(8).border_1().bg(t.background)))
+      .children(isRoom ? [] : this.peeked(t))
       .when(!isRoom && this.status(at.id) === "blocked", (el) => el.child(this.approval(t, item)))
       .child(this.noticeView(t))
       .child(this.composerView(t, room));

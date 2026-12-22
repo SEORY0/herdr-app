@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::files::write_atomic;
+use crate::mentions;
 use crate::paths::{BotPaths, validate_bot_id};
 
 /// The `bot.json` schema this build writes. Phase 0 files carry no version and read as 0.
@@ -115,7 +116,7 @@ impl BotConfig {
                 config.version
             )));
         }
-        validate_bot_id(&config.id)?;
+        own_id(&config.id)?;
         config.version = CONFIG_VERSION;
         Ok(config)
     }
@@ -140,7 +141,7 @@ impl BotConfig {
 
     /// Whether the settings make sense together, before they are written.
     pub fn validate(&self) -> io::Result<()> {
-        validate_bot_id(&self.id)?;
+        own_id(&self.id)?;
         if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err(invalid("a bot needs a name of printable text"));
         }
@@ -203,6 +204,15 @@ fn harness_argv(harness: &str) -> Option<Vec<String>> {
         _ => return None,
     };
     Some(argv.iter().map(|arg| arg.to_string()).collect())
+}
+
+/// The names mentions use are no bot's: its messages would pass for the person's.
+fn own_id(id: &str) -> io::Result<()> {
+    validate_bot_id(id)?;
+    if [mentions::USER, mentions::EVERYONE].contains(&id) {
+        return Err(invalid(format!("a bot cannot be called {id:?}")));
+    }
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
