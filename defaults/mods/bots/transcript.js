@@ -136,3 +136,6 @@ export function clock(at, now = new Date()) {
   const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
   return d.toDateString() === now.toDateString() ? time : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${time}`;
 }
+
+/** A terminal's screen for a narrower place: its rules shortened, its empty stretches closed. */
+export const squeeze = (screen) => screen.trimEnd().replace(/([─━═╌┄])\1{48,}/g, (rule) => rule.slice(0, 48)).replace(/\n(?:[ \t]*\n){3,}/g, "\n\n\n");

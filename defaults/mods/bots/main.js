@@ -7,11 +7,11 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { exec, hc, home, terminals, agents, panes, run, theme, props, settings, window, checking, closeOverlay } from "herdr";
+import { exec, hc, home, terminals, agents, panes, run, theme, props, settings, window, checking, closeOverlay, shared, setShared } from "herdr";
 import { client, places } from "./client.js";
 import { MemoryPage } from "./memory.js";
 import { SubagentsPage, taskColor, TASK_WORDS } from "./subagents.js";
-import { clock, complete, hints, items, notices, segments, unread } from "./transcript.js";
+import { clock, complete, hints, items, notices, segments, squeeze, unread } from "./transcript.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
@@ -21,6 +21,18 @@ const STATES = { queued: "Queued", delivering: "Delivering", delivered: "Deliver
 const STEPS = { queued: "Queued", sent: "Sent", replied: "Answered", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", revoked: "Stopped while being typed in", recovered: "Queued again after a restart" };
 const UI = { div, svg, v_flex, h_flex, Textarea, TextareaState, TextView };
 const keyOf = (at) => `${at.kind}:${at.id}`;
+const SLACK = 16; // the padding under the last line, which showing it leaves out
+
+/** A scroll area that stays at its end: until the person scrolls up, also when its size changes. */
+const end = () => ({ handle: ScrollHandle.new(), height: null, end: 0, on: true });
+function follow(area, last) {
+  const y = area.handle.offset().y, height = area.handle.viewport_size().height;
+  const bottom = area.handle.content_size().height - height;
+  // Resized, it is still where its end was, unless the person scrolled up since.
+  if (area.height !== null) area.on = y >= bottom - SLACK || (area.on && height !== area.height && y >= area.end - SLACK);
+  Object.assign(area, { height, end: bottom });
+  if (area.on && last >= 0) area.handle.scroll_to_item(last);
+}
 
 export default class Bots extends View {
   init(_props, cx) {
@@ -45,15 +57,15 @@ export default class Bots extends View {
     this.screen = null;
     this.page = null; // a bot's page that is open instead of its chat
     this.asked = 0;
-    this.seen = this.readSeen();
-    this.scroll = ScrollHandle.new();
+    this.scroll = end();
+    this.screenScroll = end();
     this.composer = TextareaState.new({ placeholder: "Write a message", rows: 3 });
     this.composer.on("change", (_e, cx) => {
       if (this.selected) this.drafts.set(keyOf(this.selected), this.composer.value());
       cx.notify();
     });
     this.composer.on("submit", (e, cx) => { if (e.secondary) this.submit(cx); });
-    this.newId = InputState.new({ placeholder: "ada" });
+    this.newId = InputState.new({ placeholder: "Letters, digits, - and _" });
     this.newModel = InputState.new({ placeholder: "The harness's default" });
     for (const input of [this.newId, this.newModel]) {
       input.on("change", (_e, cx) => cx.notify());
@@ -77,10 +89,11 @@ export default class Bots extends View {
       try {
         if (all) await this.overview();
         await this.converse();
+        if (this.seen()) this.noteSeen();
         // Not under the person's hands.
         if (all && this.page && !this.page.editing) await this.page.load();
       } finally {
-        this.ticking = false;
+        this.ticking = this.drawn = false;
         cx.notify();
       }
     });
@@ -115,7 +128,7 @@ export default class Bots extends View {
       return;
     }
     if (this.selected && !this.item(this.selected)) this.select(null);
-    this.noteSeen();
+    this.noteSeen({ looked: true });
   }
 
   async converse() {
@@ -138,49 +151,40 @@ export default class Bots extends View {
     const terminal = this.peeking && at.kind === "bot" ? this.terminal(at.id)?.address : null;
     if (terminal) {
       const read = await hc(["read", terminal, "--lines", "40"]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
-      screen = read.code === 0 ? read.stdout.trimEnd() : `Couldn't read ${terminal}: ${(read.stderr ?? "").trim()}`;
+      screen = read.code === 0 ? squeeze(read.stdout) : `Couldn't read ${terminal}: ${(read.stderr ?? "").trim()}`;
     }
     // Another one was chosen, or asked for again, meanwhile.
     if (mine !== this.asked) return;
     this.logError = error;
     this.screen = screen;
+    if (screen !== null) follow(this.screenScroll, screen.split("\n").length - 1);
     if (!log) return;
-    const follow = !this.log || (log.items.length !== this.log.items.length && this.atEnd());
     this.log = log;
-    if (follow && log.items.length) this.scroll.scroll_to_item(log.items.length - 1);
-  }
-
-  atEnd() {
-    return this.scroll.offset().y + this.scroll.viewport_size().height >= this.scroll.content_size().height - 1;
+    follow(this.scroll, log.items.length);
   }
 
   item(at) {
     return (at.kind === "bot" ? this.bots : this.rooms).find((x) => x.id === at.id) ?? null;
   }
 
-  readSeen() {
-    try {
-      const seen = JSON.parse(localStorage.getItem("seen") ?? "null");
-      return seen && typeof seen === "object" && !Array.isArray(seen) ? seen : null;
-    } catch {
-      return null;
-    }
+  /** The message counts seen, kept for every view of this mod; null before the first look. */
+  seen() {
+    const seen = shared("bots.seen");
+    return seen && typeof seen === "object" && !Array.isArray(seen) ? seen : null;
   }
 
   /** Keeps the counts of what is there: all of it the first time, then what is shown. */
-  noteSeen() {
-    const next = {};
+  noteSeen({ shows = this.drawn, looked = false } = {}) {
+    const seen = this.seen(), next = looked ? {} : { ...seen };
     for (const [kind, list] of [["bot", this.bots], ["room", this.rooms]]) {
       for (const { id, message_count = 0 } of list) {
-        const key = `${kind}:${id}`;
-        const shown = this.selected && keyOf(this.selected) === key;
-        // Fewer than seen: a new one took the id.
-        next[key] = !this.seen || shown ? message_count : Math.min(this.seen[key] ?? 0, message_count);
+        const key = `${kind}:${id}`, was = seen?.[key] ?? 0;
+        const shown = !seen || (shows && this.selected && keyOf(this.selected) === key);
+        // Fewer than seen: a new one took the id, or another view looked later.
+        next[key] = looked ? (shown ? message_count : Math.min(was, message_count)) : shown ? Math.max(was, message_count) : was;
       }
     }
-    const changed = JSON.stringify(next) !== JSON.stringify(this.seen);
-    this.seen = next;
-    if (changed) localStorage.setItem("seen", JSON.stringify(next));
+    if (JSON.stringify(next) !== JSON.stringify(seen)) setShared("bots.seen", next);
   }
 
   labelled(label, id) {
@@ -229,11 +233,12 @@ export default class Bots extends View {
     this.logError = null;
     this.screen = null;
     this.peeking = false;
+    Object.assign(this.scroll, { height: null, on: true });
     this.notice = null;
     this.limit = PAGE;
     this.composer.set_value(at ? this.drafts.get(keyOf(at)) ?? "" : "");
     this.page = null;
-    if (at && this.seen) this.noteSeen();
+    if (at && this.seen()) this.noteSeen({ shows: true });
   }
 
   /** One of a bot's pages, or null for its chat. */
@@ -416,7 +421,7 @@ export default class Bots extends View {
 
   row(t, at, name, extra, right) {
     const on = this.selected && keyOf(this.selected) === keyOf(at);
-    const fresh = on ? 0 : unread(this.item(at)?.message_count, this.seen?.[keyOf(at)]);
+    const fresh = on ? 0 : unread(this.item(at)?.message_count, this.seen()?.[keyOf(at)]);
     return h_flex().id(`bots-${keyOf(at)}`).flex_none().mx(6).px(8).py(6).gap(8).items_center().rounded(7).cursor_pointer()
       .when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.show(at, cx))
       .child(extra)
@@ -455,6 +460,9 @@ export default class Bots extends View {
       div().truncate().text_size(11).text_color(t.dim).child(room.members.length ? room.members.join(", ") : "nobody yet"));
   }
 
+  /** In the dialog, whose corners are round: what is drawn into them must be too. */
+  floating() { return Boolean(props()?.overlay); }
+
   list(t) {
     const heading = (text, kind) => h_flex().flex_none().pl(14).pr(8).pt(12).pb(4).items_center()
       .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child(text))
@@ -465,6 +473,7 @@ export default class Bots extends View {
     const loading = this.daemon.state === "loading";
     const banner = this.banner(t);
     return v_flex().id("bots-list").size_full().min_h(0).overflow_y_scroll().bg(t.chrome).pb(8)
+      .when(this.floating(), (el) => this.narrow() ? el.rounded(8) : el.rounded_l(8))
       .when(Boolean(banner), (el) => el.child(banner))
       .child(heading("Bots", "bot"))
       .children(this.bots.length ? this.bots.flatMap((bot) => [this.botRow(t, bot), ...this.tasks.filter((task) => task.bot === bot.id).map((task) => this.taskRow(t, task))]) : [empty(loading ? "Looking…" : "No bots yet")])
@@ -493,7 +502,7 @@ export default class Bots extends View {
     const font = settings()?.font_family;
     return v_flex().px(10).py(8).border_t(1).border_color(t.border).text_size(11.5).text_color(t.muted)
       .when(typeof font === "string", (el) => el.font_family(font))
-      .children(text.split("\n").map((line) => div().min_h(15).child(line)));
+      .children(text.split("\n").map((line) => div().flex_none().min_h(15).child(line)));
   }
 
   bubble(t, id, { from, who, note, at, text, foot }) {
@@ -561,6 +570,7 @@ export default class Bots extends View {
       this.button(t, "bots-peek", this.peeking ? "Hide screen" : "Peek", (_e, cx) => {
         this.peeking = !this.peeking;
         this.screen = null;
+        Object.assign(this.screenScroll, { height: null, on: true });
         cx.notify();
         cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
       }),
@@ -636,12 +646,14 @@ export default class Bots extends View {
           this.limit += PAGE;
           cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
         }))))
-      .child(v_flex().id(`bots-log-${keyOf(at)}`).flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll).p(12).gap(8)
+      .child(v_flex().id(`bots-log-${keyOf(at)}`).flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll.handle).pt(12).px(12).gap(8)
         .children(messages.map((m) => isRoom ? this.roomMessage(t, m, room) : this.botMessage(t, m)))
-        .when(Boolean(hint), (el) => el.child(div().text_size(12.5).text_color(t.dim).child(hint))))
+        .when(Boolean(hint), (el) => el.child(div().text_size(12.5).text_color(t.dim).child(hint)))
+        // What following scrolls to: a last message taller than the chat has no one place of its own.
+        .child(div().flex_none().h(4)))
       .when(Boolean(this.logError), (el) => el.child(div().flex_none().px(12).py(6).text_size(12).text_color(t.blocked).child(`Couldn't load the messages: ${this.logError}`)))
-      .when(!isRoom && this.peeking, (el) => el.child(v_flex().id("bots-screen").flex_none().mx(12).mb(8).max_h(260).overflow_y_scroll()
-        .rounded(8).border_1().border_color(t.border).bg(t.background).child(this.lines(t, this.screen ?? "Reading its screen…"))))
+      .when(!isRoom && this.peeking, (el) => el.child(this.lines(t, this.screen ?? "Reading its screen…").id("bots-screen").flex_none().mx(12).mb(8).max_h(260)
+        .overflow_y_scroll().track_scroll(this.screenScroll.handle).rounded(8).border_1().bg(t.background)))
       .when(!isRoom && this.status(at.id) === "blocked", (el) => el.child(this.approval(t, item)))
       .child(this.noticeView(t))
       .child(this.composerView(t, room));
@@ -696,10 +708,12 @@ export default class Bots extends View {
   }
 
   render() {
+    this.drawn = true; // not in a tab that isn't shown
     const t = theme();
     const narrow = this.narrow(), inside = Boolean(this.selected || this.form);
     const main = () => this.form ? this.formView(t) : this.selected ? this.chat(t) : this.nothing(t, "Choose a bot or a room, or make one with +.");
     return h_flex().id("bots").size_full().min_h(0).items_start().bg(t.surface).text_color(t.foreground)
+      .when(this.floating(), (el) => el.rounded(8))
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .when(!narrow || !inside, (el) => el.child(narrow
         ? div().size_full().child(this.list(t))
