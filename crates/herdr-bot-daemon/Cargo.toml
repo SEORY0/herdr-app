@@ -1,6 +1,6 @@
 [package]
 name = "herdr-bot-daemon"
-description = "Persistent bot daemon for the Herdr app fork: registry paths, local IPC, and a herdr-botd CLI."
+description = "Persistent bot daemon for the Herdr app fork: registry, delivery queue, local IPC, and a herdr-botd CLI."
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -20,6 +20,9 @@ serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

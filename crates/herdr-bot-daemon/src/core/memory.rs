@@ -1,0 +1,112 @@
+//! A core in memory, for tests.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+
+use super::{CoreClient, CoreError, CoreInfo, Launch, Status, Terminal};
+
+#[derive(Default)]
+pub struct MemoryCore {
+    state: Mutex<MemoryState>,
+}
+
+#[derive(Default)]
+pub struct MemoryState {
+    pub terminals: BTreeMap<String, MemoryTerminal>,
+    pub started: usize,
+    /// Every call fails as it does without hc.
+    pub down: bool,
+    /// Errors for the next sends, first one first.
+    pub send_errors: Vec<CoreError>,
+    pub start_error: Option<CoreError>,
+}
+
+pub struct MemoryTerminal {
+    pub launch: Launch,
+    pub status: Status,
+    pub received: Vec<String>,
+}
+
+impl MemoryCore {
+    pub fn state(&self) -> MutexGuard<'_, MemoryState> {
+        self.state.lock().unwrap()
+    }
+
+    pub fn set_status(&self, address: &str, status: Status) {
+        self.state().terminals.get_mut(address).unwrap().status = status;
+    }
+
+    pub fn received(&self, address: &str) -> Vec<String> {
+        self.state().terminals[address].received.clone()
+    }
+
+    fn up(&self) -> Result<MutexGuard<'_, MemoryState>, CoreError> {
+        let state = self.state();
+        if state.down {
+            return Err(CoreError::Unavailable("core is down".into()));
+        }
+        Ok(state)
+    }
+}
+
+impl CoreClient for MemoryCore {
+    fn probe(&self) -> Result<CoreInfo, CoreError> {
+        self.up().map(|_| CoreInfo {
+            hc: PathBuf::from("memory"),
+            version: "hc 0.0.0".into(),
+        })
+    }
+
+    fn find(&self, label: &str, value: &str) -> Result<Option<Terminal>, CoreError> {
+        let state = self.up()?;
+        let mut terminals = state.terminals.iter();
+        let found = terminals
+            .find(|(_, t)| t.launch.labels.get(label).is_some_and(|v| v == value))
+            .map(|(address, t)| Terminal {
+                address: address.clone(),
+                status: t.status,
+            });
+        Ok(found)
+    }
+
+    /// The program reports nothing until a test says so.
+    fn start(&self, launch: &Launch) -> Result<String, CoreError> {
+        let mut state = self.up()?;
+        if let Some(error) = state.start_error.clone() {
+            return Err(error);
+        }
+        state.started += 1;
+        let address = format!("t{}", state.started);
+        let terminal = MemoryTerminal {
+            launch: launch.clone(),
+            status: Status::Unknown,
+            received: Vec::new(),
+        };
+        state.terminals.insert(address.clone(), terminal);
+        Ok(address)
+    }
+
+    /// A prompt starts a turn, as an agent's would.
+    fn send(&self, terminal: &Terminal, text: &str) -> Result<(), CoreError> {
+        let mut state = self.up()?;
+        if !state.send_errors.is_empty() {
+            return Err(state.send_errors.remove(0));
+        }
+        let target = state
+            .terminals
+            .get_mut(&terminal.address)
+            .ok_or_else(|| CoreError::NotReady("no such terminal".into()))?;
+        if !target.status.ready() {
+            return Err(CoreError::NotReady("busy".into()));
+        }
+        target.received.push(text.to_owned());
+        target.status = Status::Working;
+        Ok(())
+    }
+
+    fn kill(&self, address: &str) -> Result<(), CoreError> {
+        self.up()?.terminals.remove(address);
+        Ok(())
+    }
+}

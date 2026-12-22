@@ -1,38 +1,92 @@
-//! Per-bot `bot.json` manifest.
+//! Per-bot `bot.json`: a versioned schema that still reads Phase 0 manifests.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use crate::files::write_atomic;
 use crate::paths::{BotPaths, validate_bot_id};
 
-/// On-disk identity for one bot. Later phases add model, room, and channel fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BotManifest {
+/// The `bot.json` schema this build writes. Phase 0 files carry no version and read as 0.
+pub const CONFIG_VERSION: u32 = 1;
+pub const DEFAULT_HARNESS: &str = "claude";
+/// Labels the daemon sets on a bot's terminal itself.
+pub const RESERVED_LABELS: [&str; 2] = [crate::core::BOT_LABEL, crate::core::SEEN_LABEL];
+
+/// On-disk identity and launch settings for one bot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotConfig {
+    #[serde(default)]
+    pub version: u32,
     pub id: String,
     pub name: String,
+    /// `claude`, `codex`, or any name when `command` says what to run.
+    #[serde(default = "default_harness")]
+    pub harness: String,
+    /// The program and its arguments, used exactly as given instead of the harness's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Where the harness starts; the bot's own directory when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<PathBuf>,
+    /// Extra labels for the bot's terminal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// Fields this build doesn't know, kept when the file is rewritten.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
-impl BotManifest {
+/// The Phase 0 name for [`BotConfig`].
+pub type BotManifest = BotConfig;
+
+fn default_harness() -> String {
+    DEFAULT_HARNESS.into()
+}
+
+impl BotConfig {
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> io::Result<Self> {
-        let id = id.into();
-        validate_bot_id(&id)?;
-        Ok(Self {
-            id,
+        let config = Self {
+            version: CONFIG_VERSION,
+            id: id.into(),
             name: name.into(),
+            harness: default_harness(),
+            command: None,
+            model: None,
+            working_directory: None,
+            labels: BTreeMap::new(),
             created_at: None,
-        })
+            updated_at: None,
+            extra: Map::new(),
+        };
+        validate_bot_id(&config.id)?;
+        Ok(config)
     }
 
+    /// Reads any version up to this build's and upgrades it in memory; the file
+    /// changes on the next save.
     pub fn load(path: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(path)?;
-        let manifest: Self = serde_json::from_str(&text)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        validate_bot_id(&manifest.id)?;
-        Ok(manifest)
+        let mut config: Self = serde_json::from_str(&text).map_err(invalid_data)?;
+        if config.version > CONFIG_VERSION {
+            return Err(invalid_data(format!(
+                "{} has version {}; this herdr-botd reads up to {CONFIG_VERSION}",
+                path.display(),
+                config.version
+            )));
+        }
+        validate_bot_id(&config.id)?;
+        config.version = CONFIG_VERSION;
+        Ok(config)
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -40,22 +94,87 @@ impl BotManifest {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut text = serde_json::to_string_pretty(self)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let mut text = serde_json::to_string_pretty(self).map_err(invalid_data)?;
         text.push('\n');
-        fs::write(path, text)
+        write_atomic(path, text.as_bytes())
     }
 
     pub fn write_into(&self, paths: &BotPaths) -> io::Result<()> {
         if paths.id != self.id {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "manifest id does not match bot directory",
-            ));
+            return Err(invalid("manifest id does not match bot directory"));
         }
         paths.ensure_layout()?;
         self.save(&paths.manifest)
     }
+
+    /// Whether the settings make sense together, before they are written.
+    pub fn validate(&self) -> io::Result<()> {
+        validate_bot_id(&self.id)?;
+        if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
+            return Err(invalid("a bot needs a name of printable text"));
+        }
+        let program = self.command.as_ref().map(|command| command.first());
+        if program.is_some_and(|program| program.is_none_or(|program| program.is_empty())) {
+            return Err(invalid("command needs a program"));
+        }
+        if self.command.is_none() && harness_argv(&self.harness).is_none() {
+            return Err(invalid(format!(
+                "unknown harness {:?}: use claude or codex, or give a command",
+                self.harness
+            )));
+        }
+        let dir = self.working_directory.as_ref();
+        if let Some(dir) = dir.filter(|dir| !dir.is_absolute()) {
+            return Err(invalid(format!(
+                "working directory {} is not absolute",
+                dir.display()
+            )));
+        }
+        for (key, value) in &self.labels {
+            if key.is_empty() || key.contains('=') || key.chars().any(char::is_control) {
+                return Err(invalid(format!("invalid label name {key:?}")));
+            }
+            if value.is_empty() || value.chars().any(char::is_control) {
+                return Err(invalid(format!("invalid value for label {key:?}")));
+            }
+            if RESERVED_LABELS.contains(&key.as_str()) {
+                return Err(invalid(format!("label {key} belongs to the daemon")));
+            }
+        }
+        Ok(())
+    }
+
+    /// What to run in the bot's terminal. A custom `command` is used as is, so
+    /// `model` only reaches the harnesses whose flags are known.
+    pub fn argv(&self) -> io::Result<Vec<String>> {
+        if let Some(command) = &self.command {
+            return Ok(command.clone());
+        }
+        let mut argv = harness_argv(&self.harness)
+            .ok_or_else(|| invalid(format!("unknown harness {:?}", self.harness)))?;
+        if let Some(model) = &self.model {
+            argv.extend(["--model".into(), model.clone()]);
+        }
+        Ok(argv)
+    }
+}
+
+/// The same commands as the desktop app's `defaults/programs.json`.
+fn harness_argv(harness: &str) -> Option<Vec<String>> {
+    let argv: &[&str] = match harness {
+        "claude" => &["claude"],
+        "codex" => &["codex", "--no-daemon"],
+        _ => return None,
+    };
+    Some(argv.iter().map(|arg| arg.to_string()).collect())
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn invalid_data(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
 #[cfg(test)]
@@ -64,29 +183,89 @@ mod tests {
     use crate::paths::BotHome;
 
     #[test]
-    fn manifest_round_trips_json() {
-        let manifest = BotManifest {
-            id: "demo".into(),
-            name: "Demo".into(),
-            created_at: Some("2026-12-22T00:00:00Z".into()),
-        };
-        let json = serde_json::to_string(&manifest).unwrap();
-        let loaded: BotManifest = serde_json::from_str(&json).unwrap();
-        assert_eq!(loaded, manifest);
-        let minimal: BotManifest = serde_json::from_str(r#"{"id":"demo","name":"Demo"}"#).unwrap();
-        assert_eq!(minimal.created_at, None);
+    fn config_round_trips_json() {
+        let mut config = BotConfig::new("demo", "Demo").unwrap();
+        config.harness = "codex".into();
+        config.model = Some("gpt".into());
+        config.labels.insert("team".into(), "core".into());
+        config.created_at = Some("2026-12-22T00:00:00.000Z".into());
+        let json = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<BotConfig>(&json).unwrap(), config);
     }
 
     #[test]
     fn manifest_save_and_load_from_bot_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let home = BotHome::from_vars(Some(tmp.path().to_path_buf()), None, None, None).unwrap();
-        home.ensure().unwrap();
         let paths = home.bot("demo").unwrap();
         let manifest = BotManifest::new("demo", "Demo Bot").unwrap();
         manifest.write_into(&paths).unwrap();
-        let loaded = BotManifest::load(&paths.manifest).unwrap();
-        assert_eq!(loaded, manifest);
+        assert_eq!(BotManifest::load(&paths.manifest).unwrap(), manifest);
         assert!(paths.skills.is_dir());
+    }
+
+    #[test]
+    fn phase_0_files_load_with_defaults_and_unknown_fields_survive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bot.json");
+        fs::write(
+            &path,
+            r#"{"id":"demo","name":"Demo","created_at":"2026-12-22T00:00:00Z","room":"lobby"}"#,
+        )
+        .unwrap();
+        let config = BotConfig::load(&path).unwrap();
+        assert_eq!(config.version, CONFIG_VERSION);
+        assert_eq!(config.harness, DEFAULT_HARNESS);
+        assert_eq!(config.created_at.as_deref(), Some("2026-12-22T00:00:00Z"));
+        config.validate().unwrap();
+        config.save(&path).unwrap();
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["version"], CONFIG_VERSION);
+        assert_eq!(saved["room"], "lobby");
+    }
+
+    #[test]
+    fn newer_versions_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bot.json");
+        fs::write(&path, r#"{"version":99,"id":"demo","name":"Demo"}"#).unwrap();
+        let error = BotConfig::load(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("version 99"), "{error}");
+    }
+
+    #[test]
+    fn argv_follows_the_harness_unless_a_command_is_given() {
+        let mut config = BotConfig::new("demo", "Demo").unwrap();
+        config.model = Some("opus".into());
+        assert_eq!(config.argv().unwrap(), ["claude", "--model", "opus"]);
+        config.harness = "codex".into();
+        assert_eq!(
+            config.argv().unwrap(),
+            ["codex", "--no-daemon", "--model", "opus"]
+        );
+        config.harness = "mine".into();
+        assert!(config.validate().is_err());
+        config.command = Some(vec!["my-agent".into(), "--fast".into()]);
+        config.validate().unwrap();
+        assert_eq!(config.argv().unwrap(), ["my-agent", "--fast"]);
+    }
+
+    #[test]
+    fn bad_settings_are_rejected() {
+        let good = BotConfig::new("demo", "Demo").unwrap();
+        let bad: [fn(&mut BotConfig); 6] = [
+            |c| c.name = " ".into(),
+            |c| c.command = Some(vec![]),
+            |c| c.working_directory = Some("relative/dir".into()),
+            |c| drop(c.labels.insert("herdr.bot".into(), "other".into())),
+            |c| drop(c.labels.insert("a=b".into(), "c".into())),
+            |c| drop(c.labels.insert("a".into(), "".into())),
+        ];
+        for (i, change) in bad.iter().enumerate() {
+            let mut config = good.clone();
+            change(&mut config);
+            assert!(config.validate().is_err(), "case {i}");
+        }
     }
 }
