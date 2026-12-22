@@ -30,6 +30,8 @@ const CLEAN_MS: u64 = 5_000;
 const CLEAN_ANYWAY_MS: u64 = 60_000;
 /// Of a report, in the message to the bot; `task show` has all of it.
 const MAX_REPORT_BYTES: usize = 16_000;
+/// Core may quote a whole screen.
+const MAX_ERROR_BYTES: usize = 1_000;
 const DEFAULT_TASKS: usize = 50;
 
 impl Service {
@@ -209,7 +211,7 @@ impl Service {
 
     /// Ends every subagent of a bot that is being deleted.
     pub(super) fn end_subagents(&self, bot: &str) {
-        let open: Vec<_> = self.store().tasks.of(bot).filter(|t| t.state.open() || !t.cleaned).map(|t| t.id.clone()).collect();
+        let open: Vec<_> = self.store().tasks.of(bot).filter(|t| t.state.open() || !t.cleaned || t.keep_open).map(|t| t.id.clone()).collect();
         for id in open {
             // Without core there is nothing to end, and the bot goes either way.
             let _ = self.finish(&id, TaskState::Stopped, None, Some("its bot was deleted".into()), false);
@@ -244,7 +246,7 @@ impl Service {
         store.tasks.change(id, now, |t| {
             t.state = state;
             t.report = report;
-            t.error = error;
+            t.error = error.map(|error| clip(error, MAX_ERROR_BYTES));
             t.tell = tell && t.run.is_none();
         })?;
         self.tell_owner(&mut store, id)?;
@@ -397,7 +399,11 @@ impl Service {
         self.store().tasks.change(&task.id, self.now(), |t| t.attempts += 1)?;
         let started = self.core.start(&launch);
         let mut store = self.store();
-        let task = store.tasks.get(&task.id)?.clone();
+        let Some(task) = store.tasks.find(&task.id).cloned() else {
+            // Its bot was deleted meanwhile, and nothing else knows of the terminal.
+            drop(store);
+            return started.and_then(|address| self.core.kill(&address)).map_err(ServiceError::from);
+        };
         match started {
             Ok(address) => {
                 store.tasks.change(&task.id, self.now(), |t| {
@@ -412,7 +418,7 @@ impl Service {
                 Ok(())
             }
             Err(CoreError::Failed(error)) => {
-                store.tasks.change(&task.id, self.now(), |t| t.error = Some(error))?;
+                store.tasks.change(&task.id, self.now(), |t| t.error = Some(clip(error, MAX_ERROR_BYTES)))?;
                 Ok(())
             }
             Err(e) => {
@@ -484,6 +490,14 @@ fn task_json(task: &Task) -> Reply {
         json.as_object_mut().map(|json| json.remove(key));
     }
     Ok(json)
+}
+
+fn clip(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        text.truncate(text.floor_char_boundary(max));
+        text.push('…');
+    }
+    text
 }
 
 /// What the subagent reads.

@@ -269,7 +269,10 @@ impl Service {
                 service.route(&mut store, &room, &message, &bot)?;
             }
             for task in subagents::untold(&store) {
-                service.tell_owner(&mut store, &task)?;
+                // One message that cannot be made is no reason not to start.
+                if let Err(e) = service.tell_owner(&mut store, &task) {
+                    eprintln!("herdr-botd: subagent {task}: {}", e.message);
+                }
             }
         }
         Ok(service)

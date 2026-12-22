@@ -761,7 +761,7 @@ impl Service {
         let wait = (RETRY_BASE_MS << (run.attempt - 1).min(8)).min(RETRY_MAX_MS);
         let at = self.now() + wait;
         self.change_open(run, |run| {
-            run.error = Some(error.to_owned());
+            run.error = Some(clip(error, 1_000));
             if again {
                 run.state = RunState::Due;
                 run.attempt += 1;

@@ -499,12 +499,12 @@ export default class Bots extends View {
       .children(text.split("\n").map((line) => div().min_h(15).child(line)));
   }
 
-  bubble(t, id, { from, note, at, text, foot }) {
+  bubble(t, id, { from, who, note, at, text, foot }) {
     const mine = from === "user";
     return v_flex().id(`bots-msg-${id}`).flex_none().when(mine, (el) => el.ml(36)).when(!mine, (el) => el.mr(36))
       .p(10).gap(6).rounded(10).bg(mine ? t.raised : t.background).border_1().border_color(t.border)
       .child(h_flex().gap(7).items_center()
-        .child(div().flex_none().text_size(12).font_semibold().text_color(mine ? t.foreground : t.accent).child(mine ? "You" : from.startsWith("s-") ? "Subagent" : from.startsWith("r-") ? "Routine" : `@${from}`))
+        .child(div().flex_none().text_size(12).font_semibold().text_color(mine ? t.foreground : t.accent).child(mine ? "You" : who ?? `@${from}`))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(note ?? ""))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(clock(at))))
       .children(this.body(t, id, text))
@@ -529,7 +529,7 @@ export default class Bots extends View {
     const detail = m.steps.map((s) => div().pl(16).text_size(11).text_color(t.dim)
       .child(`${clock(s.at)}  ${STEPS[s.event] ?? s.event}${s.error ? `: ${s.error}` : ""}`));
     return this.bubble(t, m.id, {
-      from: m.from, at: m.at, text: m.text,
+      from: m.from, who: { task: "Subagent", routine: "Routine" }[m.kind], at: m.at, text: m.text,
       note: m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : m.title ?? "",
       // What became of a message it wrote is in the other bot's log.
       foot: m.outgoing ? [] : [state, ...(open ? detail : [])],

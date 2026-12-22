@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use crate::config::BotConfig;
 use crate::files::{sync_dir, write_atomic};
+use crate::mentions;
 use crate::paths::{BotHome, validate_bot_id};
 use crate::time;
 
@@ -63,6 +64,10 @@ pub fn list(home: &BotHome) -> io::Result<(Vec<BotConfig>, Vec<Problem>)> {
 /// Writes a new bot. Files already in its directory are kept.
 pub fn create(home: &BotHome, mut config: BotConfig, now: u64) -> io::Result<BotConfig> {
     config.validate()?;
+    if [mentions::USER, mentions::EVERYONE].contains(&config.id.as_str()) {
+        // Its messages would pass for the person's.
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("a bot cannot be called {:?}", config.id)));
+    }
     if exists(home, &config.id)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,

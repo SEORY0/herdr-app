@@ -424,7 +424,7 @@ const page = {
   "memory show": ok({ text: "- Likes tea\n", limit_bytes: 12000, held: false }),
   "skill list": ok({ skills: [{ name: "diff", description: "Read a diff" }], held: ["odd"], problems: [{ id: "Bad", error: "invalid skill name" }] }),
   // Older than what the history shows, and still waiting.
-  "change list": (args: string[]) => ok({ changes: args.includes("--pending") ? [{ id: "c-2", state: "pending" }] : [{ id: "c-3", state: "pending", subject: "memory", from: "ada" }, { id: "c-1", state: "applied", subject: "memory", from: "user", updated_at: "2026-01-01T00:00:00Z" }] }),
+  "change list": (args: string[]) => ok({ changes: args.includes("--pending") ? [{ id: "c-2", state: "pending" }] : [{ id: "c-3", state: "pending", subject: "memory", from: "ada" }, { id: "c-1", state: "applied", subject: "memory", from: "[user]", updated_at: "2026-01-01T00:00:00Z" }] }),
   "change show": ok({ change: { id: "c-2", state: "pending", subject: "memory", from: "ada", append: "Uses just", before: "- Likes tea\n", after: "- Likes tea\n- Uses just\n", findings: [{ risk: "injection", rule: "new_identity", line: 1 }] } }),
 };
 
@@ -522,6 +522,9 @@ test("a subagent's report is in the chat in its own words", async () => {
   const s = await open({ props: { bot: "ada" }, answers: { history: ok({ entries }) } });
   expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toStartWith("Subagent Logs");
   expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toContain("**Failed**: gone");
+  const dm = [{ ...entries[0], message: { ...entries[0].message, kind: "dm", text: "hi" } }];
+  const other = await open({ props: { bot: "ada" }, answers: { history: ok({ entries: dm }) } });
+  expect(textOf(find(other.draw(), "bots-msg-in-m1"))).toStartWith("@s-1");
   expect((transcript as any).fromTask({ kind: "task", text: "odd" })).toEqual({ title: "", text: "odd" });
 });
 

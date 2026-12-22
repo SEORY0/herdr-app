@@ -207,6 +207,14 @@ fn after_enough_turns_the_bot_is_asked_once_what_to_remember() {
 }
 
 #[test]
+fn no_bot_can_pass_for_the_person() {
+    let rig = Rig::new();
+    for id in ["user", "everyone"] {
+        assert_eq!(rig.ask("bot.create", json!({"id": id})), Err("invalid".into()));
+    }
+}
+
+#[test]
 fn deleting_a_bot_forgets_its_history() {
     let rig = Rig::new();
     rig.bot("a", json!({}));

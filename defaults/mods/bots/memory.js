@@ -26,7 +26,7 @@ export const subjectName = (subject) => FILES[subject] ?? `the skill ${subject.r
 export const skillName = (text) => text.match(/^---\r?\n[\s\S]*?^name:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m)?.[1] ?? "";
 
 /** Who wants or made a change. */
-const whose = (change, bot) => change.from === "user" ? "You" : change.from === "file" ? "An edit outside Herdr" : bot.name;
+const whose = (change, bot) => change.from === "[user]" ? "You" : change.from === "[file]" ? "An edit outside Herdr" : bot.name;
 
 /** What a proposal looks like to the guard, in words. */
 export const warnings = (change) => [...new Set((change.findings ?? []).map((f) =>
@@ -153,7 +153,7 @@ export class MemoryPage {
 
   proposal(t, change) {
     const bot = this.host.item({ kind: "bot", id: this.id }) ?? { name: this.id };
-    const outside = change.from === "file", busy = this.host.doing.has(`change:${change.id}`);
+    const outside = change.from === "[file]", busy = this.host.doing.has(`change:${change.id}`);
     const act = (verb) => (_e, cx) => this.act(cx, `change:${change.id}`, "change", verb, this.id, change.id);
     const what = change.after === null ? "removes" : change.subject.startsWith("skill:") && change.before === null ? "adds" : "changes";
     const title = outside ? `An edit outside Herdr ${what} ${subjectName(change.subject)}` : `${bot.name} suggests this: it ${what} ${subjectName(change.subject)}`;

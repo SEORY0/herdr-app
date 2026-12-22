@@ -5,11 +5,10 @@ use serde_json::{Value, json};
 use std::io;
 
 use super::{HERDR, Params, Reply, Service, ServiceError, to_json};
-use crate::changes::{Change, ChangeState, Edit, MAX_MEMORY_BYTES, MAX_SOUL_BYTES, Subject};
+use crate::changes::{BY_USER, Change, ChangeState, Edit, MAX_MEMORY_BYTES, MAX_SOUL_BYTES, Subject};
 use crate::config::{BotConfig, MemoryUpdates};
 use crate::context::{self, Context};
 use crate::core::Terminal;
-use crate::mentions::USER;
 use crate::paths::BotHome;
 use crate::registry;
 use crate::shell::quoted;
@@ -97,7 +96,7 @@ impl Service {
     pub(super) fn page_write(&self, params: Params, subject: Subject) -> Reply {
         params.only(&["bot", "text", "summary", "caller"])?;
         self.person_only(&params)?;
-        self.change(&params, subject, Edit::Replace(params.text("text")?), USER)
+        self.change(&params, subject, Edit::Replace(params.text("text")?), BY_USER)
     }
 
     /// `text` replaces MEMORY.md, `add` puts one line at its end.
@@ -143,7 +142,7 @@ impl Service {
     pub(super) fn skill_write(&self, params: Params) -> Reply {
         params.only(&["bot", "name", "text", "summary", "caller"])?;
         self.person_only(&params)?;
-        self.change(&params, skill(&params.text("name")?)?, Edit::Replace(params.text("text")?), USER)
+        self.change(&params, skill(&params.text("name")?)?, Edit::Replace(params.text("text")?), BY_USER)
     }
 
     pub(super) fn skill_propose(&self, params: Params) -> Reply {
@@ -155,13 +154,13 @@ impl Service {
     pub(super) fn skill_delete(&self, params: Params) -> Reply {
         params.only(&["bot", "name", "caller"])?;
         self.person_only(&params)?;
-        self.change(&params, skill(&params.text("name")?)?, Edit::Remove, USER)
+        self.change(&params, skill(&params.text("name")?)?, Edit::Remove, BY_USER)
     }
 
     fn change(&self, params: &Params, subject: Subject, edit: Edit, from: &str) -> Reply {
         let bot = params.text("bot")?;
         let config = registry::load(&self.home, &bot)?;
-        if from != USER && config.memory_updates == MemoryUpdates::Off {
+        if from != BY_USER && config.memory_updates == MemoryUpdates::Off {
             return Err(ServiceError::new("not_allowed", format!("{bot:?} does not take proposals")));
         }
         let auto = config.memory_updates == MemoryUpdates::Auto;

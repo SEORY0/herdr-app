@@ -287,9 +287,79 @@ fn long_reports_fit_and_deleting_the_bot_ends_its_subagents() {
     rig.ok("task.report", json!({"id": id, "text": "\"\u{1}한".repeat(20_000)}));
     let told = rig.deliver("a", &bot);
     assert!(told.contains("The report is cut") && told.contains(&format!("task show {id}")));
+    // One kept open after its report goes too.
+    let kept = rig.job(json!({"bot": "a", "text": "Look", "keep_open": true}));
+    let kept_terminal = rig.under_way(&kept);
+    rig.ok("task.report", json!({"id": kept, "text": "Seen"}));
+    rig.step(&kept);
     let id = rig.job(json!({"bot": "a", "text": "Look"}));
     let terminal = rig.under_way(&id);
     rig.ok("bot.delete", json!({"id": "a"}));
-    assert!(!rig.core.state().terminals.contains_key(&terminal));
+    for address in [kept_terminal, terminal] {
+        assert!(!rig.core.state().terminals.contains_key(&address));
+    }
     assert_eq!(rig.ask("task.show", json!({"id": id})), Err("not_found".into()));
+}
+
+#[test]
+fn a_long_error_never_keeps_the_end_from_the_bot() {
+    let mut rig = Rig::new();
+    let bot = rig.bot("a", json!({}));
+    let id = rig.job(json!({"bot": "a", "text": "Look"}));
+    rig.step(&id);
+    let terminal = rig.task(&id)["terminal"].as_str().unwrap().to_owned();
+    rig.core.set_status(&terminal, Status::Idle);
+    rig.core.state().send_errors.push(CoreError::Failed("\u{1}".repeat(30_000)));
+    assert_eq!(rig.step(&id), "failed");
+    rig.restart();
+    assert!(rig.deliver("a", &bot).contains("\"state\": \"failed\""));
+}
+
+#[test]
+fn a_terminal_started_for_a_bot_deleted_meanwhile_is_ended() {
+    use herdr_bot_daemon::core::memory::MemoryCore;
+    use herdr_bot_daemon::core::{CoreClient, CoreInfo, Launch, Terminal, TerminalRecord};
+    use herdr_bot_daemon::{Request, Service};
+    use std::sync::{Arc, OnceLock, Weak};
+
+    /// Deletes the bot while its subagent is being started.
+    #[derive(Default)]
+    struct Deleting {
+        core: MemoryCore,
+        service: OnceLock<Weak<Service>>,
+    }
+    impl CoreClient for Deleting {
+        fn probe(&self) -> Result<CoreInfo, CoreError> {
+            self.core.probe()
+        }
+        fn find(&self, label: &str, value: &str) -> Result<Option<Terminal>, CoreError> {
+            self.core.find(label, value)
+        }
+        fn get(&self, address: &str) -> Result<Option<TerminalRecord>, CoreError> {
+            self.core.get(address)
+        }
+        fn start(&self, launch: &Launch) -> Result<String, CoreError> {
+            let service = self.service.get().unwrap().upgrade().unwrap();
+            assert!(service.handle(&Request::new("bot.delete").with("id", "a")).ok);
+            self.core.start(launch)
+        }
+        fn send(&self, terminal: &Terminal, text: &str) -> Result<(), CoreError> {
+            self.core.send(terminal, text)
+        }
+        fn kill(&self, address: &str) -> Result<(), CoreError> {
+            self.core.kill(address)
+        }
+    }
+
+    let rig = Rig::new();
+    let home = herdr_bot_daemon::BotHome::at(&rig.tmp.path().join("other")).unwrap();
+    let core = Arc::new(Deleting::default());
+    let service = Arc::new(Service::open(&home, core.clone(), rig.options()).unwrap());
+    core.service.set(Arc::downgrade(&service)).unwrap();
+    assert!(service.handle(&Request::new("bot.create").with("id", "a")).ok);
+    let started = service.handle(&Request::new("task.start").with("bot", "a").with("text", "Look"));
+    let id = started.body["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(service.tend(&id).unwrap_err().code, "not_found");
+    let state = core.core.state();
+    assert_eq!((state.started, state.terminals.len()), (1, 0));
 }
