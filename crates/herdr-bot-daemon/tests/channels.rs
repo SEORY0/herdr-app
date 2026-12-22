@@ -340,7 +340,7 @@ fn what_comes_of_a_post_while_the_system_shows_it_is_told_too() {
     rig.service().notify().unwrap();
     rig.service().notify().unwrap();
     rig.service().notify().unwrap();
-    assert_eq!(shown.lock().unwrap().len(), 2);
+    assert_eq!(*shown.lock().unwrap(), ["A message to eng waits for you", "A message to eng was not sent"]);
 }
 
 #[test]
@@ -378,6 +378,33 @@ fn sending_is_tried_again_only_when_nothing_was_posted() {
         rig.ok("channel.approve", json!({"id": id}));
     }
     assert_eq!(rig.send_out(&paper).len(), 2);
+}
+
+#[test]
+fn an_answer_is_not_lost_to_a_crash_or_a_full_list() {
+    let mut rig = Rig::new();
+    let a = rig.bot("a", json!({}));
+    rig.connect();
+    rig.link(json!({"bot": "a"}));
+    let paper = Paper::default();
+    // The daemon ended between the two logs: the bot's has no such message.
+    rig.take(said("1", "U1", "hi"));
+    rig.service = None;
+    std::fs::remove_file(rig.home().state_dir().join("messages/a.jsonl")).unwrap();
+    rig.service = Some(Arc::new(herdr_bot_daemon::Service::open(&rig.home(), rig.core.clone(), rig.options()).unwrap()));
+    rig.service().channel_tick().unwrap();
+    rig.take(said("1", "U1", "hi"));
+    rig.turn("a", &a, "Hello");
+    assert_eq!(rig.send_out(&paper), [(place(Some("1")), "Hello".into())]);
+    // Ten wait already, and this answer has to wait, too.
+    let ids: Vec<_> = (0..10).map(|n| rig.ok("channel.send", json!({"link": "eng", "bot": "a", "text": n.to_string()}))["message"]["id"].clone()).collect();
+    rig.take(said("2", "U1", "hi"));
+    rig.turn("a", &a, "password: hunter2hunter2");
+    let waiting = || rig.ok("channel.list", json!({}))["waiting"].as_array().unwrap().clone();
+    assert!(waiting().iter().all(|out| out["text"] != "password: hunter2hunter2"));
+    rig.ok("channel.reject", json!({"id": ids[0]}));
+    rig.service().channel_tick().unwrap();
+    assert!(waiting().iter().any(|out| out["text"] == "password: hunter2hunter2"));
 }
 
 #[test]

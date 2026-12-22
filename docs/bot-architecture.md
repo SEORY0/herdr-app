@@ -747,7 +747,7 @@ posted with who wrote it, and `@mentions` in it count; the hop and turn limits o
 | What the person sends | by itself |
 
 What waits is in the bot's chat and on the **Channels** page of the `bots` mod, with **Send** and **Don't send**, and in `channel outbox`. The person is
-notified once, as for routines. Ten messages of a bot can wait; an answer after that stays in the bot's own chat only.
+notified once, as for routines. Ten messages of a bot can wait. An answer after that is offered once there is room again, for a day.
 
 What goes out is written down before it is sent. If Slack says that it was not posted, it is tried again, after as long as Slack asks for. If
 nobody can tell whether it was posted (a timeout, or the daemon stopped meanwhile), it is not sent again by itself: it waits as `unsure`.

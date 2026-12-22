@@ -445,8 +445,10 @@ impl Service {
         let now = self.now();
         let state = store.get(bot, &received.id).map(|m| m.state);
         let answer = store.answer(bot, &received.id).cloned();
+        let late = now.saturating_sub(received.at_ms) > OPEN_MS;
         let Some(answer) = answer else {
-            let over = matches!(state, None | Some(State::Cancelled | State::Failed)) || now.saturating_sub(received.at_ms) > OPEN_MS;
+            // One that is not there may have been cut off by a crash: the messenger sends it again.
+            let over = late || matches!(state, Some(State::Cancelled | State::Failed));
             return if over { Ok(store.channels.close(&received.id, now)?) } else { Ok(()) };
         };
         let reason = if answer.failed {
@@ -465,8 +467,10 @@ impl Service {
             text: answer.text,
             reason,
         };
-        self.queue_out(store, new)?;
-        Ok(store.channels.close(&received.id, now)?)
+        match self.queue_out(store, new)? || late {
+            true => Ok(store.channels.close(&received.id, now)?),
+            false => Ok(()),
+        }
     }
 
     /// Only what members said in the turn that the message from outside began.
@@ -476,8 +480,9 @@ impl Service {
             return Ok(store.channels.close(&received.id, now)?);
         };
         let new: Vec<_> = messages.iter().filter(|m| m.turn_id == received.id && m.from != USER && m.seq > received.room_seq).cloned().collect();
-        let last = new.last().map(|m| m.seq);
+        let mut last = None;
         for message in new {
+            let seq = message.seq;
             let new = NewOutgoing {
                 key: Some(format!("room:{}", message.message_id)),
                 connection: connection.to_owned(),
@@ -487,7 +492,10 @@ impl Service {
                 text: format!("**{}:** {}", message.from, message.text),
                 bot: Some(message.from),
             };
-            self.queue_out(store, new)?;
+            if !self.queue_out(store, new)? {
+                break;
+            }
+            last = Some(seq);
         }
         let open = now.saturating_sub(received.at_ms) <= OPEN_MS;
         if last.is_some() || !open {
@@ -496,11 +504,11 @@ impl Service {
         Ok(())
     }
 
-    /// A bot that has too much waiting already loses this one, which its own chat still has.
-    fn queue_out(&self, store: &mut Store, new: NewOutgoing) -> Result<(), ServiceError> {
+    /// `false` while the bot has too much waiting already: it is tried again later.
+    fn queue_out(&self, store: &mut Store, new: NewOutgoing) -> Result<bool, ServiceError> {
         match store.channels.send(new, self.now()) {
-            Err(e) if e.kind() == io::ErrorKind::ResourceBusy => Ok(()),
-            done => Ok(done.map(drop)?),
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy => Ok(false),
+            done => Ok(done.map(|_| true)?),
         }
     }
 

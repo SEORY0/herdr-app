@@ -321,7 +321,8 @@ impl Service {
             let (title, text) = match notice["kind"].as_str() {
                 Some("proposed") => (format!("@{} suggests a routine", word("bot")), format!("{} ({})", word("name"), word("text"))),
                 Some("failed") => (format!("{} failed (@{})", word("name"), word("bot")), word("text")),
-                Some("outgoing") => (format!("A message to {} waits for you", word("name")), word("text")),
+                Some("outgoing") if notice["state"] == "waiting" => (format!("A message to {} waits for you", word("name")), word("text")),
+                Some("outgoing") => (format!("A message to {} was not sent", word("name")), word("text")),
                 _ => (format!("{} (@{})", word("name"), word("bot")), word("text")),
             };
             // First: the person may settle it while it is shown, and what comes of that is news again.
