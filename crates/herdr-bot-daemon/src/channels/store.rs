@@ -354,7 +354,7 @@ impl Channels {
         let waits = |o: &&Outgoing| o.link == name && !matches!(o.state, OutState::Sending | OutState::Sent | OutState::Rejected);
         for id in self.outgoing.values().filter(waits).map(|o| o.id.clone()).collect::<Vec<_>>() {
             self.change(&id, now, |out| {
-                out.error = Some(unlinked(out.state == OutState::Unsure));
+                out.error = Some(unlinked(out.state == OutState::Unsure || out.parts_sent > 0));
                 out.state = OutState::Rejected;
             })?;
         }
@@ -439,7 +439,7 @@ impl Channels {
     }
 }
 
-/// Why something does not go out any more. `posted`: it may have been, all the same.
+/// Why something does not go out any more. `posted`: it, or a part of it, may have been, all the same.
 pub fn unlinked(posted: bool) -> String {
     format!("the link was removed{}", if posted { "; it may have been posted before" } else { "" })
 }

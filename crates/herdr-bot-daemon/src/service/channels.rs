@@ -570,7 +570,7 @@ impl Service {
             store.channels.change(&out.id, now, |out| {
                 (out.state, out.error) = match result {
                     Ok(()) => (OutState::Sent, None),
-                    Err(error) if !linked => (OutState::Rejected, Some(unlinked(matches!(error, ChannelError::Unsure(_))))),
+                    Err(error) if !linked => (OutState::Rejected, Some(unlinked(matches!(error, ChannelError::Unsure(_)) || out.parts_sent > 0))),
                     Err(ChannelError::Later(error, after)) if out.attempts < MAX_ATTEMPTS => {
                         let wait = (RETRY_BASE_MS << out.attempts.min(10)).min(RETRY_MAX_MS);
                         out.next_attempt_ms = Some(now + after.unwrap_or(wait));

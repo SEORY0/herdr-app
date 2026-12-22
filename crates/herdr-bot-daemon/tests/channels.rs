@@ -248,7 +248,8 @@ fn what_is_on_its_way_when_its_link_goes_is_not_tried_again() {
     paper.errors.lock().unwrap().push(ChannelError::Unsure("no answer".into()));
     rig.send_out(&paper);
     rig.ok("channel.unlink", json!({"name": "eng"}));
-    assert!(rig.outbox()[0]["error"].as_str().unwrap().contains("may have been posted"));
+    let kept = rig.outbox().into_iter().find(|out| out["id"] == failed).unwrap();
+    assert!(kept["error"].as_str().unwrap().contains("may have been posted"));
     assert_eq!(rig.ask("channel.approve", json!({"id": failed})), Err("conflict".into()));
 }
 
