@@ -218,7 +218,7 @@ fn no_bot_can_pass_for_the_person() {
     std::fs::create_dir(made("user")).unwrap();
     let config = std::fs::read_to_string(made("a").join("bot.json")).unwrap();
     std::fs::write(made("user").join("bot.json"), config.replace("\"a\"", "\"user\"")).unwrap();
-    assert!(rig.ask("dm", json!({"from": "user", "to": "a", "text": "hi"})) == Err("bad_data".into()));
+    assert_eq!(rig.ask("dm", json!({"from": "user", "to": "a", "text": "hi"})), Err("invalid".into()));
     let list = rig.ok("bot.list", json!({}));
     assert_eq!(list["bots"].as_array().unwrap().len(), 1);
     assert_eq!(list["problems"][0]["id"], "user");
