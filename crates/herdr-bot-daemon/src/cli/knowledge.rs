@@ -35,7 +35,7 @@ pub(super) fn run(context: &mut Context, group: &str, action: &str, args: Vec<St
             context.show(&Request::new(format!("{group}.show")).with("bot", bot), |body| {
                 let mut text = word(&body["text"]);
                 if body["held"] == true {
-                    text.push_str("\n(held back: this edit waits for the person; see change list --pending)");
+                    text.push_str("\n(the file was edited since and that waits for the person: see change list --pending)");
                 }
                 or_else(vec![text].into_iter().filter(|t| !t.is_empty()).collect(), "(empty)")
             })

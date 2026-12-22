@@ -17,6 +17,9 @@ pub const CODEX: &str = "codex";
 /// A longer answer is cut: it has to fit in one request to the daemon.
 pub const MAX_REPLY_BYTES: usize = 100_000;
 
+/// What a chat shows when Codex says that the messages did not fit on a Windows command line.
+const OMITTED: &str = "(This answer was too long for Codex to pass on. It is in the bot's terminal.)";
+
 /// What a harness adds to its command line to report `bot`'s answers.
 /// `program` is this herdr-botd.
 pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> io::Result<Vec<String>> {
@@ -106,7 +109,8 @@ pub fn parse(harness: &str, input: &str) -> Result<Option<Reply>, String> {
         CODEX => (&input["last-assistant-message"], input["turn-id"].as_str()),
         _ => return Err(format!("unknown harness {harness:?}")),
     };
-    let text = clipped(text.as_str().unwrap_or_default());
+    let omitted = harness == CODEX && input["messages-omitted"] == true;
+    let text = clipped(text.as_str().unwrap_or(if omitted { OMITTED } else { "" }));
     let id = id.map(|id| format!("{harness}-{id}"));
     Ok((!text.is_empty()).then_some(Reply { text, id }))
 }
@@ -174,6 +178,8 @@ mod tests {
         assert_eq!(parse(CLAUDE, claude).unwrap(), Some(Reply { text: "Done.".into(), id: None }));
         let codex = r#"{"type":"agent-turn-complete","turn-id":"7","last-assistant-message":"Done."}"#;
         assert_eq!(parse(CODEX, codex).unwrap(), Some(Reply { text: "Done.".into(), id: Some("codex-7".into()) }));
+        let long = r#"{"type":"agent-turn-complete","turn-id":"8","last-assistant-message":null,"messages-omitted":true}"#;
+        assert_eq!(parse(CODEX, long).unwrap(), Some(Reply { text: OMITTED.into(), id: Some("codex-8".into()) }));
         for (harness, nothing) in [
             (CLAUDE, r#"{"last_assistant_message":""}"#),
             (CLAUDE, "{}"),

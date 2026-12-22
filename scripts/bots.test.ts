@@ -420,7 +420,8 @@ const page = {
   "soul show": ok({ text: "Be **kind**.", limit_bytes: 12000, held: false }),
   "memory show": ok({ text: "- Likes tea\n", limit_bytes: 12000, held: false }),
   "skill list": ok({ skills: [{ name: "diff", description: "Read a diff" }], held: ["odd"], problems: [{ id: "Bad", error: "invalid skill name" }] }),
-  "change list": ok({ changes: [{ id: "c-2", state: "pending", subject: "memory", from: "ada" }, { id: "c-1", state: "applied", subject: "memory", from: "user", updated_at: "2026-01-01T00:00:00Z" }] }),
+  // Older than what the history shows, and still waiting.
+  "change list": (args: string[]) => ok({ changes: args.includes("--pending") ? [{ id: "c-2", state: "pending" }] : [{ id: "c-3", state: "pending", subject: "memory", from: "ada" }, { id: "c-1", state: "applied", subject: "memory", from: "user", updated_at: "2026-01-01T00:00:00Z" }] }),
   "change show": ok({ change: { id: "c-2", state: "pending", subject: "memory", from: "ada", append: "Uses just", before: "- Likes tea\n", after: "- Likes tea\n- Uses just\n", findings: [{ risk: "injection", rule: "new_identity", line: 1 }] } }),
 };
 
@@ -463,6 +464,11 @@ test("persona, memory and skills are edited in place, and an edit survives a ref
 
   await s.click("bots-skill-diff");
   expect(s.text()).toContain("Look.");
+  await s.click("bots-edit-skill-diff");
+  s.view.page.area.set_value("---\nname: other\n---\n");
+  await s.click("bots-save");
+  expect(s.calls.findLast((c) => c[0] === "skill" && c[1] === "write")![3]).toBe("diff");
+  s.calls.length = 0;
   await s.click("bots-delete-skill-diff");
   expect(s.calls).toContainEqual(["skill", "delete", "ada", "diff"]);
   await s.click("bots-new-skill");

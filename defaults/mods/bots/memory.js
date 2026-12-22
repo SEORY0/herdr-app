@@ -39,7 +39,7 @@ export class MemoryPage {
     this.id = bot;
     this.data = null; // { soul, memory, skills, held, problems, pending, past }
     this.error = null;
-    this.editing = null; // { subject, was }
+    this.editing = null; // { subject, was, skill }: the skill that was opened, null for a new one
     this.open = new Set();
     this.texts = new Map(); // unfolded skills
     this.area = ui.TextareaState.new({ rows: 14 });
@@ -49,14 +49,12 @@ export class MemoryPage {
   async load() {
     const ask = (...args) => this.host.botd(args);
     try {
-      const [soul, memory, skills, { changes = [] }] = [
+      const [soul, memory, skills, waiting, { changes = [] }] = [
         await ask("soul", "show", this.id), await ask("memory", "show", this.id),
-        await ask("skill", "list", this.id), await ask("change", "list", this.id, "--limit", "60"),
+        await ask("skill", "list", this.id), await ask("change", "list", this.id, "--pending"), await ask("change", "list", this.id, "--limit", "60"),
       ];
       const pending = [];
-      for (const { id, state } of changes) {
-        if (state === "pending") pending.push((await ask("change", "show", this.id, id)).change);
-      }
+      for (const { id } of waiting.changes ?? []) pending.push((await ask("change", "show", this.id, id)).change);
       this.data = {
         soul, memory, skills: skills.skills ?? [], held: skills.held ?? [], problems: skills.problems ?? [],
         pending, past: changes.filter((c) => c.state !== "pending"),
@@ -76,19 +74,20 @@ export class MemoryPage {
     });
   }
 
-  edit(subject, text, cx) {
-    this.editing = { subject, was: text };
+  edit(subject, text, cx, skill = null) {
+    this.editing = { subject, was: text, skill };
     this.area.set_value(text);
     this.area.focus();
     cx.notify();
   }
 
   save(cx) {
-    const { subject } = this.editing, text = this.area.value();
+    const { subject, skill } = this.editing, text = this.area.value();
     // A lone "-" would mean standard input.
     const said = ["--", text === "-" ? "- " : text];
     if (TITLES[subject]) this.act(cx, `save:${subject}`, subject, "write", this.id, ...said);
-    else this.act(cx, "save:skill", "skill", "write", this.id, skillName(text) || "unnamed", ...said);
+    // Under the name it was opened by: with another one in the text, the daemon says why not.
+    else this.act(cx, "save:skill", "skill", "write", this.id, skill ?? (skillName(text) || "unnamed"), ...said);
   }
 
   unfold(name, cx) {
@@ -137,7 +136,7 @@ export class MemoryPage {
     return [
       this.heading(t, TITLES[subject], editing ? [] : [edit]),
       this.quiet(t, HINTS[subject]),
-      ...(held ? [this.ui.div().text_size(12).text_color(t.blocked).child("The bot does not see this edit until you accept it above.")] : []),
+      ...(held ? [this.ui.div().text_size(12).text_color(t.blocked).child("The file was edited outside Herdr. The bot is told this until you accept that above.")] : []),
       editing ? this.editor(t, `${FILES[subject]}, at most ${limit_bytes} bytes`) : body,
     ];
   }
@@ -178,7 +177,7 @@ export class MemoryPage {
       .when(open, (el) => el
         .child(this.host.lines(t, (text ?? "Loading…").trimEnd()))
         .child(h_flex().px(10).pb(10).gap(8)
-          .child(this.host.button(t, `bots-edit-skill-${name}`, "Edit", (_e, cx) => this.edit("skill", text ?? "", cx), { off: text === undefined }))
+          .child(this.host.button(t, `bots-edit-skill-${name}`, "Edit", (_e, cx) => this.edit("skill", text ?? "", cx, name), { off: text === undefined }))
           .child(this.host.button(t, `bots-delete-skill-${name}`, "Delete", (_e, cx) => this.act(cx, `delete:${name}`, "skill", "delete", this.id, name)))));
   }
 

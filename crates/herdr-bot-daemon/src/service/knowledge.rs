@@ -82,13 +82,13 @@ impl Service {
         Ok(answer)
     }
 
+    /// What the bot is told. An edit that is held back is in `change.show`.
     pub(super) fn page_show(&self, params: Params, subject: Subject) -> Reply {
         params.only(&["bot"])?;
         let bot = params.text("bot")?;
         registry::load(&self.home, &bot)?;
         let mut store = self.store();
-        let (_, held) = store.changes.trusted(&self.home, &bot, &subject, self.now())?;
-        let text = store.changes.read(&self.home, &bot, &subject, self.now())?;
+        let (text, held) = store.changes.trusted(&self.home, &bot, &subject, self.now())?;
         let limit = if subject == Subject::Soul { MAX_SOUL_BYTES } else { MAX_MEMORY_BYTES };
         Ok(json!({ "bot": bot, "text": text.unwrap_or_default(), "limit_bytes": limit, "held": held }))
     }

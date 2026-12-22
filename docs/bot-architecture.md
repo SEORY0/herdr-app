@@ -339,6 +339,8 @@ the daemon adds that to the bot's transcript as a `replied` entry. Nothing reads
 - A turn that a person interrupts reports nothing. One started in the terminal does, though its question is not in the chat.
 - A bot that was running before this needs `bot start <id> --restart`. So does one whose terminal core brought back with a shell.
 - Claude's `disableAllHooks`, or a policy that allows only managed hooks, turns this off.
+- Codex passes its report as an argument. On Windows one that is too long arrives without the answer, and the chat says so.
+  Versions of Codex that don't shorten it, and reports above 128 KB on Linux, are lost.
 - An answer is cut at 100,000 bytes. Like `--from`, it is not authenticated.
 
 In rooms nothing changes: a bot speaks there with `herdr-botd room send`. What it then says in its terminal is in its own chat.
@@ -389,6 +391,7 @@ next message, and one that was told by a message can lose it when its harness sh
   A bot proposes only for itself, never for its `SOUL.md`, and at most 20 can wait.
 - **Edits made around the daemon**, with an editor or by a bot's own shell, are noticed when the file is next read and recorded as from `file`.
   If the guard finds something, the edit is `pending`: the file keeps it, but the bot is told the text from before until the person accepts it.
+  Until then a bot's proposals for that file wait too. Whatever the person writes there settles it.
 
 `change undo` takes back one change, or the newest one to a file; doing it again goes further back. Accepting or undoing
 does not overwrite a file that changed since (`conflict`), except with `--force`. Added lines (`memory propose --add`) fit whatever is there.
