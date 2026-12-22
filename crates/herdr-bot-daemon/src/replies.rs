@@ -18,6 +18,10 @@ pub const CODEX: &str = "codex";
 /// A longer answer is cut: it has to fit in one request to the daemon.
 pub const MAX_REPLY_BYTES: usize = 100_000;
 
+/// Tools of ours that claude need not ask for: they only look, or suggest what the person then decides about.
+/// Without this, a bot stands still at its first look into a skill while nobody is there.
+const HARMLESS: [&str; 5] = ["check_subagent", "list_routines", "propose_routine", "read_skill", "remember"];
+
 /// What a chat shows when a turn's messages, asked or answered, did not fit on a Windows command line.
 const OMITTED: &str = "(Codex could not pass on this turn: its report was too long. The bot's terminal has it.)";
 
@@ -29,8 +33,12 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> i
     match harness {
         CLAUDE => {
             let run = json!([{ "hooks": [{ "type": "command", "command": program, "args": hook, "timeout": 30 }] }]);
+            let allow = HARMLESS.map(|tool| format!("mcp__herdr__{tool}"));
             // The second one runs instead when the turn ends in an API error, the third when one begins.
-            let settings = json!({ "hooks": { "Stop": run, "StopFailure": run, "UserPromptSubmit": run } });
+            let settings = json!({
+                "hooks": { "Stop": run, "StopFailure": run, "UserPromptSubmit": run },
+                "permissions": { "allow": allow },
+            });
             // A file: JSON as an argument would not survive every Windows launcher.
             let path = settings_path(home, bot)?;
             if let Some(dir) = path.parent() {
@@ -167,6 +175,8 @@ mod tests {
             assert_eq!(hook["command"], "/opt/a b/herdr-botd");
             assert_eq!(hook["args"], json!(["--home", home.root(), "hook", "claude", "ada"]));
         }
+        let allowed = settings["permissions"]["allow"].as_array().unwrap();
+        assert!(allowed.contains(&json!("mcp__herdr__read_skill")) && !allowed.contains(&json!("mcp__herdr__task")));
         forget(&home, "ada");
         assert!(!PathBuf::from(&args[1]).exists());
     }
@@ -206,8 +216,12 @@ mod tests {
     fn the_harness_says_what_began_a_turn() {
         let claude = |prompt: &str| parse(CLAUDE, &json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}).to_string()).unwrap();
         assert_eq!(claude("Sum up\n\n[herdr message m-1]\n"), Some(Report::Prompt(Some("m-1".into()))));
+        // As claude 2.1.355 has it, from a longer text on.
+        assert_eq!(claude("<pasted_content id=\"8f89\">\nLook\n\n[herdr message m-1]\n</pasted_content id=\"8f89\">\n"), Some(Report::Prompt(Some("m-1".into()))));
         // Quoted in something else it says nothing.
-        for prompt in ["my password is", "what is [herdr message m-1] about?", "[herdr message ]", ""] {
+        let pasted = "<pasted_content id=\"1\">\n[herdr message m-1]\n</pasted_content id=\"1\">";
+        let (before, after) = (format!("my password is {pasted}"), format!("{pasted}\nand my password is"));
+        for prompt in ["my password is", "what is [herdr message m-1] about?", "[herdr message ]", "", &before, &after] {
             assert_eq!(claude(prompt), Some(Report::Prompt(None)), "{prompt}");
         }
         let codex = |prompts: Value| reply(CODEX, &json!({"type": "agent-turn-complete", "last-assistant-message": "Done", "input-messages": prompts}).to_string()).turn;
