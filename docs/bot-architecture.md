@@ -510,6 +510,9 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 | `remember` | `memory.propose` with one line (Phase 3) |
 | `read_skill` | `skill.show` (Phase 3) |
 
+`claude` asks before it uses a tool. Those that only look, or only suggest what the person then decides about, are allowed in the bot's settings
+file, so that a bot does not stand still there while nobody is at the machine: all but `task` and `stop_subagent`. A rule of the person's own that denies one still holds.
+
 ### IPC and command line
 
 | Op | Parameters | Answer |

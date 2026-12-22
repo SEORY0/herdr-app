@@ -17,6 +17,10 @@ pub const CODEX: &str = "codex";
 /// A longer answer is cut: it has to fit in one request to the daemon.
 pub const MAX_REPLY_BYTES: usize = 100_000;
 
+/// Tools of ours that claude need not ask for: they only look, or suggest what the person then decides about.
+/// Without this, a bot stands still at its first look into a skill while nobody is there.
+const HARMLESS: [&str; 3] = ["check_subagent", "read_skill", "remember"];
+
 /// What a chat shows when a turn's messages, asked or answered, did not fit on a Windows command line.
 const OMITTED: &str = "(Codex could not pass on this turn: its report was too long. The bot's terminal has it.)";
 
@@ -29,7 +33,8 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> i
         CLAUDE => {
             let run = json!([{ "hooks": [{ "type": "command", "command": program, "args": hook, "timeout": 30 }] }]);
             // The second one runs instead when the turn ends in an API error.
-            let settings = json!({ "hooks": { "Stop": run, "StopFailure": run } });
+            let allow = HARMLESS.map(|tool| format!("mcp__herdr__{tool}"));
+            let settings = json!({ "hooks": { "Stop": run, "StopFailure": run }, "permissions": { "allow": allow } });
             // A file: JSON as an argument would not survive every Windows launcher.
             let path = settings_path(home, bot)?;
             if let Some(dir) = path.parent() {
@@ -144,6 +149,8 @@ mod tests {
             assert_eq!(hook["command"], "/opt/a b/herdr-botd");
             assert_eq!(hook["args"], json!(["--home", home.root(), "hook", "claude", "ada"]));
         }
+        let allowed = settings["permissions"]["allow"].as_array().unwrap();
+        assert!(allowed.contains(&json!("mcp__herdr__read_skill")) && !allowed.contains(&json!("mcp__herdr__task")));
         forget(&home, "ada");
         assert!(!PathBuf::from(&args[1]).exists());
     }
