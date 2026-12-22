@@ -210,8 +210,8 @@ pub struct Service {
     launching: Mutex<()>,
     /// Subagents a step is under way for.
     tending: Slots,
-    /// Since when those that report nothing have been idle.
-    idle: Mutex<HashMap<String, u64>>,
+    /// Subagents and routines that seem over without a report: how, and since when.
+    since: Mutex<HashMap<String, (&'static str, u64)>>,
     /// The last word on core, for `status`, which must answer at once.
     core_health: Mutex<Value>,
     /// What routines that follow events know of the terminals.
@@ -255,7 +255,7 @@ impl Service {
             flushing: Slots::default(),
             launching: Mutex::default(),
             tending: Slots::default(),
-            idle: Mutex::default(),
+            since: Mutex::default(),
             core_health: Mutex::new(json!({ "state": "unknown" })),
             terminals: Mutex::default(),
             watching: Mutex::default(),
@@ -267,12 +267,6 @@ impl Service {
             let mut store = service.store();
             for (room, message, bot) in store.rooms.unrouted() {
                 service.route(&mut store, &room, &message, &bot)?;
-            }
-            for task in subagents::untold(&store) {
-                // One message that cannot be made is no reason not to start.
-                if let Err(e) = service.tell_owner(&mut store, &task) {
-                    eprintln!("herdr-botd: subagent {task}: {}", e.message);
-                }
             }
         }
         Ok(service)

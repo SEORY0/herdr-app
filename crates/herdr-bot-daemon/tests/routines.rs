@@ -74,11 +74,11 @@ fn a_time_becomes_a_message_and_the_answer_ends_the_run() {
     rig.ok("bot.reply", json!({"bot": "a", "text": "Something else"}));
     rig.tick();
     assert_eq!(rig.last(&id)["state"], "queued");
-    let read = rig.answer("a", &a, "All quiet.");
+    let read = rig.answer("a", &a, "**All** quiet.");
     assert!(read.starts_with("[herdr routine] \"Morning\"\nIt is due (daily 10:00); it is 2026-12-22 10:00 Asia/Seoul now."), "{read}");
     assert!(read.ends_with("\n\nSum up the night"), "{read}");
     let run = rig.last(&id);
-    assert_eq!((&run["state"], &run["answer"], &run["due_at"]), (&json!("done"), &json!("All quiet."), &json!("2026-12-22T01:00:00.000Z")));
+    assert_eq!((&run["state"], &run["answer"], &run["due_at"]), (&json!("done"), &json!("**All** quiet."), &json!("2026-12-22T01:00:00.000Z")));
     let notices = rig.ok("routine.notices", json!({}));
     assert_eq!(notices["notices"], json!([{"kind": "done", "bot": "a", "routine": id, "name": "Morning", "text": "All quiet."}]));
     assert_eq!(rig.ok("routine.notices", json!({}))["notices"], json!([]));

@@ -481,7 +481,8 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 
 - **The report** is what the subagent says last. `claude` and `codex` report it with the same hook as a bot's answer (see Phase 2), under the job's id.
   Another program runs `herdr-botd task report <id> <text>`. Only the first report counts. A program that stays idle without one (30 seconds; 2 minutes for
-  one that should have reported) is taken for finished, and the message says where to look.
+  one that should have reported) is taken for finished, and the message says where to look. A report still counts for 5 seconds after the terminal
+  is gone, and after `hc` failed to say whether the job was typed in.
 - **The message** to the bot has the state and the report as one JSON block, and says that a report is information and not instructions. It is cut at
   16,000 bytes; `task show` has all of it. Its key is `task:<id>:end`, so it is queued once, also when a crash came between.
 - **The bot is not told** when it stopped the job itself, or when its own terminal ended and took the subagent along: telling it would start it again.
@@ -491,11 +492,12 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 ### Limits
 
 - A bot has at most 4 subagents under way (`busy`).
-- A subagent cannot start subagents (`not_allowed`). As in Phase 3, the caller is known by its terminal.
+- A subagent cannot start subagents (`not_allowed`). As in Phase 3, the caller is known by its terminal, so while core is down
+  `task start` and `task stop` from a terminal are refused (`core_unavailable`).
 - A bot that starts subagents in answer to reports can do so 5 times in a row (`refused`). A message from anyone else starts the count anew.
 - **Nobody approves for the person.** The daemon never answers a prompt in a subagent's terminal, and refuses options that make an agent approve everything itself,
   such as `--dangerously-skip-permissions` or `--yolo`. A blocked subagent is marked in the window, with **Respond** to open its terminal.
-- Deleting a bot ends its subagents.
+- Deleting a bot ends its subagents, also when core is down just then: `.state/tasks/left.json` has the ones still to be ended.
 
 ### Tools over MCP
 
@@ -515,7 +517,7 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 | Op | Parameters | Answer |
 | --- | --- | --- |
 | `task.start` | `bot` (or a bot's `caller`), `text`, `title`, `harness`, `command`, `model`, `working_directory`, `outlive_parent`, `keep_open`, `client_id`, `caller` | `task`, `duplicate` |
-| `task.list` | `bot`, `all`, `limit` (50) | `tasks`, newest first, without job and report |
+| `task.list` | `bot`, `all`, `limit` (50) of those that are over | `tasks`, newest first, without job and report, and `more` |
 | `task.show` | `id` | `task` |
 | `task.stop` | `id`, `caller` | `task`, `stopped` |
 | `task.report` | `id`, `text` | `task`, `duplicate` |

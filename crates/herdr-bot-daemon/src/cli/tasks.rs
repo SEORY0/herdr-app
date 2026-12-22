@@ -14,8 +14,9 @@ Subagents
       --outlive-parent      go on when the bot's terminal ends
       --keep-open           leave its terminal after the report
       --client-id <key>     starting the same key again returns the first one
-  task list [--bot <bot>] [--all]
-                            those under way; --all: finished ones too
+  task list [--bot <bot>] [--all] [--limit <n>]
+                            those under way; --all: also the last 50, or
+                            <n>, that are over
   task show <id>            with the job and the report
   task stop <id>
   task report <id> <text>   what the subagent found; claude and codex do it by
@@ -29,8 +30,9 @@ pub(super) fn run(context: &mut Context, action: &str, args: Vec<String>) -> Res
     match action {
         "start" => start(context, args),
         "list" => {
-            let (_, args) = plain(context, args, [], &["bot"], &["all"])?;
+            let (_, args) = plain(context, args, [], &["bot", "limit"], &["all"])?;
             let request = Request::new("task.list").with("bot", args.value("bot")).with("all", args.switch("all"));
+            let request = numbers(request, &args, &[("limit", "limit")])?;
             context.show(&request, |body| or_else(items(&body["tasks"]).map(task_line).collect(), "no subagents"))
         }
         "show" => {

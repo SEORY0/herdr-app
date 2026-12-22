@@ -8,6 +8,8 @@ export const TASK_WORDS = { starting: "starting", running: "working", blocked: "
 export const taskColor = (state) => ({ starting: "unknown", running: "working", blocked: "blocked", done: "done", failed: "blocked", stopped: "idle" }[state] ?? "unknown");
 export const isOpen = (task) => ["starting", "running", "blocked"].includes(task.state);
 
+const SHOWN = 50;
+
 export class SubagentsPage {
   constructor(host, ui, bot) {
     this.host = host;
@@ -15,18 +17,26 @@ export class SubagentsPage {
     this.id = bot;
     this.tasks = null;
     this.error = null;
+    this.more = false; // older ones that are not listed
+    this.limit = SHOWN;
+    this.asked = 0;
     this.open = new Map(); // unfolded ones: { text, report }
     this.job = ui.TextareaState.new({ placeholder: "Hand a job to a subagent. It knows nothing of the chat, so say all it needs.", rows: 3 });
     this.job.on("change", (_e, cx) => cx.notify());
   }
 
   async load() {
+    const asked = ++this.asked;
     try {
-      this.tasks = (await this.host.botd(["task", "list", "--bot", this.id, "--all"])).tasks ?? [];
-      for (const id of this.open.keys()) this.open.set(id, (await this.host.botd(["task", "show", id])).task);
-      this.error = null;
+      const { tasks = [], more = false } = await this.host.botd(["task", "list", "--bot", this.id, "--all", "--limit", String(this.limit)]);
+      const shown = [];
+      for (const id of this.open.keys()) shown.push([id, (await this.host.botd(["task", "show", id])).task]);
+      // An older look must not undo what a newer one shows.
+      if (asked !== this.asked) return;
+      for (const [id, task] of shown) if (this.open.has(id)) this.open.set(id, task);
+      Object.assign(this, { tasks, more, error: null });
     } catch (e) {
-      this.error = e.message;
+      if (asked === this.asked) this.error = e.message;
     }
   }
 
@@ -79,11 +89,15 @@ export class SubagentsPage {
     const quiet = (text) => div().text_size(12).text_color(t.dim).child(text);
     const starting = host.doing.has("task:start");
     const frame = v_flex().id(`bots-tasks-${this.id}`).flex_1().min_h(0).overflow_y_scroll().p(14).gap(8);
-    if (this.error) return frame.child(div().text_size(12.5).text_color(t.blocked).child(`Couldn't load them: ${this.error}`));
     return frame
+      .when(Boolean(this.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(`Couldn't load them: ${this.error}`)))
       .child(quiet("Jobs this bot handed to agents of their own. Each reports back to it when it is done, and asks you when it needs a permission."))
       .child(Textarea.new(this.job).w_full().h(64).p(9).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
       .child(h_flex().child(host.button(t, "bots-task-start", starting ? "Starting…" : "Start a subagent", (_e, cx) => this.start(cx), { off: starting || !this.job.value().trim() })))
-      .children(!this.tasks ? [quiet("Loading…")] : this.tasks.length ? this.tasks.map((task) => this.row(t, task)) : [quiet("None yet.")]);
+      .children(!this.tasks ? (this.error ? [] : [quiet("Loading…")]) : this.tasks.length ? this.tasks.map((task) => this.row(t, task)) : [quiet("None yet.")])
+      .when(this.more, (el) => el.child(h_flex().child(host.button(t, "bots-tasks-older", "Show older", (_e, cx) => {
+        this.limit += SHOWN;
+        cx.spawn(async (cx) => { await this.load(); cx.notify(); });
+      }))));
   }
 }

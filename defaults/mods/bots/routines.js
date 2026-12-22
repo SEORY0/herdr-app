@@ -49,6 +49,7 @@ export class RoutinesPage {
     this.form = null; // { fresh, quiet, more }
     this.next = null; // { text, bad } for the time being typed
     this.asked = 0;
+    this.looks = 0;
     this.name = ui.InputState.new({ placeholder: "Morning summary" });
     this.prompt = ui.TextareaState.new({ placeholder: "What it does each time. Say all it needs.", rows: 3 });
     this.when = ui.InputState.new({ placeholder: "weekdays 09:00" });
@@ -58,15 +59,22 @@ export class RoutinesPage {
   }
 
   async load() {
+    const look = ++this.looks;
     try {
-      this.routines = (await this.host.botd(["routine", "list", "--bot", this.id])).routines ?? [];
+      const { routines = [] } = await this.host.botd(["routine", "list", "--bot", this.id]);
+      const shown = new Map();
       for (const id of this.open.keys()) {
-        if (this.routines.some((r) => r.id === id)) this.open.set(id, (await this.host.botd(["routine", "show", id])).runs ?? []);
-        else this.open.delete(id);
+        if (routines.some((r) => r.id === id)) shown.set(id, (await this.host.botd(["routine", "show", id])).runs ?? []);
       }
-      this.error = null;
+      // An older look must not undo what a newer one shows.
+      if (look !== this.looks) return;
+      for (const id of this.open.keys()) {
+        if (shown.has(id)) this.open.set(id, shown.get(id));
+        else if (!routines.some((r) => r.id === id)) this.open.delete(id);
+      }
+      Object.assign(this, { routines, error: null });
     } catch (e) {
-      this.error = e.message;
+      if (look === this.looks) this.error = e.message;
     }
   }
 
@@ -202,12 +210,12 @@ export class RoutinesPage {
     const { div, h_flex, v_flex } = this.ui, { host } = this;
     const quiet = (text) => div().text_size(12).text_color(t.dim).child(text);
     const frame = v_flex().id(`bots-routines-${this.id}`).flex_1().min_h(0).overflow_y_scroll().p(14).gap(8);
-    if (this.error) return frame.child(div().text_size(12.5).text_color(t.blocked).child(`Couldn't load them: ${this.error}`));
     const proposed = (this.routines ?? []).filter((r) => r.state === "proposed"), own = (this.routines ?? []).filter((r) => r.state !== "proposed");
     return frame
+      .when(Boolean(this.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(`Couldn't load them: ${this.error}`)))
       .child(quiet("What this bot does by itself, at a time or when something happens. It goes on while this window is closed."))
       .when(proposed.length > 0, (el) => el.child(div().text_size(11.5).font_medium().text_color(t.dim).child("The bot would like to")).children(proposed.map((r) => this.proposal(t, r))))
       .child(this.form ? this.formView(t) : h_flex().child(host.button(t, "bots-routine-new", "New routine", (_e, cx) => { this.form = {}; this.prompt.focus(); cx.notify(); })))
-      .children(!this.routines ? [quiet("Loading…")] : own.length ? own.map((r) => this.row(t, r)) : [quiet("None yet.")]);
+      .children(!this.routines ? (this.error ? [] : [quiet("Loading…")]) : own.length ? own.map((r) => this.row(t, r)) : [quiet("None yet.")]);
   }
 }

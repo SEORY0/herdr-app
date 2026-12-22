@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use super::subagents::{IDLE_MS, SILENT_MS};
+use super::subagents::{GONE_MS, IDLE_MS, SILENT_MS};
 use super::{Flushing, Params, Reply, Service, ServiceError, to_json};
 use crate::config::{BotConfig, is_known_harness};
 use crate::core::{BOT_LABEL, CoreEvent, DAEMON_LABEL, Seen, Status, TASK_LABEL};
@@ -347,7 +347,7 @@ impl Service {
             let text = if failed { &run.error } else { &run.answer };
             let notice = json!({
                 "kind": if failed { "failed" } else { "done" },
-                "bot": run.bot, "routine": run.routine, "name": routine.name, "text": text,
+                "bot": run.bot, "routine": run.routine, "name": routine.name, "text": text.as_deref().map(plain),
             });
             notices.push((run.id, notice));
         }
@@ -697,22 +697,16 @@ impl Service {
         }
         // Its harness reports the answer. If it does not, the turn is over once the bot is idle for a while.
         let Some(terminal) = self.core.find(BOT_LABEL, &run.bot)? else {
-            return self.run_failed(routine, run, "the bot's program ended");
+            // Its answer may still be on its way.
+            return if self.lasted(&run.id, "gone", GONE_MS) { self.run_failed(routine, run, "the bot's program ended") } else { Ok(()) };
         };
-        let mut idle = self.idle.lock().unwrap();
         if !terminal.status.ready() {
-            idle.remove(&run.id);
+            self.since.lock().unwrap().remove(&run.id);
             return Ok(());
         }
         let config = registry::load(&self.home, &run.bot)?;
         let limit = if config.command.is_none() && is_known_harness(&config.harness) { SILENT_MS } else { IDLE_MS };
-        let since = *idle.entry(run.id.clone()).or_insert_with(|| self.now());
-        if self.now().saturating_sub(since) < limit {
-            return Ok(());
-        }
-        idle.remove(&run.id);
-        drop(idle);
-        self.run_done(routine, run, None)
+        if self.lasted(&run.id, "idle", limit) { self.run_done(routine, run, None) } else { Ok(()) }
     }
 
     /// In a session of its own, as a subagent (see `subagents`).
@@ -880,6 +874,12 @@ fn clip(text: &str, max: usize) -> String {
         true => text.to_owned(),
         false => format!("{}…", &text[..text.floor_char_boundary(max)]),
     }
+}
+
+/// Without the marks of Markdown: a notification shows them as they are.
+fn plain(text: &str) -> String {
+    let lines = text.lines().map(|line| line.trim_start_matches('#').replace("**", "").replace('`', ""));
+    lines.map(|line| line.trim().to_owned()).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 fn says_nothing(answer: &str) -> bool {

@@ -8,12 +8,12 @@
 //! Part of the store, whose lock guards the logs.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use crate::files::{append_line, read_lines};
+use crate::files::{append_line, read_lines, write_atomic};
 use crate::paths::validate_bot_id;
 use crate::store::{create_private_dir, new_id};
 use crate::time;
@@ -24,6 +24,7 @@ pub const MAX_OPEN: usize = 4;
 /// person says something: what keeps a bot and its subagents from going on forever.
 pub const MAX_CHAIN: u32 = 5;
 const MAX_TITLE_CHARS: usize = 120;
+const LEFT: &str = "left.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,12 +112,19 @@ pub struct Tasks {
     tasks: BTreeMap<String, Task>,
     /// Per bot.
     next_seq: BTreeMap<String, u64>,
+    /// Jobs of deleted bots whose terminals are still to be ended.
+    left: BTreeSet<String>,
 }
 
 impl Tasks {
     pub fn open(dir: PathBuf) -> io::Result<Self> {
         create_private_dir(&dir)?;
-        let mut tasks = Self { dir, tasks: BTreeMap::new(), next_seq: BTreeMap::new() };
+        let mut tasks = Self { dir, tasks: BTreeMap::new(), next_seq: BTreeMap::new(), left: BTreeSet::new() };
+        match fs::read(tasks.dir.join(LEFT)) {
+            Ok(left) => tasks.left = serde_json::from_slice(&left)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         for entry in fs::read_dir(&tasks.dir)? {
             let name = entry?.file_name();
             let Some(bot) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
@@ -199,6 +207,25 @@ impl Tasks {
         append_line(&self.path(&task.bot), &serde_json::to_vec(&line)?)?;
         self.apply(line);
         Ok(task)
+    }
+
+    pub fn left(&self) -> &BTreeSet<String> {
+        &self.left
+    }
+
+    /// Remembers a job past its bot, until [`Tasks::settle`].
+    pub fn leave(&mut self, id: &str) -> io::Result<()> {
+        self.left.insert(id.to_owned());
+        self.save_left()
+    }
+
+    pub fn settle(&mut self, id: &str) -> io::Result<()> {
+        self.left.remove(id);
+        self.save_left()
+    }
+
+    fn save_left(&self) -> io::Result<()> {
+        write_atomic(&self.dir.join(LEFT), &serde_json::to_vec(&self.left)?)
     }
 
     pub fn forget_bot(&mut self, bot: &str) -> io::Result<()> {

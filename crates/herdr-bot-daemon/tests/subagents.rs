@@ -151,6 +151,9 @@ fn programs_that_end_too_early_are_reported() {
     let id = rig.job(json!({"bot": "a", "text": "Look"}));
     let terminal = rig.under_way(&id);
     rig.core.state().terminals.remove(&terminal);
+    // Its report may still come.
+    assert_eq!(rig.step(&id), "running");
+    rig.advance(5_000);
     assert_eq!(rig.step(&id), "failed");
     assert!(rig.queued("a")[0]["text"].as_str().unwrap().contains("ended without a report"));
 
@@ -179,6 +182,8 @@ fn programs_that_end_too_early_are_reported() {
     rig.under_way(&stays);
     use herdr_bot_daemon::core::CoreClient;
     rig.core.kill(&bot).unwrap();
+    rig.step(&id);
+    rig.advance(5_000);
     assert_eq!(rig.step(&id), "stopped");
     assert_eq!(rig.step(&stays), "running");
     assert_eq!(rig.queued("a").len(), before);
@@ -310,9 +315,92 @@ fn a_long_error_never_keeps_the_end_from_the_bot() {
     let terminal = rig.task(&id)["terminal"].as_str().unwrap().to_owned();
     rig.core.set_status(&terminal, Status::Idle);
     rig.core.state().send_errors.push(CoreError::Failed("\u{1}".repeat(30_000)));
+    rig.step(&id);
+    rig.step(&id);
+    rig.advance(120_000);
     assert_eq!(rig.step(&id), "failed");
     rig.restart();
     assert!(rig.deliver("a", &bot).contains("\"state\": \"failed\""));
+}
+
+#[test]
+fn a_report_counts_though_typing_the_job_in_seemed_to_fail() {
+    let rig = Rig::new();
+    rig.bot("a", json!({}));
+    let id = rig.job(json!({"bot": "a", "text": "Look"}));
+    rig.step(&id);
+    let terminal = rig.task(&id)["terminal"].as_str().unwrap().to_owned();
+    rig.core.set_status(&terminal, Status::Idle);
+    rig.core.state().send_errors.push(CoreError::Failed("hc took too long".into()));
+    assert_eq!(rig.step(&id), "running");
+    assert_eq!(rig.task(&id)["error"], "hc took too long");
+    rig.core.set_status(&terminal, Status::Working);
+    rig.step(&id);
+    assert!(rig.task(&id).get("error").is_none());
+    rig.core.state().terminals.remove(&terminal);
+    rig.step(&id);
+    assert_eq!(rig.ok("bot.reply", json!({"bot": id, "text": "Found it"}))["duplicate"], false);
+    assert_eq!(rig.task(&id)["state"], "done");
+}
+
+#[test]
+fn terminals_left_by_a_bot_deleted_without_core_are_ended_later() {
+    let mut rig = Rig::new();
+    rig.bot("a", json!({}));
+    let id = rig.job(json!({"bot": "a", "text": "Look"}));
+    let terminal = rig.under_way(&id);
+    rig.core.state().down = true;
+    rig.ok("bot.delete", json!({"id": "a"}));
+    assert_eq!(rig.ask("task.show", json!({"id": id})), Err("not_found".into()));
+    rig.restart();
+    assert_eq!(rig.service().tend(&id).unwrap_err().code, "core_unavailable");
+    rig.core.state().down = false;
+    rig.step(&id);
+    assert!(!rig.core.state().terminals.contains_key(&terminal));
+    assert_eq!(rig.service().tend(&id).unwrap_err().code, "not_found");
+}
+
+#[test]
+fn a_report_that_could_not_be_queued_is_queued_later() {
+    let rig = Rig::new();
+    rig.bot("a", json!({}));
+    let id = rig.job(json!({"bot": "a", "text": "Look"}));
+    rig.under_way(&id);
+    // A directory in the place of the bot's log.
+    let log = rig.home().state_dir().join("messages").join("a.jsonl");
+    let kept = std::fs::read(&log).ok();
+    let _ = std::fs::remove_file(&log);
+    std::fs::create_dir(&log).unwrap();
+    assert!(rig.ask("task.report", json!({"id": id, "text": "Found it"})).is_err());
+    std::fs::remove_dir(&log).unwrap();
+    if let Some(kept) = kept {
+        std::fs::write(&log, kept).unwrap();
+    }
+    assert!(rig.queued("a").is_empty());
+    assert_eq!(rig.step(&id), "done");
+    assert!(rig.queued("a")[0]["text"].as_str().unwrap().contains("Found it"));
+}
+
+#[test]
+fn the_list_says_when_it_leaves_finished_ones_out() {
+    let rig = Rig::new();
+    rig.bot("a", json!({}));
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let id = rig.job(json!({"bot": "a", "text": "Look"}));
+        rig.ok("task.stop", json!({"id": id}));
+        rig.advance(1000);
+        ids.push(id);
+    }
+    let first = rig.job(json!({"bot": "a", "text": "Look"}));
+    let list = |params| {
+        let list = rig.ok("task.list", params);
+        let ids: Vec<_> = list["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_owned()).collect();
+        (ids, list["more"] == true)
+    };
+    assert_eq!(list(json!({"bot": "a", "limit": 0})), (vec![first.clone()], false));
+    assert_eq!(list(json!({"bot": "a", "all": true, "limit": 2})), (vec![first.clone(), ids[2].clone(), ids[1].clone()], true));
+    assert!(!list(json!({"bot": "a", "all": true, "limit": 3})).1);
 }
 
 #[test]
