@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use crate::VERSION;
 use crate::changes::Subject;
+use crate::channels::Messenger;
+use crate::channels::store::Reader;
 use crate::config::{BotConfig, CONFIG_VERSION, RESERVED_LABELS};
 use crate::context;
 use crate::core::{BOT_LABEL, CoreClient, CoreError, Launch, SEEN_LABEL, Status, Terminal};
@@ -31,11 +33,15 @@ use crate::store::{
 };
 use crate::time;
 
+mod channels;
 mod knowledge;
 mod routines;
 mod subagents;
 
+use channels::{Lines, Turned};
 use routines::{Known, Watching};
+
+pub use channels::MakeAdapter;
 
 /// The sender of messages from the daemon itself. No bot can have this name:
 /// it is not a valid id.
@@ -91,6 +97,8 @@ pub struct ServiceOptions {
     pub delivery_wait: Duration,
     /// Shows a title and a text on the person's screen while no window of the app does.
     pub notify: Option<Notify>,
+    /// Makes what speaks a messenger's protocol.
+    pub adapter: MakeAdapter,
 }
 
 /// Fails when this machine has no way to.
@@ -105,6 +113,7 @@ impl Default for ServiceOptions {
             lock_wait: Duration::from_secs(5),
             delivery_wait: Duration::from_secs(120),
             notify: None,
+            adapter: Box::new(Messenger::adapter),
         }
     }
 }
@@ -220,6 +229,8 @@ pub struct Service {
     watching: Mutex<Watching>,
     /// Until when a window of the app says what there is to say.
     window_until_ms: AtomicU64,
+    lines: Lines,
+    turned: Turned,
     /// This program, for the commands that prompts tell bots to run. Asked for
     /// once: after an update Linux says the running file is deleted.
     program: String,
@@ -260,6 +271,8 @@ impl Service {
             terminals: Mutex::default(),
             watching: Mutex::default(),
             window_until_ms: AtomicU64::new(0),
+            lines: Lines::default(),
+            turned: Turned::default(),
             program: program.unwrap_or_else(|_| "herdr-botd".into()),
         };
         // Deliveries of room messages that a crash kept from being queued.
@@ -348,6 +361,18 @@ impl Service {
             "routine.stop" => self.routine_stop(params),
             "routine.preview" => self.routine_preview(params),
             "routine.notices" => self.routine_notices(params),
+            // Whether the caller is somebody who may change the channels.
+            "channel.may" => params.only(&["caller"]).and_then(|()| self.person_only(&params)).map(|()| json!({})),
+            "channel.connect" => self.channel_connect(params),
+            "channel.disconnect" => self.channel_disconnect(params),
+            "channel.link" => self.channel_link(params),
+            "channel.unlink" => self.channel_unlink(params),
+            "channel.list" => self.channel_list(params),
+            "channel.links" => self.channel_links(params),
+            "channel.send" => self.channel_send(params),
+            "channel.outbox" => self.channel_outbox(params),
+            "channel.approve" => self.channel_approve(params),
+            "channel.reject" => self.channel_reject(params),
             "queue.list" => self.queue_list(params),
             "queue.flush" => self.queue_flush(params),
             "history.list" => self.history_list(params),
@@ -805,6 +830,7 @@ impl Service {
         for bot in store.pending_bots() {
             store.cancel_room(&bot, &id, "the room was deleted", self.now())?;
         }
+        store.channels.forget(&Reader::Room(id.clone()), self.now())?;
         store.rooms.delete(&id)?;
         Ok(json!({ "deleted": id }))
     }
@@ -864,21 +890,14 @@ impl Service {
             text: params.text("text")?,
             hop: params.optional("hop")?.unwrap_or(0),
             turn_id: params.optional("turn_id")?,
+            via: None,
         };
         validate_text(&new.text)?;
         for key in [Some(&new.message_id), new.client_id.as_ref(), new.turn_id.as_ref()] {
             key.map_or(Ok(()), |key| validate_message_id(key))?;
         }
         let mut store = self.store();
-        let known = store.rooms.known(&id, &new)?.cloned();
-        let duplicate = known.is_some();
-        let message = match known {
-            Some(message) => message,
-            None => store.rooms.post(&id, new, now)?,
-        };
-        for target in message.targets.iter().filter(|t| t.missing()) {
-            self.route(&mut store, &id, &message.message_id, &target.bot)?;
-        }
+        let (message, duplicate) = self.post(&mut store, &id, new)?;
         let messages = store.rooms.messages(&id)?.iter();
         let message = messages.rev().find(|m| m.message_id == message.message_id);
         let message = message_json(&store, message.expect("it was just recorded"))?;
@@ -887,6 +906,20 @@ impl Service {
             targets.filter(move |t| (t["state"] == "blocked") == blocked).cloned().collect::<Vec<_>>()
         };
         Ok(json!({ "routed": of(false), "blocked": of(true), "message": message, "duplicate": duplicate }))
+    }
+
+    /// `true` for one that was there already.
+    fn post(&self, store: &mut Store, id: &str, new: NewRoomMessage) -> Result<(RoomMessage, bool), ServiceError> {
+        let known = store.rooms.known(id, &new)?.cloned();
+        let duplicate = known.is_some();
+        let message = match known {
+            Some(message) => message,
+            None => store.rooms.post(id, new, self.now())?,
+        };
+        for target in message.targets.iter().filter(|t| t.missing()) {
+            self.route(store, id, &message.message_id, &target.bot)?;
+        }
+        Ok((message, duplicate))
     }
 
     /// Queues one target's delivery, under a key that makes doing it twice harmless.
@@ -1120,6 +1153,7 @@ impl Service {
             }
             self.tend_all();
             self.routines_all(stop);
+            self.channels_all();
             let waiting = self.store().pending_bots();
             for bot in waiting {
                 if self.flushing.taken(&bot) {
@@ -1139,13 +1173,14 @@ impl Service {
                 thread::sleep(Duration::from_millis(50).min(self.options.flush_interval));
             }
         }
+        self.hang_up_all();
     }
 }
 
 /// What the bot reads. A dm says who wrote it.
 fn prompt(message: &Message) -> String {
     match message.kind {
-        Kind::Message | Kind::Room | Kind::Task | Kind::Routine | Kind::Reflection | Kind::Reply => message.text.clone(),
+        Kind::Message | Kind::Room | Kind::Task | Kind::Routine | Kind::Channel | Kind::Reflection | Kind::Reply => message.text.clone(),
         Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
     }
 }

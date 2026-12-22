@@ -17,6 +17,7 @@ use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, daemon, ipc
 
 mod knowledge;
 mod mcp;
+mod channels;
 mod routines;
 mod tasks;
 
@@ -320,7 +321,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     if ["help", "--help", "-h"].contains(&command.as_str())
         || args.iter().take_while(|a| *a != "--").any(asks_help)
     {
-        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n", knowledge::HELP, tasks::HELP, routines::HELP)));
+        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n{}\n", knowledge::HELP, tasks::HELP, routines::HELP, channels::HELP)));
         return Ok(());
     }
     if ["version", "--version", "-V"].contains(&command.as_str()) {
@@ -343,7 +344,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         json,
         direct: Cell::new(false),
     };
-    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change", "task", "routine"].contains(&command.as_str());
+    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change", "task", "routine", "channel"].contains(&command.as_str());
     let action = if group && !args.is_empty() { args.remove(0) } else { String::new() };
     let context = &mut context;
     match (command.as_str(), action.as_str()) {
@@ -379,6 +380,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("soul" | "memory" | "skill" | "change", _) => knowledge::run(context, &command, &action, args),
         ("task", _) => tasks::run(context, &action, args),
         ("routine", _) => routines::run(context, &action, args),
+        ("channel", _) => channels::run(context, &action, args),
         ("mcp", _) => mcp::run(context, args),
         (_, "") if group => usage(format!("{command} needs a subcommand")),
         _ if group => usage(format!("unknown command \"{command} {action}\"")),

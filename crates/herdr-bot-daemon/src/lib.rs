@@ -5,6 +5,7 @@
 //! that owns all of this, meant to run in a herdr-core (`hc`) terminal.
 
 pub mod changes;
+pub mod channels;
 pub mod config;
 pub mod context;
 pub mod core;

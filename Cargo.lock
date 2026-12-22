@@ -3611,9 +3611,11 @@ dependencies = [
  "jiff",
  "libc",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
+ "tungstenite",
  "windows-sys 0.61.2",
 ]
 
