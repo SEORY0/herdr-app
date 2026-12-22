@@ -708,7 +708,7 @@ export default class Bots extends View {
   }
 
   render() {
-    this.drawn = true; // not in a tab that isn't shown
+    this.drawn = !this.page; // not in a tab that isn't shown, nor behind a bot's page
     const t = theme();
     const narrow = this.narrow(), inside = Boolean(this.selected || this.form);
     const main = () => this.form ? this.formView(t) : this.selected ? this.chat(t) : this.nothing(t, "Choose a bot or a room, or make one with +.");
