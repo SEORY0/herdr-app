@@ -241,6 +241,14 @@ fn what_is_on_its_way_when_its_link_goes_is_not_tried_again() {
     rig.ok("channel.send", json!({"link": "eng", "text": "Hi"}));
     rig.service().send_out("work", &Unlinks(rig.service().clone()), Duration::ZERO).unwrap();
     assert_eq!((rig.outbox()[0]["state"].clone(), rig.outbox()[0]["error"].clone()), (json!("rejected"), json!("the link was removed")));
+    // Nor what had failed before.
+    rig.link(json!({"bot": "a"}));
+    let failed = rig.ok("channel.send", json!({"link": "eng", "text": "Hi again"}))["message"]["id"].clone();
+    let paper = Paper::default();
+    paper.errors.lock().unwrap().push(ChannelError::Refused("not_in_channel".into()));
+    rig.send_out(&paper);
+    rig.ok("channel.unlink", json!({"name": "eng"}));
+    assert_eq!(rig.ask("channel.approve", json!({"id": failed})), Err("conflict".into()));
 }
 
 #[test]
@@ -439,9 +447,16 @@ fn an_answer_is_not_lost_to_a_crash_or_a_full_list() {
     rig.turn("a", &a, "password: hunter2hunter2");
     let waiting = || rig.ok("channel.list", json!({}))["waiting"].as_array().unwrap().clone();
     assert!(waiting().iter().all(|out| out["text"] != "password: hunter2hunter2"));
+    // And one that comes a day later is for nobody any more.
+    rig.take(said("3", "U1", "hi"));
+    let read = rig.deliver("a", &a);
     rig.ok("channel.reject", json!({"id": ids[0]}));
     rig.service().channel_tick().unwrap();
     assert!(waiting().iter().any(|out| out["text"] == "password: hunter2hunter2"));
+    rig.advance(25 * HOUR);
+    rig.ok("bot.prompt", json!({"bot": "a", "message_id": read.rsplit_once("[herdr message ").unwrap().1.trim_end_matches(']')}));
+    rig.ok("bot.reply", json!({"bot": "a", "text": "Late"}));
+    assert!(rig.send_out(&paper).is_empty());
 }
 
 #[test]

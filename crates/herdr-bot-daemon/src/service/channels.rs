@@ -359,9 +359,10 @@ impl Service {
             }
         }
         match self.reads(&store, &link.reader) {
-            Err(e) if ["not_allowed", "not_found"].contains(&e.code) => return turn_away(&e.message),
             // It could not be read just now: the messenger sends the message again.
-            checked => checked?,
+            Err(e) if e.code == "io" => return Err(e),
+            Err(e) => return turn_away(&e.message),
+            Ok(()) => {}
         }
         let received = known.unwrap_or_else(|| Received {
             id: new_message_id(now),
@@ -457,12 +458,14 @@ impl Service {
 
     fn answer_of(&self, store: &mut Store, connection: &str, received: Received, bot: &str) -> Result<(), ServiceError> {
         let now = self.now();
+        if now.saturating_sub(received.at_ms) > OPEN_MS {
+            return Ok(store.channels.close(&received.id, now)?);
+        }
         let state = store.get(bot, &received.id).map(|m| m.state);
         let answer = store.answer(bot, &received.id).cloned();
-        let late = now.saturating_sub(received.at_ms) > OPEN_MS;
         let Some(answer) = answer else {
             // One that is not there may have been cut off by a crash: the messenger sends it again.
-            let over = late || matches!(state, Some(State::Cancelled | State::Failed));
+            let over = matches!(state, Some(State::Cancelled | State::Failed));
             return if over { Ok(store.channels.close(&received.id, now)?) } else { Ok(()) };
         };
         let reason = if answer.failed {
@@ -481,7 +484,7 @@ impl Service {
             text: answer.text,
             reason,
         };
-        match self.queue_out(store, new)? || late {
+        match self.queue_out(store, new)? {
             true => Ok(store.channels.close(&received.id, now)?),
             false => Ok(()),
         }
@@ -490,7 +493,8 @@ impl Service {
     /// Only what members said in the turn that the message from outside began.
     fn room_said(&self, store: &mut Store, connection: &str, received: Received, room: &str) -> Result<(), ServiceError> {
         let now = self.now();
-        let Ok(messages) = store.rooms.messages(room) else {
+        let late = now.saturating_sub(received.at_ms) > OPEN_MS;
+        let Some(messages) = store.rooms.messages(room).ok().filter(|_| !late) else {
             return Ok(store.channels.close(&received.id, now)?);
         };
         let new: Vec<_> = messages.iter().filter(|m| m.turn_id == received.id && m.from != USER && m.seq > received.room_seq).cloned().collect();
@@ -511,9 +515,8 @@ impl Service {
             }
             last = Some(seq);
         }
-        let open = now.saturating_sub(received.at_ms) <= OPEN_MS;
-        if last.is_some() || !open {
-            store.channels.save_received(connection, Received { room_seq: last.unwrap_or(received.room_seq), open, ..received }, now)?;
+        if let Some(room_seq) = last {
+            store.channels.save_received(connection, Received { room_seq, ..received }, now)?;
         }
         Ok(())
     }
@@ -560,12 +563,14 @@ impl Service {
                 }
                 thread::sleep(pace);
             }
+            // Sending took its time, and what is to wait does so from here on.
+            let now = self.now();
             let mut store = self.store();
             let linked = store.channels.named(&out.link).is_ok_and(|(_, link)| link.place.channel == out.to.channel);
-            store.channels.change(&out.id, self.now(), |out| {
+            store.channels.change(&out.id, now, |out| {
                 (out.state, out.error) = match result {
                     Ok(()) => (OutState::Sent, None),
-                    Err(ChannelError::Later(..)) if !linked => (OutState::Rejected, Some("the link was removed".into())),
+                    Err(_) if !linked => (OutState::Rejected, Some("the link was removed".into())),
                     Err(ChannelError::Later(error, after)) if out.attempts < MAX_ATTEMPTS => {
                         let wait = (RETRY_BASE_MS << out.attempts.min(10)).min(RETRY_MAX_MS);
                         out.next_attempt_ms = Some(now + after.unwrap_or(wait));

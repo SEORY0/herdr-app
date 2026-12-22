@@ -769,7 +769,7 @@ As in Phase 3, the caller is known by its terminal, which stops a bot that means
 ### Limits
 
 - What is written while the daemon is off is missed, unless Slack still tries again. Socket Mode has no way to ask for it later.
-- Text only: files, reactions, edits and what other apps write are left out.
+- Text only: files, reactions, edits and what other apps write are left out. A message above about 23,000 bytes is turned away as too long.
 - The WebSocket does not go through an HTTP proxy.
 - A connection that Slack refuses (a revoked token) is tried again every 5 minutes, and shown as an error until then.
 - The tests use a stand-in for Slack on this machine (`tests/channels.rs`). `HERDR_SLACK_API` points the daemon to one; it takes only an address of this machine, for it gets the tokens.

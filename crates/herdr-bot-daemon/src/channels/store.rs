@@ -351,7 +351,7 @@ impl Channels {
         for received in self.received.values().flatten().filter(|r| r.open && r.link == name).cloned().collect::<Vec<_>>() {
             self.close(&received.id, now)?;
         }
-        let waits = |o: &&Outgoing| o.link == name && matches!(o.state, OutState::Waiting | OutState::Queued);
+        let waits = |o: &&Outgoing| o.link == name && !matches!(o.state, OutState::Sending | OutState::Sent | OutState::Rejected);
         for id in self.outgoing.values().filter(waits).map(|o| o.id.clone()).collect::<Vec<_>>() {
             self.change(&id, now, |out| {
                 out.state = OutState::Rejected;
