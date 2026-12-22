@@ -277,6 +277,34 @@ fn a_fresh_run_is_the_bot_in_a_session_of_its_own() {
     rig.bot("wild", json!({"harness": "claude", "command": ["claude", "--dangerously-skip-permissions"]}));
     let refused = json!({"bot": "wild", "prompt": "Look", "when": "every 1h", "fresh": true});
     assert_eq!(rig.ask("routine.create", refused), Err("not_allowed".into()));
+    // Nor once the bot was changed to skip approvals.
+    rig.ok("bot.update", json!({"id": "a", "command": ["claude", "--dangerously-skip-permissions"]}));
+    rig.advance(HOUR);
+    rig.tick();
+    assert!(rig.last(&id)["error"].as_str().unwrap().contains("without asking for approval"));
+}
+
+#[test]
+fn what_a_session_of_its_own_found_is_no_answer_of_the_bots() {
+    let rig = Rig::new();
+    let a = rig.bot("a", json!({}));
+    let own = rig.routine(json!({"bot": "a", "prompt": "Sum up", "when": "every 1h"}));
+    let fresh = rig.routine(json!({"bot": "a", "prompt": "Look", "when": "every 1h", "fresh": true}));
+    rig.advance(HOUR);
+    rig.tick();
+    rig.deliver("a", &a);
+    let task = rig.last(&fresh)["task"].as_str().unwrap().to_owned();
+    rig.service().tend(&task).unwrap();
+    let terminal = rig.ok("task.show", json!({"id": task}))["task"]["terminal"].as_str().unwrap().to_owned();
+    rig.core.set_status(&terminal, Status::Idle);
+    rig.service().tend(&task).unwrap();
+    rig.ok("bot.reply", json!({"bot": task, "text": "Two mails"}));
+    rig.tick();
+    rig.tick();
+    assert_eq!((rig.last(&fresh)["answer"].clone(), rig.last(&own)["state"].clone()), (json!("Two mails"), json!("running")));
+    rig.ok("bot.reply", json!({"bot": "a", "text": "Summed up"}));
+    rig.tick();
+    assert_eq!(rig.last(&own)["answer"], "Summed up");
 }
 
 #[test]

@@ -617,7 +617,7 @@ impl Service {
         let mut store = self.store();
         let config = registry::load(&self.home, &bot)?;
         let id = params.optional("message_id")?;
-        let (id, new) = store.reply(&bot, id, params.text("text")?, failed, self.now())?;
+        let (id, new) = store.reply(&bot, Kind::Reply, id, params.text("text")?, failed, self.now())?;
         self.reflect(&mut store, &config)?;
         Ok(json!({ "bot": bot, "message_id": id, "duplicate": !new }))
     }

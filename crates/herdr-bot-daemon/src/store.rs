@@ -197,6 +197,7 @@ impl Turns {
                 *self = Self { reflecting: true, ..Self::default() };
             }
             (Event::Delivered, _) => self.delivered += 1,
+            (Event::Replied, Kind::Routine) => {}
             (Event::Replied, _) if self.reflecting => self.reflecting = false,
             (Event::Replied, _) => self.replied += 1,
             _ => {}
@@ -366,7 +367,9 @@ impl Store {
 
     /// Records what `bot` answered, or the error its turn ended in. It is for
     /// reading only and never queued. `false` if that id is recorded already.
-    pub fn reply(&mut self, bot: &str, id: Option<String>, text: String, failed: bool, now: u64) -> io::Result<(String, bool)> {
+    /// `kind` is [`Kind::Reply`], or [`Kind::Routine`] for what a routine's session
+    /// of its own found out: no turn in the bot's terminal ended with it.
+    pub fn reply(&mut self, bot: &str, kind: Kind, id: Option<String>, text: String, failed: bool, now: u64) -> io::Result<(String, bool)> {
         validate_bot_id(bot)?;
         validate_length(&text, MAX_REPLY_BYTES)?;
         let id = id.unwrap_or_else(|| new_message_id(now));
@@ -379,7 +382,7 @@ impl Store {
             message_id: id.clone(),
             client_id: None,
             bot: USER.into(),
-            kind: Kind::Reply,
+            kind,
             from: bot.to_owned(),
             text,
             state: if failed { State::Failed } else { State::Delivered },
@@ -568,7 +571,7 @@ impl Log {
         self.turns.count(entry.event, message.kind);
         match entry.event {
             Event::Delivered => self.asked = (message.kind == Kind::Routine).then(|| message.message_id.clone()),
-            Event::Replied => {
+            Event::Replied if message.kind == Kind::Reply => {
                 if let Some(asked) = self.asked.take() {
                     let failed = message.state == State::Failed;
                     self.answers.insert(asked, Answer { text: message.text.clone(), failed });

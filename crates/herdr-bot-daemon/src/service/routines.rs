@@ -400,7 +400,9 @@ impl Service {
                 Due::At(at) => (at, begin(&mut store, &routine, Cause::Schedule, at, None, now)),
                 Due::Missed(at) => {
                     let why = "missed: neither the daemon nor this machine was running";
-                    (now, store.routines.skip(&routine, Cause::Schedule, at, why, now).map_err(ServiceError::from))
+                    // An interval keeps its rhythm.
+                    let since = if matches!(when, When::Every(_)) { at } else { now };
+                    (since, store.routines.skip(&routine, Cause::Schedule, at, why, now).map_err(ServiceError::from))
                 }
             };
             let done = begun.and_then(|()| Ok(store.routines.change(&routine.id, now, |r| r.since_ms = since)?));
@@ -599,6 +601,11 @@ impl Service {
         // The same key after a crash in between: it is not started twice.
         let key = format!("routine:{}:{}", run.id, run.attempt);
         let (message_id, task) = if routine.fresh {
+            // The bot may have been changed since the routine was made.
+            if let Err(e) = runs_alone(routine, &config) {
+                drop(store);
+                return self.run_failed(routine, &run, &e.message);
+            }
             let task = job(routine, &config, &run, text, key, self.home.bot(&routine.bot)?.dir)?;
             match store.tasks.add(task, now) {
                 Ok((task, _)) => (None, Some(task.id)),
@@ -738,7 +745,7 @@ impl Service {
         };
         // A bot in its own session has answered in its transcript already.
         if let Some(text) = answer.as_ref().filter(|_| run.task.is_some() && !nothing_new) {
-            self.store().reply(&run.bot, Some(format!("run-{}", run.id)), text.clone(), false, self.now())?;
+            self.store().reply(&run.bot, Kind::Routine, Some(format!("run-{}", run.id)), text.clone(), false, self.now())?;
         }
         self.change_open(run, |run| {
             run.state = RunState::Done;

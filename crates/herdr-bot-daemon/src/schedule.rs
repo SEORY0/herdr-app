@@ -23,6 +23,8 @@ use crate::paths::validate_bot_id;
 
 /// More often is no routine but a loop.
 pub const MIN_EVERY_MS: u64 = 60_000;
+/// How much later than its time a run may be found due, whatever the grace.
+const SLACK_MS: u64 = 60_000;
 const MAX_EVERY_MS: u64 = 366 * 86_400_000;
 const DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -106,13 +108,16 @@ impl When {
     }
 
     /// The last time in `(after, now]` that is at most `grace` old, and whether
-    /// an older one was missed when there is none.
+    /// an older one was missed when there is none. The daemon looks only every few
+    /// seconds, so [`SLACK_MS`] is never too late.
     pub fn due(&self, after: u64, now: u64, grace: u64, zone: &TimeZone) -> Due {
         let Some(first) = self.next(after, zone).filter(|at| *at <= now) else {
             return Due::NotYet;
         };
+        let grace = grace.max(SLACK_MS);
         if let When::Every(ms) = self {
-            return Due::At(after + (now - after) / ms * ms);
+            let last = after + (now - after) / ms * ms;
+            return if now - last <= grace { Due::At(last) } else { Due::Missed(last) };
         }
         let mut last = None;
         // Not from `after`: a machine can have been off for a year.
@@ -378,7 +383,11 @@ mod tests {
         assert_eq!(nine.due(last, ms("2026-12-23T10:01"), hour, &utc), Due::Missed(ms("2026-12-21T09:00")));
         assert_eq!(nine.due(last, ms("2026-12-21T09:00"), 0, &utc), Due::At(ms("2026-12-21T09:00")));
         let every = When::parse("every 1h").unwrap();
-        assert_eq!(every.due(last, ms("2026-12-20T12:10"), 0, &utc), Due::At(ms("2026-12-20T12:00")));
+        assert_eq!(every.due(last, ms("2026-12-20T12:10"), 0, &utc), Due::Missed(ms("2026-12-20T12:00")));
+        assert_eq!(every.due(last, ms("2026-12-20T12:10"), hour, &utc), Due::At(ms("2026-12-20T12:00")));
+        // Looked at a moment later than its time.
+        assert_eq!(every.due(last, ms("2026-12-20T12:00") + 2_000, 0, &utc), Due::At(ms("2026-12-20T12:00")));
+        assert_eq!(nine.due(last, ms("2026-12-21T09:00") + 2_000, 0, &utc), Due::At(ms("2026-12-21T09:00")));
     }
 
     #[test]

@@ -26,10 +26,17 @@ pub fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
             break status;
         }
         if Instant::now() >= deadline {
-            // All it started, if it was put in a group of its own.
+            // All it started: on Unix, if it was put in a group of its own.
             #[cfg(unix)]
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            #[cfg(windows)]
+            {
+                let mut tree = Command::new("taskkill");
+                tree.args(["/T", "/F", "/PID", &child.id().to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                hide_console(&mut tree);
+                let _ = tree.status();
             }
             let _ = child.kill();
             let _ = child.wait();

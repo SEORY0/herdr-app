@@ -587,7 +587,7 @@ the last 100 runs of each routine stay.
 | `--fresh` | each run is a subagent (Phase 4) with the bot's persona, memory and skills, beside the bot's own session. Its answer goes into the bot's chat, and the next run is told the last result | off |
 | `--quiet` | the bot answers `NOTHING_NEW` when nothing is new; that, and the same answer as last time, notifies nobody | off |
 | `--retries <n>` | more attempts after a failure, 1 minute later, then 2, 4, and up to 15 | 1 |
-| `--grace <time>` | how late a run may start after the machine was off. Of several missed times only the last one counts | 1h |
+| `--grace <time>` | how late a run may start after the machine was off, at least a minute. Of several missed times only the last one counts | 1h |
 | `--cooldown <time>` | the least time between two starts; at least 10 s for events | 0, for events 5m |
 | `--max-per-day <n>` | starts on one day in the routine's time zone | 300, for events 20 |
 | `--no-notify` | no notification when a run ends | on |

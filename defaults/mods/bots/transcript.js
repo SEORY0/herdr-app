@@ -88,7 +88,7 @@ export function items(entries) {
     if (!item) {
       // The message itself is on an older page.
       if (!message.text) continue;
-      const room = fromRoom(message), task = fromTask(message) ?? fromRoutine(message);
+      const room = fromRoom(message), task = outgoing ? null : fromTask(message) ?? fromRoutine(message);
       item = { id, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, at, outgoing, steps: [] };
       all.set(id, item);
     }
