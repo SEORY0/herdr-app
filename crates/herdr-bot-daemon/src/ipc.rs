@@ -31,7 +31,11 @@ impl Endpoint {
         }
         #[cfg(windows)]
         {
-            Endpoint::NamedPipe(home.pipe_name())
+            if let Some(port) = read_port_file(home) {
+                Endpoint::Localhost(port)
+            } else {
+                Endpoint::NamedPipe(home.pipe_name())
+            }
         }
     }
 
@@ -120,6 +124,13 @@ pub fn serve(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
     }
 }
 
+#[cfg(windows)]
+fn read_port_file(home: &BotHome) -> Option<u16> {
+    std::fs::read_to_string(home.port_path())
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+}
+
 pub fn call(home: &BotHome, request: &Request) -> io::Result<Response> {
     let line = serde_json::to_string(request)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -176,6 +187,7 @@ fn serve_unix(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
+    eprintln!("herdr-botd {} serving {}", crate::VERSION, path.display());
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -226,6 +238,7 @@ fn serve_localhost(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     std::fs::write(home.port_path(), format!("{port}\n"))?;
+    eprintln!("herdr-botd {} serving 127.0.0.1:{port}", crate::VERSION);
     let result = loop {
         if stop.load(Ordering::Relaxed) {
             break Ok(());
@@ -251,13 +264,9 @@ fn call_windows(home: &BotHome, line: &str) -> io::Result<String> {
     match call_named_pipe(&home.pipe_name(), line) {
         Ok(reply) => Ok(reply),
         Err(pipe_error) => {
-            if !home.port_path().is_file() {
+            let Some(port) = read_port_file(home) else {
                 return Err(pipe_error);
-            }
-            let port: u16 = std::fs::read_to_string(home.port_path())?
-                .trim()
-                .parse()
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            };
             let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
             stream.set_read_timeout(Some(Duration::from_secs(3)))?;
             stream.set_write_timeout(Some(Duration::from_secs(3)))?;
@@ -310,6 +319,9 @@ fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
                 ));
             }
             return Err(err);
+        }
+        if first {
+            eprintln!("herdr-botd {} serving {}", crate::VERSION, home.pipe_name());
         }
         first = false;
         let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };

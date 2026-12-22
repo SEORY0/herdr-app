@@ -55,10 +55,6 @@ fn serve() -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     ctrlc_or_term(flag);
-    eprintln!(
-        "herdr-botd {VERSION} serving {}",
-        ipc::Endpoint::for_home(&home).display()
-    );
     ipc::serve(&home, stop).map_err(|e| e.to_string())
 }
 
