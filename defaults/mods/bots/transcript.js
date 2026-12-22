@@ -77,6 +77,19 @@ export function fromRoutine(message) {
   }
 }
 
+/** A message from a channel: who wrote it, where, and only what they wrote; null for other messages. */
+export function fromChannel(message) {
+  if (message.kind !== "channel") return null;
+  const text = message.text ?? "";
+  try {
+    // The first block: what they wrote cannot end it, for it is JSON.
+    const start = text.indexOf("```json\n") + 8, said = JSON.parse(text.slice(start, text.indexOf("\n```", start)));
+    return { title: said.channel ?? "", text: said.text ?? text };
+  } catch {
+    return { title: "", text };
+  }
+}
+
 /** One item per message from a bot's log, where each delivery step is a line of its own.
  *  `outgoing`: the bot wrote it, to another bot or as its answer. */
 export function items(entries) {
@@ -88,7 +101,7 @@ export function items(entries) {
     if (!item) {
       // The message itself is on an older page.
       if (!message.text) continue;
-      const room = fromRoom(message), task = outgoing ? null : fromTask(message) ?? fromRoutine(message);
+      const room = fromRoom(message), task = outgoing ? null : fromTask(message) ?? fromRoutine(message) ?? fromChannel(message);
       item = { id, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, at, outgoing, steps: [] };
       all.set(id, item);
     }

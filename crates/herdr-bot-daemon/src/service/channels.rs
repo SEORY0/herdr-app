@@ -149,6 +149,23 @@ impl Service {
         Ok(json!({ "link": link }))
     }
 
+    /// Who may write there from now on, in place of who could until now.
+    pub(super) fn channel_allow(&self, params: Params) -> Reply {
+        params.only(&["name", "allow", "caller"])?;
+        self.person_only(&params)?;
+        let name = params.text("name")?;
+        let allow: Vec<String> = params.optional("allow")?.unwrap_or_default();
+        let mut store = self.store();
+        let mut connection = store.channels.named(&name)?.0.clone();
+        let mut changed = None;
+        for link in connection.links.iter_mut().filter(|l| l.name == name) {
+            link.allow = allow.clone();
+            changed = Some(link.clone());
+        }
+        store.channels.save(connection, self.now())?;
+        Ok(json!({ "link": changed }))
+    }
+
     /// Every connection as it is now, and what waits for the person.
     pub(super) fn channel_list(&self, params: Params) -> Reply {
         params.only(&[])?;
@@ -182,6 +199,7 @@ impl Service {
             out.attempts = 0;
             out.next_attempt_ms = None;
             out.error = None;
+            out.told = false;
         })
     }
 
@@ -630,7 +648,7 @@ impl Service {
     }
 }
 
-fn for_the_person(out: &Outgoing) -> bool {
+pub(super) fn for_the_person(out: &Outgoing) -> bool {
     matches!(out.state, OutState::Waiting | OutState::Failed | OutState::Unsure)
 }
 

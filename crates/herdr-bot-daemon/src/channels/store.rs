@@ -156,6 +156,9 @@ pub struct Outgoing {
     pub parts_sent: usize,
     #[serde(default)]
     pub attempts: u32,
+    /// The person was told that it waits for them.
+    #[serde(default)]
+    pub told: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_attempt_ms: Option<u64>,
     pub created_at: String,
@@ -416,6 +419,7 @@ impl Channels {
             error: None,
             parts_sent: 0,
             attempts: 0,
+            told: false,
             next_attempt_ms: None,
             created_at: time::rfc3339(now),
             updated_at: time::rfc3339(now),

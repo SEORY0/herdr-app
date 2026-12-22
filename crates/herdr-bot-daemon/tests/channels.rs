@@ -160,6 +160,11 @@ fn only_who_is_allowed_gets_in_and_not_too_often() {
 
     rig.take(said("1", "U9", "let me in"));
     assert_eq!(rig.turned_away(), "not allowed to write here");
+    assert_eq!(rig.ask("channel.allow", json!({"name": "eng", "allow": []})), Err("invalid".into()));
+    rig.ok("channel.allow", json!({"name": "eng", "allow": ["U9"]}));
+    rig.take(said("1.5", "U1", "hi"));
+    assert_eq!(rig.turned_away(), "not allowed to write here");
+    rig.ok("channel.allow", json!({"name": "eng", "allow": ["U1", "U2"]}));
     rig.take(Incoming { place: Place { channel: "C9".into(), thread: None }, ..said("2", "U1", "hi") });
     assert_eq!(rig.turned_away(), "the channel is not linked");
     assert!(rig.waiting("a").is_empty());
@@ -270,11 +275,20 @@ fn what_a_bot_posts_by_itself_waits_for_the_person() {
         ("channel.approve", json!({"id": id})), ("channel.reject", json!({"id": id})), ("channel.unlink", json!({"name": "eng"})),
         ("channel.disconnect", json!({"id": "work"})), ("channel.connect", json!({"id": "work", "messenger": "slack"})),
         ("channel.link", json!({"connection": "work", "channel": "C2", "bot": "a", "allow": ["U3"]})), ("channel.may", json!({})),
+        ("channel.allow", json!({"name": "eng", "allow": ["U3"]})),
     ] {
         let mut params = params;
         params["caller"] = json!(a);
         assert_eq!(rig.ask(op, params), Err("not_allowed".into()), "{op}");
     }
+    // The person is told, once.
+    let told = || rig.ok("routine.notices", json!({}))["notices"].clone();
+    assert_eq!(told(), json!([{"kind": "outgoing", "bot": "a", "name": "eng", "text": "The build is red", "state": "waiting"}]));
+    assert_eq!(told(), json!([]));
+    paper.errors.lock().unwrap().push(ChannelError::Refused("not_in_channel".into()));
+    rig.ok("channel.approve", json!({"id": id}));
+    assert!(rig.send_out(&paper).is_empty());
+    assert_eq!(told()[0]["state"], "failed");
     rig.ok("channel.approve", json!({"id": id}));
     assert_eq!(rig.send_out(&paper), [(place(None), "The build is red".into())]);
     // The person's own goes out at once.

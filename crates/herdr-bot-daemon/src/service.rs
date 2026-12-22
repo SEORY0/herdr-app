@@ -366,6 +366,7 @@ impl Service {
             "channel.connect" => self.channel_connect(params),
             "channel.disconnect" => self.channel_disconnect(params),
             "channel.link" => self.channel_link(params),
+            "channel.allow" => self.channel_allow(params),
             "channel.unlink" => self.channel_unlink(params),
             "channel.list" => self.channel_list(params),
             "channel.links" => self.channel_links(params),

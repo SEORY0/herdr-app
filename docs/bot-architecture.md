@@ -7,7 +7,7 @@ This repository is a fork of [herdrdev/herdr-app](https://github.com/herdrdev/he
 Two layers stay separate:
 
 1. **Built-in mods** in the Herdr window: bots sidebar, chat UI, `@mention` rooms, and other surfaces the person sees.
-2. **`herdr-botd`**, a persistent Rust daemon in `crates/herdr-bot-daemon`. It owns the bot registry, the idle-only delivery queue and the rooms, and later routines and external channel listeners.
+2. **`herdr-botd`**, a persistent Rust daemon in `crates/herdr-bot-daemon`. It owns the bot registry, the idle-only delivery queue, the rooms, the routines and the connections to messengers.
 
 The daemon is meant to run as a background process under herdr-core (`hc`). Closing the desktop window must not stop routines, room relays, or channel sockets.
 
@@ -60,6 +60,9 @@ $HERDR_BOT_HOME/
     context/<id>.*      what a bot's terminal was told of them (Phase 3)
     tasks/<id>.jsonl    the jobs a bot handed to subagents (Phase 4)
     routines/<id>.jsonl what a bot does by itself, and its runs (Phase 5)
+    channels/<id>.json  a connection to a messenger, with its links (Phase 6)
+    channels/<id>.jsonl what came in and what goes out there (Phase 6)
+    secrets/<id>.json   its tokens, for your account only (Phase 6)
     harness/<id>.json   settings a claude bot is started with, to report its answers (Phase 2)
     index.json          a summary of the bots, derived, for outside readers
     trash/              deletions in progress
@@ -510,6 +513,7 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 | `stop_subagent` | `task.stop` |
 | `remember` | `memory.propose` with one line (Phase 3) |
 | `propose_routine`, `list_routines` | `routine.propose` and `routine.list` for this bot (Phase 5) |
+| `list_channels`, `post_to_channel` | `channel.links` and `channel.send` for this bot (Phase 6) |
 | `read_skill` | `skill.show` (Phase 3) |
 
 ### IPC and command line
@@ -637,6 +641,141 @@ herdr-botd routine create ada "Triage the new issues" --when "every 1h" --check 
 herdr-botd routine show <id>
 ```
 
+## Phase 6: channels
+
+People outside can write to a bot or a room from a messenger, and read the answer there. Slack is the first; each messenger is an
+adapter (`src/channels/`, trait `Adapter`: listen, split, send), and everything below is the same for all of them.
+
+A bot can run commands, so what comes from outside is let in narrowly and goes out carefully:
+
+- Nobody gets in by default. A **link** ties one channel (or one thread in it) to one bot or room and lists who may write there, by the
+  messenger's own member ids. Everybody else is turned away, and the daemon keeps their id but not what they wrote.
+- The bot gets the text as JSON inside a frame that calls it a guest's words, not the person's, and says what not to do because of it.
+- A bot that runs without asking for approval cannot be linked. If a linked bot is changed to do that, messages stop getting in.
+- A suggestion for the bot's memory that came out of such a turn waits for the person, also where `memory_updates` is `auto`.
+- Only answers go out by themselves, to the thread that asked. The rest waits for the person (see *Out*).
+
+None of this makes a model immune to a cleverly written message. Allow people you would let use the bot, and mind what the bot's working
+directory holds.
+
+### Setting up Slack
+
+Slack is reached by Socket Mode: the daemon connects to Slack, so your machine needs no public address.
+
+1. At <https://api.slack.com/apps>, choose **Create New App**, **From a manifest**, your workspace, and paste this as YAML:
+
+   ```yaml
+   display_information:
+     name: Herdr bots
+   features:
+     app_home:
+       messages_tab_enabled: true
+       messages_tab_read_only_enabled: false
+     bot_user:
+       display_name: herdr
+       always_online: false
+   oauth_config:
+     scopes:
+       bot:
+         - app_mentions:read
+         - channels:history
+         - groups:history
+         - im:history
+         - chat:write
+   settings:
+     event_subscriptions:
+       bot_events:
+         - app_mention
+         - message.channels
+         - message.groups
+         - message.im
+     socket_mode_enabled: true
+     token_rotation_enabled: false
+   ```
+
+2. **Basic Information**, **App-Level Tokens**: generate one with the scope `connections:write`. It begins with `xapp-`.
+3. **Install App**: install it to the workspace. The bot token begins with `xoxb-`.
+4. Give both to the daemon. The command asks for them and does not show what you type:
+
+   ```sh
+   herdr-botd channel connect slack
+   ```
+
+   For a script, `HERDR_SLACK_APP_TOKEN` and `HERDR_SLACK_BOT_TOKEN` work, too. Tokens are never an argument, for those show in process lists.
+5. In Slack, `/invite @herdr` in the channel. Copy the channel's id (its name, then the bottom of **About**) and your member id (your
+   profile, **⋮**, **Copy member ID**).
+6. Link it, here or in the `bots` mod:
+
+   ```sh
+   herdr-botd channel link C0123456789 --bot ada --allow U0123456789 --as eng --mention-only
+   ```
+
+A direct message to the app is a channel, too, whose id begins with `D`. Write one; it is turned away, and `channel list` and the mod show
+the ids to link.
+
+Tokens are in `.state/secrets/<connection>.json`, which only your account can read (0600 in a 0700 directory; on Windows the
+file's access list names only you). They are in no request, answer, log or error. Bots run as your account, though, so a
+bot that is allowed to read any file can read this one, as it can your SSH keys. To replace tokens, connect again; to revoke them, use Slack's page.
+
+### In
+
+A message is recorded in `.state/channels/<connection>.jsonl` and queued for the bot (kind `channel`), and only then does Slack hear that it arrived. Slack
+sends it again otherwise, and one that comes twice is one. From there it is as any message: it waits until the bot is idle. In a room it is
+posted with who wrote it, and `@mentions` in it count; the hop and turn limits of the room hold.
+
+| Link option | Meaning | Default |
+| --- | --- | --- |
+| `--bot <id>` or `--room <id>` | who reads it | needed |
+| `--allow <id,...>` | who may write; `channel allow <name> <id,...>` changes it | needed |
+| `--thread <ts>` | only that thread; its link goes before the channel's | the whole channel |
+| `--mention-only` | only what mentions the app, and what follows in a thread that it answers in | off |
+| `--notices` | how the bot's routines ended is posted there (not those with `--no-notify`) | off |
+| `--per-hour <n>` | messages taken in an hour | 30 |
+
+### Out
+
+| What | Goes out |
+| --- | --- |
+| The answer to a message from outside | by itself, if the harness said that this message began the turn (the `[herdr message m-…]` line, see Phase 5) |
+| What members of a room say in the turn that a message from outside began | by itself |
+| How a routine ended, for a link with `--notices` | by itself |
+| Any of these that looks like it has a secret in it, or an answer after an error or after something else was typed in | after the person accepts it |
+| What a bot posts unasked (`post_to_channel`, `channel send`) | after the person accepts it |
+| What the person sends | by itself |
+
+What waits is in the bot's chat and on the **Channels** page of the `bots` mod, with **Send** and **Don't send**, and in `channel outbox`. The person is
+notified once, as for routines. Ten messages of a bot can wait; an answer after that stays in the bot's own chat only.
+
+What goes out is written down before it is sent. If Slack says that it was not posted, it is tried again, after as long as Slack asks for. If
+nobody can tell whether it was posted (a timeout, or the daemon stopped meanwhile), it is not sent again by itself: it waits as `unsure`.
+Long texts go out as up to 6 messages of 3,000 characters. Markdown becomes Slack's, and `<!channel>` or `<@…>` in a bot's text notifies nobody.
+
+### Command line, IPC and tools
+
+| Command | Op | Who |
+| --- | --- | --- |
+| `channel connect slack [<id>]`, `channel disconnect <id>` | `channel.connect`, `channel.disconnect` | the person |
+| `channel link`, `channel allow`, `channel unlink` | `channel.link`, `channel.allow`, `channel.unlink` | the person |
+| `channel approve <id>`, `channel reject <id>` | `channel.approve`, `channel.reject` | the person |
+| `channel list`, `channel outbox [--all]` | `channel.list`, `channel.outbox` | anybody |
+| `channel send <name> <text>` | `channel.send` | the person; a bot's waits |
+| tools `list_channels`, `post_to_channel` | `channel.links`, `channel.send` | a bot, for its own links |
+
+As in Phase 3, the caller is known by its terminal, which stops a bot that means well and not one that sets out to deceive.
+
+### Limits
+
+- What is written while the daemon is off is missed, unless Slack still tries again. Socket Mode has no way to ask for it later.
+- Text only: files, reactions, edits and what other apps write are left out.
+- The WebSocket does not go through an HTTP proxy.
+- A connection that Slack refuses (a revoked token) is tried again every 5 minutes, and shown as an error until then.
+- The tests use a stand-in for Slack on this machine (`tests/channels.rs`). `HERDR_SLACK_API` points the daemon to one; it takes only an address of this machine, for it gets the tokens.
+
+### Another messenger
+
+Implement `Adapter` in `src/channels/<name>.rs`, and add it to `Messenger` with its tokens. `listen` gives each message to the `Sink` and acknowledges it
+only once `take` returned; `send` says whether a failure was `Refused`, may be tried `Later`, or is `Unsure`. The rest needs no change.
+
 ## Roadmap
 
 | Phase | Goal |
@@ -647,6 +786,6 @@ herdr-botd routine show <id>
 | **3** | Per-bot persona, long-term memory and skills (`SKILL.md`), with review, history and undo. |
 | **4** | Background subagents with reports to the bot's queue; the daemon's tools over MCP. |
 | **5** | Routines: what bots do by themselves at a time or after an event, with checks, limits, history and notifications. |
-| **6** | External channels, Slack Socket Mode first, then other messengers. |
+| **6** | Channels: bots and rooms answer allowed people in a messenger, Slack by Socket Mode first, with the rest waiting for the person. |
 
 The desktop app does not start `herdr-botd` by itself; `herdr-botd core ensure` does, also from the `bots` mod.

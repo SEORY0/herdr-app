@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use super::channels::for_the_person;
 use super::subagents::{GONE_MS, IDLE_MS, SILENT_MS};
 use super::{Flushing, Params, Reply, Service, ServiceError, to_json};
 use crate::config::{BotConfig, is_known_harness};
@@ -316,6 +317,7 @@ impl Service {
             let (title, text) = match notice["kind"].as_str() {
                 Some("proposed") => (format!("@{} suggests a routine", word("bot")), format!("{} ({})", word("name"), word("text"))),
                 Some("failed") => (format!("{} failed (@{})", word("name"), word("bot")), word("text")),
+                Some("outgoing") => (format!("A message to {} waits for you", word("name")), word("text")),
                 _ => (format!("{} (@{})", word("name"), word("bot")), word("text")),
             };
             // Kept for the next window if this machine cannot show it.
@@ -328,7 +330,7 @@ impl Service {
         Ok(())
     }
 
-    /// Not told yet, oldest first, each with the id of its routine or run.
+    /// Not told yet, oldest first, each with the id of its routine, run or message to a channel.
     fn notices(&self, store: &mut Store) -> Result<Vec<(String, Value)>, ServiceError> {
         let now = self.now();
         let mut notices = Vec::new();
@@ -354,12 +356,20 @@ impl Service {
             });
             notices.push((run.id, notice));
         }
+        for out in store.channels.outgoing().filter(|o| for_the_person(o) && !o.told) {
+            let notice = json!({
+                "kind": "outgoing", "bot": out.bot, "name": out.link, "text": plain(&out.text), "state": out.state,
+            });
+            notices.push((out.id.clone(), notice));
+        }
         Ok(notices)
     }
 
     fn told(&self, store: &mut Store, id: &str) -> Result<(), ServiceError> {
         if store.routines.find(id).is_some() {
             store.routines.change(id, self.now(), |r| r.told = true)?;
+        } else if store.channels.out(id).is_ok() {
+            store.channels.change(id, self.now(), |out| out.told = true)?;
         } else {
             store.routines.change_run(id, self.now(), |run| run.tell = false)?;
         }

@@ -20,6 +20,8 @@ Channels (see Phase 6 in docs/bot-architecture.md for setting up Slack)
       --mention-only        only what mentions the app, and what follows in that thread
       --notices             how the bot's routines ended is posted there too
       --per-hour <n>        messages taken in an hour (default 30)
+  channel allow <name> <id,...>
+                            who may write there, in place of who could
   channel unlink <name>
   channel list              connections, links, who was turned away, what waits for you
   channel send <name> <text>
@@ -46,7 +48,7 @@ pub(super) fn run(context: &mut Context, action: &str, args: Vec<String>) -> Res
                 Some(on) => on.to_owned(),
                 None => the_only_one(context)?,
             };
-            let allow: Vec<_> = args.value("allow").unwrap_or_default().split(',').map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect();
+            let allow = ids(args.value("allow").unwrap_or_default());
             let mut request = Request::new("channel.link").with("channel", channel).with("connection", on).with("allow", allow);
             for (option, param) in [("bot", "bot"), ("room", "room"), ("as", "name"), ("thread", "thread")] {
                 request = request.with(param, args.value(option));
@@ -54,6 +56,10 @@ pub(super) fn run(context: &mut Context, action: &str, args: Vec<String>) -> Res
             request = numbers(request, &args, &[("per-hour", "per_hour")])?;
             let request = request.with("mention_only", args.switch("mention-only")).with("notices", args.switch("notices"));
             context.show(&by_caller(request), link)
+        }
+        "allow" => {
+            let ([name, allow], _) = plain(context, args, ["name", "ids"], &[], &[])?;
+            context.show(&by_caller(Request::new("channel.allow").with("name", name).with("allow", ids(&allow))), link)
         }
         "unlink" => {
             let ([name], _) = plain(context, args, ["name"], &[], &[])?;
@@ -141,6 +147,10 @@ fn typed(prompt: &str) -> std::io::Result<String> {
         eprintln!();
     }
     read.map(|_| line)
+}
+
+fn ids(list: &str) -> Vec<String> {
+    list.split(',').map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect()
 }
 
 fn the_only_one(context: &Context) -> Result<String> {
