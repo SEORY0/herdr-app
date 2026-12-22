@@ -134,6 +134,8 @@ fn subagents_from_the_command_line_and_over_mcp() {
     assert_eq!(answers.iter().map(|a| &a["id"]).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(answers[1]["result"]["isError"], false, "{output}");
     assert!(text(home, &["task", "list"]).contains("starting\tDigging"));
+    // As the window writes it: a text that looks like an option is none.
+    assert!(json(home, &["task", "start", "--bot", "ada", " --look"])["task"]["text"].as_str().unwrap().contains("--look"));
 }
 
 #[test]

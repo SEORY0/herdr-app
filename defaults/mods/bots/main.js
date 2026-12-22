@@ -24,14 +24,14 @@ const UI = { div, svg, v_flex, h_flex, Input, InputState, Textarea, TextareaStat
 const keyOf = (at) => `${at.kind}:${at.id}`;
 const SLACK = 16; // the padding under the last line, which showing it leaves out
 
-/** A scroll area that stays at its end: until the person scrolls up, also when its size changes. */
-const end = () => ({ handle: ScrollHandle.new(), height: null, end: 0, on: true });
+/** A scroll area that stays at its end until the person scrolls up or opens something in it. */
+const end = () => ({ handle: ScrollHandle.new(), y: 0, on: true });
 function follow(area, last) {
-  const y = area.handle.offset().y, height = area.handle.viewport_size().height;
-  const bottom = area.handle.content_size().height - height;
-  // Resized, it is still where its end was, unless the person scrolled up since.
-  if (area.height !== null) area.on = y >= bottom - SLACK || (area.on && height !== area.height && y >= area.end - SLACK);
-  Object.assign(area, { height, end: bottom });
+  const y = area.handle.offset().y;
+  const bottom = area.handle.content_size().height - area.handle.viewport_size().height;
+  // What grows it, or takes some of its height, moves its end away but not where it is.
+  area.on = y >= bottom - SLACK || (area.on && y >= area.y);
+  area.y = y;
   if (area.on && last >= 0) area.handle.scroll_to_item(last);
 }
 
@@ -139,7 +139,7 @@ export default class Bots extends View {
     if (!at || this.daemon.state === "missing") return;
     const mine = ++this.asked;
     const limit = String(this.limit);
-    let log = null, error = null, screen = null;
+    let log = null, error = null;
     try {
       if (at.kind === "bot") {
         const { entries = [] } = await this.botd(["history", at.id, "--limit", limit]);
@@ -151,19 +151,23 @@ export default class Bots extends View {
     } catch (e) {
       error = e.message;
     }
-    const terminal = this.peeking && at.kind === "bot" ? this.terminal(at.id)?.address : null;
-    if (terminal) {
-      const read = await hc(["read", terminal, "--lines", "40"]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
-      screen = read.code === 0 ? squeeze(read.stdout) : `Couldn't read ${terminal}: ${(read.stderr ?? "").trim()}`;
-    }
     // Another one was chosen, or asked for again, meanwhile.
     if (mine !== this.asked) return;
     this.logError = error;
-    this.screen = screen;
-    if (screen !== null) follow(this.screenScroll, screen.split("\n").length - 1);
-    if (!log) return;
-    this.log = log;
-    follow(this.scroll, log.items.length);
+    if (log) {
+      this.log = log;
+      follow(this.scroll, log.items.length);
+    }
+    await this.peek(at, mine);
+  }
+
+  /** Reads the bot's screen. Not its history: for that hc scrolls the agent's own screen, for seconds. */
+  async peek(at, mine) {
+    const terminal = this.peeking && at.kind === "bot" ? this.terminal(at.id)?.address : null;
+    const read = terminal && await hc(["read", terminal]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+    if (mine !== this.asked) return;
+    this.screen = !read ? null : read.code === 0 ? squeeze(read.stdout) : `Couldn't read ${terminal}: ${(read.stderr ?? "").trim()}`;
+    if (read) follow(this.screenScroll, this.screen.split("\n").length - 1);
   }
 
   item(at) {
@@ -236,7 +240,7 @@ export default class Bots extends View {
     this.logError = null;
     this.screen = null;
     this.peeking = false;
-    Object.assign(this.scroll, { height: null, on: true });
+    Object.assign(this.scroll, { y: 0, on: true });
     this.notice = null;
     this.limit = PAGE;
     this.composer.set_value(at ? this.drafts.get(keyOf(at)) ?? "" : "");
@@ -375,6 +379,7 @@ export default class Bots extends View {
 
   toggle(id, cx) {
     if (!this.open.delete(id)) this.open.add(id);
+    this.scroll.on = false; // what was opened stays where it is
     cx.notify();
   }
 
@@ -575,7 +580,7 @@ export default class Bots extends View {
       this.button(t, "bots-peek", this.peeking ? "Hide screen" : "Peek", (_e, cx) => {
         this.peeking = !this.peeking;
         this.screen = null;
-        Object.assign(this.screenScroll, { height: null, on: true });
+        Object.assign(this.screenScroll, { y: 0, on: true });
         cx.notify();
         cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
       }),

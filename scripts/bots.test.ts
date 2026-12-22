@@ -273,6 +273,13 @@ test("a chat stays at its end until the person scrolls up", async () => {
   // The composer or the screen took some of its height.
   expect(await look({ height: 300 })).toEqual([["scroll", 10]]);
   expect(await look({ y: 700 })).toEqual([["scroll", 10]]);
+  // A message was laid out later.
+  expect(await look({ content: 1200 })).toEqual([["scroll", 10]]);
+  expect(await look({ y: 900 })).toEqual([["scroll", 10]]);
+  // Something was opened.
+  s.view.toggle("steps-m1", s.cx);
+  expect(await look({ content: 1300 })).toEqual([]);
+  expect(await look({ y: 700, content: 1000 })).toEqual([["scroll", 10]]);
   // Scrolled up, also in between a change of its size and the next look.
   expect(await look({ y: 200, height: 250 })).toEqual([]);
   s.answers["room history"] = said(11);
@@ -332,7 +339,7 @@ test("a blocked bot asks for an answer in its terminal; peeking reads its screen
   await s.click("bots-respond");
   expect(s.effects.slice(-2)).toEqual([["closeOverlay", "o1"], ["terminal.peek", { terminal: "t1" }]]);
   await s.click("bots-peek");
-  expect(s.effects).toContainEqual(["hc", "read", "t1", "--lines", "40"]);
+  expect(s.effects).toContainEqual(["hc", "read", "t1"]);
   expect(textOf(find(s.draw(), "bots-screen"))).toContain("$ screen");
   await s.click("bots-peek");
   expect(find(s.draw(), "bots-screen")).toBeNull();
@@ -593,7 +600,7 @@ test("subagents are listed under their bot, and one that needs the person leads 
   expect(find(s.draw(), "bots-task-start").click).toBeUndefined();
   s.view.page.job.set_value("--look here");
   await s.click("bots-task-start");
-  expect(s.calls).toContainEqual(["task", "start", "--bot", "ada", "--", "--look here"]);
+  expect(s.calls).toContainEqual(["task", "start", "--bot", "ada", " --look here"]);
   expect(s.view.page.job.value()).toBe("");
 });
 
