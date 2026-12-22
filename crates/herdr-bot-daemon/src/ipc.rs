@@ -357,11 +357,11 @@ fn call_named_pipe(name: &str, line: &str) -> io::Result<String> {
         match call_named_pipe_once(name, line) {
             Ok(reply) => return Ok(reply),
             Err(error)
-                if start.elapsed() < Duration::from_secs(3)
-                    && matches!(error.raw_os_error(), Some(2 | 231 | 233)) =>
+                if start.elapsed() < Duration::from_millis(200)
+                    && matches!(error.raw_os_error(), Some(231 | 233)) =>
             {
-                // 2: pipe not created yet, 231: busy, 233: server disconnected
-                // before the reply was read.
+                // 231: pipe busy, 233: server disconnected before the reply was read.
+                // A missing pipe is normal before serve listens and during localhost fallback.
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(error) => return Err(error),
