@@ -12,6 +12,7 @@ use std::thread;
 
 use super::{Flushing, Params, Reply, Service, ServiceError, to_json};
 use crate::config::{BotConfig, is_known_harness};
+use crate::context;
 use crate::core::{BOT_LABEL, CoreError, Launch, SEEN_LABEL, Status, TASK_LABEL};
 use crate::registry;
 use crate::replies;
@@ -21,9 +22,9 @@ use crate::tasks::{self, Task, TaskState};
 /// Programs that end before they take the job are started so many times.
 const MAX_LAUNCHES: u32 = 3;
 /// A program is taken for finished after being idle this long without a report.
-const IDLE_MS: u64 = 30_000;
+pub(super) const IDLE_MS: u64 = 30_000;
 /// The same for one that should have reported: its hooks may be turned off.
-const SILENT_MS: u64 = 120_000;
+pub(super) const SILENT_MS: u64 = 120_000;
 /// How long the program has to end its turn after its report, before its terminal is ended.
 const CLEAN_MS: u64 = 5_000;
 const CLEAN_ANYWAY_MS: u64 = 60_000;
@@ -100,6 +101,7 @@ impl Service {
             parent_terminal: None,
             report: None,
             error: None,
+            run: None,
             tell: false,
             message_id: None,
             cleaned: false,
@@ -167,19 +169,22 @@ impl Service {
     pub(super) fn task_report(&self, params: Params) -> Reply {
         params.only(&["id", "text"])?;
         let id = params.text("id")?;
-        let new = self.take_report(&id, params.text("text")?)?;
+        let new = self.take_report(&id, params.text("text")?, false)?;
         let task = self.store().tasks.get(&id)?.clone();
         Ok(json!({ "task": task_json(&task)?, "duplicate": !new }))
     }
 
     /// `false` when the job is over already: only the first report counts.
-    pub(super) fn take_report(&self, id: &str, text: String) -> Result<bool, ServiceError> {
+    pub(super) fn take_report(&self, id: &str, text: String, failed: bool) -> Result<bool, ServiceError> {
         if text.trim().is_empty() {
             return Err(ServiceError::new("invalid", "a report needs text"));
         }
         let task = self.store().tasks.get(id)?.clone();
         if !task.state.open() || !task.sent {
             return Ok(false);
+        }
+        if failed {
+            return self.finish(id, TaskState::Failed, Some(text), Some("its last turn ended in an error".into()), true);
         }
         self.finish(id, TaskState::Done, Some(text), None, true)
     }
@@ -212,17 +217,18 @@ impl Service {
         }
     }
 
-    fn end_terminal(&self, id: &str) -> Result<(), ServiceError> {
+    pub(super) fn end_terminal(&self, id: &str) -> Result<(), ServiceError> {
         if let Some(terminal) = self.core.find(TASK_LABEL, id)? {
             self.core.kill(&terminal.address)?;
         }
         self.store().tasks.change(id, self.now(), |t| t.cleaned = true)?;
         replies::forget(&self.home, id);
+        context::forget(&self.home, id);
         Ok(())
     }
 
     /// Records the end of a job, and tells the bot. `false` if it was over already.
-    fn finish(
+    pub(super) fn finish(
         &self,
         id: &str,
         state: TaskState,
@@ -239,7 +245,7 @@ impl Service {
             t.state = state;
             t.report = report;
             t.error = error;
-            t.tell = tell;
+            t.tell = tell && t.run.is_none();
         })?;
         self.tell_owner(&mut store, id)?;
         Ok(true)
@@ -371,6 +377,12 @@ impl Service {
         let mut argv = task.argv.clone();
         if task.known_harness {
             argv.extend(replies::launch_args(&self.home, &task.harness, &task.id, &self.program)?);
+            if task.run.is_some() {
+                // The bot itself, in a session of its own.
+                let config = registry::load(&self.home, &task.bot)?;
+                let text = self.context(&mut self.store(), &config).map(|c| c.text).unwrap_or_default();
+                argv.extend(context::launch_args(&self.home, &task.harness, &task.id, &text)?);
+            }
         }
         let labels = [(TASK_LABEL.to_owned(), task.id.clone()), (SEEN_LABEL.to_owned(), "0".to_owned())];
         let launch = Launch {
@@ -480,6 +492,9 @@ fn job(task: &Task, command: &str) -> String {
         true => "Your last message is your report: it goes back by itself when your turn ends.".into(),
         false => format!("When you are done, send your report with\n{command} task report {} '<report>'", task.id),
     };
+    if task.run.is_some() {
+        return if task.known_harness { task.text.clone() } else { format!("{}\n\n{report}", task.text) };
+    }
     format!(
         "[herdr subagent] You do one job for {}, an agent that cannot see this terminal and cannot answer questions. \
          {report} Say in it what you did, what you found and what is left open. If you need a permission, ask for it here as usual: the person decides.\n\n\

@@ -9,12 +9,13 @@
 //!
 //! Rooms live beside the logs in `<home>/.state/rooms` (see `rooms`), changes to
 //! bots' memory and skills in `<home>/.state/changes` (see `changes`), subagents
-//! in `<home>/.state/tasks` (see `tasks`).
+//! in `<home>/.state/tasks` (see `tasks`), routines in `<home>/.state/routines`
+//! (see `routines`).
 //!
 //! One process owns the store at a time (`.state/lock`).
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, BufRead, BufReader};
@@ -28,6 +29,7 @@ use crate::registry;
 use crate::replies::MAX_REPLY_BYTES;
 use crate::tasks::Tasks;
 use crate::rooms::{Rooms, delivery_prefix};
+use crate::routines::Routines;
 use crate::time;
 
 /// `hc send` takes the text as one argument, and Windows caps a command line at 32,767 characters.
@@ -58,6 +60,8 @@ pub enum Kind {
     Room,
     /// The end of a subagent, with its report; `from` is its id (see `tasks`).
     Task,
+    /// A routine is due; `from` is its id (see `routines`).
+    Routine,
     /// Asks the bot what is worth remembering (see `service::knowledge`).
     Reflection,
     /// What the bot answered in its terminal (see `replies`).
@@ -161,6 +165,17 @@ struct Log {
     /// Ids of what this bot answered.
     replies: HashSet<String>,
     turns: Turns,
+    /// The delivered message whose turn is under way, if its answer matters.
+    asked: Option<String>,
+    answers: HashMap<String, Answer>,
+}
+
+/// How the turn that a message started ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub text: String,
+    /// It ended in an error, and the text says which.
+    pub failed: bool,
 }
 
 /// Turns since the bot was last asked to reflect. A harness that reports its
@@ -195,6 +210,7 @@ pub struct Store {
     pub rooms: Rooms,
     pub changes: Changes,
     pub tasks: Tasks,
+    pub routines: Routines,
     _lock: FileLock,
 }
 
@@ -216,6 +232,7 @@ impl Store {
             rooms: Rooms::open(state.join("rooms"))?,
             changes: Changes::open(state.join("changes"))?,
             tasks: Tasks::open(state.join("tasks"))?,
+            routines: Routines::open(state.join("routines"))?,
             _lock: lock,
         };
         for id in registry::trashed(home)? {
@@ -347,9 +364,9 @@ impl Store {
         Ok((message, duplicate))
     }
 
-    /// Records what `bot` answered. It is for reading only and never queued.
-    /// `false` if that id is recorded already.
-    pub fn reply(&mut self, bot: &str, id: Option<String>, text: String, now: u64) -> io::Result<(String, bool)> {
+    /// Records what `bot` answered, or the error its turn ended in. It is for
+    /// reading only and never queued. `false` if that id is recorded already.
+    pub fn reply(&mut self, bot: &str, id: Option<String>, text: String, failed: bool, now: u64) -> io::Result<(String, bool)> {
         validate_bot_id(bot)?;
         validate_length(&text, MAX_REPLY_BYTES)?;
         let id = id.unwrap_or_else(|| new_message_id(now));
@@ -365,7 +382,7 @@ impl Store {
             kind: Kind::Reply,
             from: bot.to_owned(),
             text,
-            state: State::Delivered,
+            state: if failed { State::Failed } else { State::Delivered },
             attempts: 0,
             launches: 0,
             next_attempt_ms: None,
@@ -415,6 +432,11 @@ impl Store {
         self.messages(bot)
             .iter()
             .find(|m| m.message_id == message_id)
+    }
+
+    /// The answer to a delivered message of a kind that waits for one.
+    pub fn answer(&self, bot: &str, message_id: &str) -> Option<&Answer> {
+        self.logs.get(bot)?.answers.get(message_id)
     }
 
     /// The oldest unfinished message: later ones wait for it, so a bot reads them in order.
@@ -530,6 +552,7 @@ impl Store {
         self.rooms.forget_bot(bot, now)?;
         self.changes.forget_bot(bot)?;
         self.tasks.forget_bot(bot)?;
+        self.routines.forget_bot(bot)?;
         self.logs.remove(bot);
         match fs::remove_file(self.path(bot)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -543,6 +566,16 @@ impl Log {
         self.next_seq = entry.seq + 1;
         let mut message = entry.message;
         self.turns.count(entry.event, message.kind);
+        match entry.event {
+            Event::Delivered => self.asked = (message.kind == Kind::Routine).then(|| message.message_id.clone()),
+            Event::Replied => {
+                if let Some(asked) = self.asked.take() {
+                    let failed = message.state == State::Failed;
+                    self.answers.insert(asked, Answer { text: message.text.clone(), failed });
+                }
+            }
+            _ => {}
+        }
         let said = match entry.event {
             Event::Sent => Some(&mut self.sent),
             Event::Replied => Some(&mut self.replies),

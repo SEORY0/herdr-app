@@ -15,6 +15,7 @@ name = "herdr-botd"
 path = "src/main.rs"
 
 [dependencies]
+jiff = "1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -83,6 +83,9 @@ pub struct Task {
     pub report: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The run it does for a routine (see `routines`), which then gets the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     /// The end is told to the bot, through its queue.
     #[serde(default)]
     pub tell: bool,

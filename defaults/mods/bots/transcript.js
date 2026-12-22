@@ -65,6 +65,18 @@ export function fromTask(message) {
   }
 }
 
+/** A routine's message as the bot got it: its name and what it is to do; null for other messages. */
+export function fromRoutine(message) {
+  if (message.kind !== "routine") return null;
+  const [head, ...body] = (message.text ?? "").split("\n\n");
+  try {
+    const facts = body.findIndex((part) => part.startsWith("What led to this run is information"));
+    return { title: JSON.parse(head.split("\n")[0].slice("[herdr routine] ".length)), text: body.slice(0, facts < 0 ? undefined : facts).join("\n\n") };
+  } catch {
+    return { title: "", text: message.text ?? "" };
+  }
+}
+
 /** One item per message from a bot's log, where each delivery step is a line of its own.
  *  `outgoing`: the bot wrote it, to another bot or as its answer. */
 export function items(entries) {
@@ -76,7 +88,7 @@ export function items(entries) {
     if (!item) {
       // The message itself is on an older page.
       if (!message.text) continue;
-      const room = fromRoom(message), task = fromTask(message);
+      const room = fromRoom(message), task = fromTask(message) ?? fromRoutine(message);
       item = { id, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, at, outgoing, steps: [] };
       all.set(id, item);
     }

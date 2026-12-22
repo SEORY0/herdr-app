@@ -8,7 +8,8 @@ use std::io::BufRead;
 const PROTOCOL: &str = "2025-06-18";
 
 const INSTRUCTIONS: &str = "Tools of herdr-botd, the program that runs you as a bot. Use `task` to hand a long or separate \
-job to a subagent and go on; its report reaches you as a message, so do not wait or poll for it.";
+job to a subagent and go on; its report reaches you as a message, so do not wait or poll for it. Use `propose_routine` when \
+something should happen again and again, or later; never wait or loop yourself.";
 
 pub(super) fn run(context: &mut Context, args: Vec<String>) -> Result<()> {
     let ([bot], _) = plain(context, args, ["bot"], &[], &[])?;
@@ -96,6 +97,25 @@ fn tools() -> Value {
             json!({ "fact": text("One line") }),
             &["fact"]
         ),
+        tool(
+            "propose_routine",
+            "Suggest something you should do by yourself at certain times, or when something happens in another terminal. Nothing \
+             happens until the person accepts it. Each time, you get the prompt as a message.",
+            json!({
+                "name": text("What it is about, in a few words"),
+                "prompt": text("What to do each time. Say all it needs: the conversation may be long gone by then"),
+                "when": text(
+                    "\"every 30m\", \"09:00\", \"weekdays 09:00\", \"mon,wed 18:00\" or cron (\"0 9 * * 1-5\"); or an event: \
+                     \"on done of <bot>\", also blocked, error, exited, or \"on label <key>=<value>\""
+                ),
+                "time_zone": text("Such as Asia/Seoul, if not this machine's"),
+                "check": text("A shell script asked first, which costs nothing: exit code 0 to go on (you see what it printed), 1 for nothing to do"),
+                "fresh": { "type": "boolean", "description": "In a new session each time instead of this one" },
+                "quiet": { "type": "boolean", "description": "Say nothing to the person when nothing is new" },
+            }),
+            &["name", "prompt", "when"]
+        ),
+        tool("list_routines", "Your routines, with their state and last run.", json!({}), &[]),
         tool("read_skill", "Read one of your skills before doing the job it is for.", json!({ "name": text("The skill's name") }), &["name"]),
     ])
 }
@@ -121,6 +141,11 @@ fn request(tool: &str, given: &Value, bot: &str) -> Option<Request> {
         "check_subagent" if given["id"].is_string() => pass(Request::new("task.show"), &[("id", "id")]),
         "check_subagent" => Request::new("task.list").with("bot", bot),
         "stop_subagent" => by_caller(pass(Request::new("task.stop"), &[("id", "id")])),
+        "propose_routine" => {
+            let names = ["name", "prompt", "when", "time_zone", "check", "fresh", "quiet"].map(|name| (name, name));
+            by_caller(pass(Request::new("routine.propose").with("bot", bot), &names))
+        }
+        "list_routines" => Request::new("routine.list").with("bot", bot),
         "remember" => pass(Request::new("memory.propose").with("bot", bot), &[("fact", "add")]),
         "read_skill" => pass(Request::new("skill.show").with("bot", bot), &[("name", "name")]),
         _ => return None,
@@ -133,6 +158,9 @@ fn said(tool: &str, body: &Value) -> String {
             "Started subagent {}. Its report will reach you as a message when it is over; go on with something else or end your turn.",
             word(&body["task"]["id"])
         ),
+        "propose_routine" if body["routine"]["state"] == "proposed" => {
+            format!("Suggested as {}. It does nothing until the person accepts it; tell them what it is for.", word(&body["routine"]["id"]))
+        }
         "remember" if body["change"]["state"] == "pending" => "Suggested. The person decides whether to keep it.".into(),
         "remember" => "Remembered.".into(),
         "read_skill" => word(&body["text"]),
@@ -162,7 +190,7 @@ mod tests {
         let list = call(json!({"jsonrpc": "2.0", "id": "x", "method": "tools/list"})).unwrap();
         assert_eq!(list["id"], "x");
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["task", "check_subagent", "stop_subagent", "remember", "read_skill"]);
+        assert_eq!(names, ["task", "check_subagent", "stop_subagent", "remember", "propose_routine", "list_routines", "read_skill"]);
         assert_eq!(call(json!({"id": 1, "method": "resources/list"})).unwrap()["error"]["code"], -32601);
         assert_eq!(answer("{", |_| Ok(json!({})), "ada").unwrap()["error"]["code"], -32700);
     }

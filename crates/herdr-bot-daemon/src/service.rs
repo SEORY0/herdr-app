@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ use crate::paths::BotHome;
 use crate::registry;
 use crate::replies;
 use crate::rooms::{NewRoomMessage, Room, RoomMessage, Target, delivery_key};
+use crate::routines::RoutineState;
 use crate::shell::quoted;
 use crate::store::{
     Event, Kind, Message, NewMessage, State, Store, new_message_id, validate_message_id,
@@ -31,7 +32,10 @@ use crate::store::{
 use crate::time;
 
 mod knowledge;
+mod routines;
 mod subagents;
+
+use routines::{Known, Watching};
 
 /// The sender of messages from the daemon itself. No bot can have this name:
 /// it is not a valid id.
@@ -85,7 +89,12 @@ pub struct ServiceOptions {
     /// How long a request waits for deliveries under way. Longer than one
     /// `hc send` can take, and shorter than clients wait for the answer.
     pub delivery_wait: Duration,
+    /// Shows a title and a text on the person's screen while no window of the app does.
+    pub notify: Option<Notify>,
 }
+
+/// Fails when this machine has no way to.
+pub type Notify = Box<dyn Fn(&str, &str) -> io::Result<()> + Send + Sync>;
 
 impl Default for ServiceOptions {
     fn default() -> Self {
@@ -95,6 +104,7 @@ impl Default for ServiceOptions {
             clock: Box::new(time::now_ms),
             lock_wait: Duration::from_secs(5),
             delivery_wait: Duration::from_secs(120),
+            notify: None,
         }
     }
 }
@@ -204,6 +214,12 @@ pub struct Service {
     idle: Mutex<HashMap<String, u64>>,
     /// The last word on core, for `status`, which must answer at once.
     core_health: Mutex<Value>,
+    /// What routines that follow events know of the terminals.
+    terminals: Mutex<HashMap<String, Known>>,
+    /// Since when nobody follows them, or that somebody does.
+    watching: Mutex<Watching>,
+    /// Until when a window of the app says what there is to say.
+    window_until_ms: AtomicU64,
     /// This program, for the commands that prompts tell bots to run. Asked for
     /// once: after an update Linux says the running file is deleted.
     program: String,
@@ -241,6 +257,9 @@ impl Service {
             tending: Slots::default(),
             idle: Mutex::default(),
             core_health: Mutex::new(json!({ "state": "unknown" })),
+            terminals: Mutex::default(),
+            watching: Mutex::default(),
+            window_until_ms: AtomicU64::new(0),
             program: program.unwrap_or_else(|_| "herdr-botd".into()),
         };
         // Deliveries of room messages that a crash kept from being queued.
@@ -318,6 +337,19 @@ impl Service {
             "task.show" => self.task_show(params),
             "task.stop" => self.task_stop(params),
             "task.report" => self.task_report(params),
+            "routine.create" => self.routine_create(params),
+            "routine.propose" => self.routine_propose(params),
+            "routine.list" => self.routine_list(params),
+            "routine.show" => self.routine_show(params),
+            "routine.update" => self.routine_update(params),
+            "routine.approve" => self.routine_approve(params),
+            "routine.pause" => self.routine_pause(params),
+            "routine.resume" => self.routine_resume(params),
+            "routine.delete" => self.routine_delete(params),
+            "routine.run" => self.routine_run(params),
+            "routine.stop" => self.routine_stop(params),
+            "routine.preview" => self.routine_preview(params),
+            "routine.notices" => self.routine_notices(params),
             "queue.list" => self.queue_list(params),
             "queue.flush" => self.queue_flush(params),
             "history.list" => self.history_list(params),
@@ -385,6 +417,8 @@ impl Service {
             bot["queue"] = json!(store.counts(Some(&config.id)));
             bot["message_count"] = json!(store.message_count(&config.id));
             bot["pending_changes"] = json!(store.changes.pending(&config.id));
+            let proposed = store.routines.of(&config.id).filter(|r| r.state == RoutineState::Proposed);
+            bot["proposed_routines"] = json!(proposed.count());
             bots.push(bot);
         }
         Ok(json!({ "bots": bots, "problems": problems }))
@@ -575,17 +609,18 @@ impl Service {
 
     /// What a bot answered, for its transcript. Nothing is typed anywhere.
     fn bot_reply(&self, params: Params) -> Reply {
-        params.only(&["bot", "text", "message_id"])?;
+        params.only(&["bot", "text", "message_id", "failed"])?;
         let bot = params.text("bot")?;
+        let failed = params.flag("failed")?;
         // A subagent's harness reports the same way, under the job's id.
         if self.store().tasks.find(&bot).is_some() {
-            let new = self.take_report(&bot, params.text("text")?)?;
+            let new = self.take_report(&bot, params.text("text")?, failed)?;
             return Ok(json!({ "bot": bot, "message_id": null, "duplicate": !new }));
         }
         let mut store = self.store();
         let config = registry::load(&self.home, &bot)?;
         let id = params.optional("message_id")?;
-        let (id, new) = store.reply(&bot, id, params.text("text")?, self.now())?;
+        let (id, new) = store.reply(&bot, id, params.text("text")?, failed, self.now())?;
         self.reflect(&mut store, &config)?;
         Ok(json!({ "bot": bot, "message_id": id, "duplicate": !new }))
     }
@@ -1058,7 +1093,7 @@ impl Service {
 
     /// Looks at every waiting bot now and then until `stop`. Each bot has its
     /// own thread, so one whose person is typing doesn't hold up the others.
-    pub fn run_flusher(self: &Arc<Self>, stop: &AtomicBool) {
+    pub fn run_flusher(self: &Arc<Self>, stop: &Arc<AtomicBool>) {
         let mut probed: Option<Instant> = None;
         while !stop.load(Ordering::Relaxed) {
             if probed.is_none_or(|at| at.elapsed() >= PROBE_INTERVAL) {
@@ -1066,6 +1101,7 @@ impl Service {
                 probed = Some(Instant::now());
             }
             self.tend_all();
+            self.routines_all(stop);
             let waiting = self.store().pending_bots();
             for bot in waiting {
                 if self.flushing.taken(&bot) {
@@ -1091,7 +1127,7 @@ impl Service {
 /// What the bot reads. A dm says who wrote it.
 fn prompt(message: &Message) -> String {
     match message.kind {
-        Kind::Message | Kind::Room | Kind::Task | Kind::Reflection | Kind::Reply => message.text.clone(),
+        Kind::Message | Kind::Room | Kind::Task | Kind::Routine | Kind::Reflection | Kind::Reply => message.text.clone(),
         Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
     }
 }

@@ -10,17 +10,20 @@
 //! | | or with `--parent <terminal> [--outlive-parent]` |
 //! | send | `hc send --json [--if idle] -- <terminal> <text>` |
 //! | kill | `hc kill --json <terminal>` |
+//! | watch | `hc events --json` |
 
 use serde_json::Value;
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, Read};
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 
-use super::{CoreClient, CoreError, CoreInfo, Launch, Status, Terminal, TerminalRecord};
+use super::{CoreClient, CoreError, CoreEvent, CoreInfo, Launch, Seen, Status, Terminal, TerminalRecord};
+use crate::process::{self, Output};
 
 /// Long enough for hc to start a stopped core.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -125,6 +128,25 @@ impl CoreClient for HcCli {
     fn kill(&self, address: &str) -> Result<(), CoreError> {
         let args = ["kill", "--json", address].map(OsString::from);
         self.call(args.into(), CALL_TIMEOUT).map(drop)
+    }
+
+    fn watch(&self, each: &mut dyn FnMut(Option<CoreEvent>) -> bool) -> Result<(), CoreError> {
+        let hc = self.locate()?.hc;
+        let unavailable = |e: io::Error| CoreError::Unavailable(format!("cannot run hc: {e}"));
+        let mut command = command(&hc, &["events".into(), "--json".into()]);
+        process::hide_console(&mut command);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().map_err(unavailable)?;
+        let lines = BufReader::new(child.stdout.take().expect("it is piped")).lines();
+        // A heartbeat every 15 s gives `each` its chance to end this.
+        for line in lines.map_while(Result::ok) {
+            if !each(event(&line)) {
+                break;
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Ok(())
     }
 }
 
@@ -241,76 +263,60 @@ fn candidates() -> Vec<PathBuf> {
         .collect()
 }
 
-struct Output {
-    success: bool,
-    stdout: String,
-    stderr: String,
-}
-
 /// Runs hc to its end, or ends it after `timeout`.
 fn run(hc: &Path, args: &[OsString], timeout: Duration) -> io::Result<Output> {
-    let mut command = Command::new(hc);
-    command
-        .args(args)
-        // Inside a core terminal hc would tag messages as coming from the daemon's.
-        .env_remove("HC_TERMINAL_ID")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: no console flashes up for each call.
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command.spawn()?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    // A core that this call started may hold the pipes open: don't wait for their end forever.
-    let text = |pipe: mpsc::Receiver<Vec<u8>>| {
-        let mut bytes = Vec::new();
-        while let Ok(chunk) = pipe.recv_timeout(Duration::from_millis(500)) {
-            bytes.extend(chunk);
-        }
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    Ok(Output {
-        success: status.success(),
-        stdout: text(stdout),
-        stderr: text(stderr),
-    })
+    process::run(&mut command(hc, args), timeout)
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel();
-    if let Some(mut pipe) = pipe {
-        std::thread::spawn(move || {
-            let mut buffer = [0; 8192];
-            while let Ok(n @ 1..) = pipe.read(&mut buffer) {
-                if sender.send(buffer[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
+fn command(hc: &Path, args: &[OsString]) -> Command {
+    let mut command = Command::new(hc);
+    // Inside a core terminal hc would tag messages as coming from the daemon's.
+    command.args(args).env_remove("HC_TERMINAL_ID");
+    command
+}
+
+/// One line of `hc events --json`: first a snapshot, then JSON-RPC notifications.
+fn event(line: &str) -> Option<CoreEvent> {
+    let line: Value = serde_json::from_str(line).ok()?;
+    let params = &line["params"];
+    let labels = |v: &Value| {
+        let labels = v.as_object().into_iter().flatten();
+        labels.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect::<BTreeMap<_, _>>()
+    };
+    let word = |v: &Value| Status::from_word(v.as_str().or_else(|| v["state"].as_str()));
+    let seen = |t: &Value| {
+        let address = t["address"].as_str()?.to_owned();
+        Some(Seen { address, status: word(&t["status"]), labels: labels(&t["labels"]) })
+    };
+    // Also after hc could not keep up.
+    let snapshot = if line["method"] == "missed" { &params["terminals"] } else { &line["terminals"] };
+    if let Some(terminals) = snapshot.as_array() {
+        let live = terminals.iter().filter(|t| t["state"] == "live");
+        return Some(CoreEvent::Snapshot(live.filter_map(seen).collect()));
     }
-    receiver
+    if line["method"] != "event" {
+        return None;
+    }
+    let (address, data) = (params["terminal"].as_str()?.to_owned(), &params["data"]);
+    Some(match params["type"].as_str()? {
+        "created" | "restarted" => CoreEvent::Started(seen(data)?),
+        "status" => CoreEvent::Status { address, status: word(&data["status"]) },
+        "labels" => CoreEvent::Labels { address, labels: labels(&data["labels"]) },
+        "finished" | "lost" => CoreEvent::Exited {
+            address,
+            reason: data["reason"].as_str().unwrap_or("exited").to_owned(),
+            exit_code: data["exit_code"].as_i64(),
+        },
+        "removed" => CoreEvent::Removed { address },
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::time::Instant;
     use serde_json::json;
 
     fn terminal(status: Status) -> Terminal {
@@ -318,6 +324,28 @@ mod tests {
             address: "t7".into(),
             status,
         }
+    }
+
+    #[test]
+    fn events_are_read_as_hc_writes_them() {
+        let snapshot = r#"{"seq":3,"terminals":[{"address":"t1","state":"live","status":{"state":"working"},"labels":{"ci":"main"}},{"address":"t2","state":"finished"}]}"#;
+        let t1 = Seen { address: "t1".into(), status: Status::Working, labels: [("ci".to_owned(), "main".to_owned())].into() };
+        assert_eq!(event(snapshot), Some(CoreEvent::Snapshot(vec![t1])));
+        let missed = r#"{"jsonrpc":"2.0","method":"missed","params":{"seq":9,"terminals":[]}}"#;
+        assert_eq!(event(missed), Some(CoreEvent::Snapshot(vec![])));
+        let of = |kind: &str, data: &str| {
+            event(&format!(r#"{{"jsonrpc":"2.0","method":"event","params":{{"type":"{kind}","terminal":"t1","data":{data},"seq":4}}}}"#))
+        };
+        let address = || "t1".to_owned();
+        assert_eq!(of("status", r#"{"status":{"state":"done"},"reported":true}"#), Some(CoreEvent::Status { address: address(), status: Status::Done }));
+        assert_eq!(of("status", r#"{"status":null}"#), Some(CoreEvent::Status { address: address(), status: Status::Unknown }));
+        assert_eq!(of("labels", r#"{"labels":{"ci":"red"}}"#), Some(CoreEvent::Labels { address: address(), labels: [("ci".to_owned(), "red".to_owned())].into() }));
+        let exited = CoreEvent::Exited { address: address(), reason: "exited".into(), exit_code: Some(2) };
+        assert_eq!(of("finished", r#"{"reason":"exited","exit_code":2,"signal":null}"#), Some(exited));
+        assert_eq!(of("removed", "{}"), Some(CoreEvent::Removed { address: address() }));
+        let started = Seen { address: address(), status: Status::Unknown, labels: BTreeMap::new() };
+        assert_eq!(of("created", r#"{"address":"t1","state":"live"}"#), Some(CoreEvent::Started(started)));
+        assert_eq!((of("title", "{}"), event(r#"{"method":"heartbeat","params":{"seq":4}}"#), event("oops")), (None, None, None));
     }
 
     #[test]

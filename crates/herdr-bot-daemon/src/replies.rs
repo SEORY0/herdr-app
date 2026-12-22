@@ -98,6 +98,8 @@ pub fn toml_string(text: &str) -> String {
 pub struct Reply {
     pub text: String,
     pub id: Option<String>,
+    /// The turn ended in an error, and the text says which.
+    pub failed: bool,
 }
 
 /// Reads what a harness gives its hook. `None` when the turn ended without words.
@@ -112,7 +114,8 @@ pub fn parse(harness: &str, input: &str) -> Result<Option<Reply>, String> {
     let omitted = harness == CODEX && input["messages-omitted"] == true;
     let text = clipped(text.as_str().unwrap_or(if omitted { OMITTED } else { "" }));
     let id = id.map(|id| format!("{harness}-{id}"));
-    Ok((!text.is_empty()).then_some(Reply { text, id }))
+    let failed = input["hook_event_name"] == "StopFailure";
+    Ok((!text.is_empty()).then_some(Reply { text, id, failed }))
 }
 
 fn clipped(text: &str) -> String {
@@ -175,11 +178,13 @@ mod tests {
     #[test]
     fn the_last_message_of_a_turn_is_the_answer() {
         let claude = r#"{"hook_event_name":"Stop","session_id":"s","last_assistant_message":" Done. "}"#;
-        assert_eq!(parse(CLAUDE, claude).unwrap(), Some(Reply { text: "Done.".into(), id: None }));
+        assert_eq!(parse(CLAUDE, claude).unwrap(), Some(Reply { text: "Done.".into(), id: None, failed: false }));
+        let failure = r#"{"hook_event_name":"StopFailure","last_assistant_message":"Overloaded"}"#;
+        assert!(parse(CLAUDE, failure).unwrap().unwrap().failed);
         let codex = r#"{"type":"agent-turn-complete","turn-id":"7","last-assistant-message":"Done."}"#;
-        assert_eq!(parse(CODEX, codex).unwrap(), Some(Reply { text: "Done.".into(), id: Some("codex-7".into()) }));
+        assert_eq!(parse(CODEX, codex).unwrap(), Some(Reply { text: "Done.".into(), id: Some("codex-7".into()), failed: false }));
         let long = r#"{"type":"agent-turn-complete","turn-id":"8","last-assistant-message":null,"messages-omitted":true}"#;
-        assert_eq!(parse(CODEX, long).unwrap(), Some(Reply { text: OMITTED.into(), id: Some("codex-8".into()) }));
+        assert_eq!(parse(CODEX, long).unwrap(), Some(Reply { text: OMITTED.into(), id: Some("codex-8".into()), failed: false }));
         for (harness, nothing) in [
             (CLAUDE, r#"{"last_assistant_message":""}"#),
             (CLAUDE, "{}"),

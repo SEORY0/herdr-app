@@ -180,6 +180,7 @@ fn open_when_free(
     loop {
         let options = ServiceOptions {
             lock_wait: Duration::from_secs(1).min(wait),
+            notify: Some(Box::new(crate::notify::show)),
             ..Default::default()
         };
         match Service::open(home, core.clone(), options) {

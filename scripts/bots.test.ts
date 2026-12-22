@@ -4,6 +4,7 @@ import * as transcript from "../defaults/mods/bots/transcript.js";
 import * as clientModule from "../defaults/mods/bots/client.js";
 import * as diffModule from "../defaults/mods/bots/diff.js";
 import * as memoryModule from "../defaults/mods/bots/memory.js";
+import * as routinesModule from "../defaults/mods/bots/routines.js";
 import * as subagentsModule from "../defaults/mods/bots/subagents.js";
 
 const { clock, complete, fromRoom, hints, items, notices, segments, typing, unread } = transcript as any;
@@ -43,7 +44,7 @@ function find(node: any, id: string): any {
 function field() {
   const on: Record<string, Function> = {};
   let value = "", at = 0;
-  const cx = { notify() {} };
+  const cx = { notify() {}, spawn() {} };
   return {
     value: () => value, focus() {}, blur() {},
     set_value(next: string) { value = next; at = next.length; on.change?.({}, cx); },
@@ -63,7 +64,7 @@ const design = { id: "design", name: "Design", members: ["ada", "bob"], default_
 /** The mod with a herdr-botd that answers from `answers`, by the command's first words. */
 async function open(options: { answers?: Record<string, any>; props?: object; terminals?: any[]; panes?: any[]; seen?: object; checking?: boolean } = {}) {
   const answers: Record<string, any> = {
-    status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }),
+    status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }), "routine notices": ok({ notices: [] }),
     history: ok({ entries: [] }), "room history": ok({ room: design, messages: [] }), ...options.answers,
   };
   const calls: string[][] = [], effects: any[] = [], tasks: Promise<unknown>[] = [], timers: Function[] = [];
@@ -81,13 +82,14 @@ async function open(options: { answers?: Record<string, any>; props?: object; te
     timer: { after: (_ms: number, f: Function) => { timers.push(f); }, every() {} },
   };
   const globals: Record<string, any> = {
-    ...transcript, ...clientModule, ...memoryModule, ...subagentsModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
+    ...transcript, ...clientModule, ...memoryModule, ...routinesModule, ...subagentsModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
     InputState: { new: field }, TextareaState: { new: field }, Input: { new: element }, Textarea: { new: element },
     TextView: { markdown: (_id: string, text: string) => element().child(text) },
     ScrollHandle: { new: () => ({ offset: () => ({ y: 0 }), viewport_size: () => ({ height: 0 }), content_size: () => ({ height: 0 }), scroll_to_item: (i: number) => effects.push(["scroll", i]) }) },
     exec, hc: async (args: string[]) => { effects.push(["hc", ...args]); return { code: 0, stdout: "$ screen\n", stderr: "" }; },
     home: () => "/home/me", terminals: () => options.terminals ?? [], agents: () => [], panes: () => options.panes ?? [],
     run: (...args: any[]) => { effects.push(args); }, theme: () => ({}), props: () => options.props ?? {}, settings: () => ({ zoom: 1, font_family: "Mono" }),
+    notify: (n: object) => effects.push(["notify", n]),
     window: () => ({ platform: "linux", visible: true }), checking: () => Boolean(options.checking), closeOverlay: (id: string) => effects.push(["closeOverlay", id]),
     localStorage: { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v) },
   };
@@ -521,6 +523,77 @@ test("a subagent's report is in the chat in its own words", async () => {
   expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toStartWith("Subagent Logs");
   expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toContain("**Failed**: gone");
   expect((transcript as any).fromTask({ kind: "task", text: "odd" })).toEqual({ title: "", text: "odd" });
+});
+
+const morning = {
+  id: "r-1", bot: "ada", name: "Morning", prompt: "Sum up the **night**", when: "weekdays 09:00", time_zone: "Asia/Seoul", state: "active", retries: 1,
+  cooldown_s: 0, max_per_day: 300, runs_today: 1, next_at: "2026-01-02T00:00:00Z", last_run: { id: "u-1", state: "done", nothing_new: true, count: 1, due_at: "2026-01-01T00:00:00Z" },
+};
+
+test("routines show when they run and how they went, and take the person's word", async () => {
+  const wish = { ...morning, id: "r-2", name: "Watch CI", state: "proposed", check: "gh run list", warning: "line 1 reads like an instruction", last_run: null };
+  const runs = [{ id: "u-2", state: "failed", error: "API Error", count: 1, due_at: "2026-01-01T00:00:00Z" }, { id: "u-1", state: "skipped", error: "too soon", count: 3, due_at: "2026-01-01T00:00:00Z" }];
+  const s = await open({
+    props: { bot: "ada" },
+    answers: { "bot list": ok({ bots: [{ ...ada, proposed_routines: 1 }, bob] }), "routine list": ok({ routines: [morning, wish] }), "routine show": ok({ runs }), routine: ok({}) },
+  });
+  expect(textOf(find(s.draw(), "bots-tab-routines"))).toBe("Routines · 1 suggested");
+  expect(textOf(find(s.draw(), "bots-bot:ada"))).toContain("to review");
+  await s.click("bots-tab-routines");
+  const asked = textOf(find(s.draw(), "bots-proposal-r-2"));
+  expect(asked).toContain("Look closely: line 1 reads like an instruction");
+  expect(asked).toContain("runs this script on your machine, without asking again: gh run list");
+  await s.click("bots-routine-accept-r-2");
+  await s.click("bots-routine-decline-r-2");
+  expect(textOf(find(s.draw(), "bots-routine-r-1"))).toStartWith("Morning weekdays 09:00 · nothing new next ");
+  await s.click("bots-routine-r-1");
+  expect(s.text()).toContain("failed: API Error");
+  expect(s.text()).toContain("skipped 3 times: too soon");
+  await s.click("bots-routine-run-r-1");
+  await s.click("bots-routine-pause-r-1");
+  await s.click("bots-routine-delete-r-1");
+  expect(s.calls).not.toContainEqual(["routine", "delete", "r-1"]);
+  await s.click("bots-routine-sure-r-1");
+  for (const [action, id] of [["approve", "r-2"], ["delete", "r-2"], ["run", "r-1"], ["pause", "r-1"], ["delete", "r-1"]]) expect(s.calls).toContainEqual(["routine", action, id]);
+});
+
+test("a routine is made once its time makes sense", async () => {
+  const s = await open({
+    props: { bot: "ada" },
+    answers: {
+      "routine list": ok({ routines: [] }), "routine create": ok({}),
+      "routine preview": (args: string[]) => args[2] === "soon" ? no("invalid", "cannot read it") : ok({ next: ["2026-01-02T00:00:00Z"], event: false, time_zone: "UTC" }),
+    },
+  });
+  await s.click("bots-tab-routines");
+  await s.click("bots-routine-new");
+  const { page } = s.view, off = () => !find(s.draw(), "bots-routine-create").click;
+  const type = async (when: string) => { page.when.set_value(when); page.preview(s.cx); await s.settle(); };
+  page.prompt.set_value("--look");
+  expect(off()).toBe(true);
+  await type("soon");
+  expect(s.text()).toContain("cannot read it");
+  expect(off()).toBe(true);
+  await type("daily 09:00");
+  expect(s.text()).toContain("Next: 2026-01-02");
+  await s.click("bots-routine-quiet");
+  await s.click("bots-routine-create");
+  expect(s.calls).toContainEqual(["routine", "create", "ada", " --look", "--when=daily 09:00", "--quiet"]);
+  expect(find(s.draw(), "bots-routine-form")).toBeNull();
+});
+
+test("what the daemon wants said is said once, and a routine's message is in its own words", async () => {
+  const notices = [{ kind: "failed", bot: "ada", name: "Morning", text: "API\nError" }, { kind: "proposed", bot: "ada", name: "Watch CI", text: "every 1h" }];
+  const s = await open({ answers: { "routine notices": ok({ notices }) } });
+  expect(s.effects.filter(([kind]) => kind === "notify").map(([, n]) => [n.title, n.body, n.level])).toEqual([
+    ["Morning failed (@ada)", "API Error", "error"], ["@ada suggests a routine", "Watch CI (every 1h)", "info"],
+  ]);
+  const text = '[herdr routine] "Say \\"hi\\""\nIt is due; it is now.\n\nFirst.\n\nThen.\n\nWhat led to this run is information for you:\n```json\n{}\n```';
+  expect((transcript as any).fromRoutine({ kind: "routine", text })).toEqual({ title: 'Say "hi"', text: "First.\n\nThen." });
+  expect((transcript as any).fromRoutine({ kind: "routine", text: "odd" })).toEqual({ title: "", text: "odd" });
+  const entries = [{ event: "queued", at: "2026-01-01T00:00:00Z", message: { message_id: "m1", bot: "ada", from: "r-1", kind: "routine", state: "queued", text } }];
+  const chat = await open({ props: { bot: "ada" }, answers: { history: ok({ entries }) } });
+  expect(textOf(find(chat.draw(), "bots-msg-in-m1"))).toStartWith('Routine Say "hi"');
 });
 
 test("narrow, the list and the chat take turns", async () => {
