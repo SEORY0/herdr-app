@@ -170,6 +170,9 @@ struct Log {
     /// What the harness said began the present turn. Not on record: without it
     /// an answer is only taken for the one to `asked`.
     turn: Option<Turn>,
+    /// Something is typed in since that turn began. Its answer may still be on
+    /// the way, but the next prompt begins another turn.
+    turn_over: bool,
     answers: HashMap<String, Answer>,
 }
 
@@ -437,8 +440,9 @@ impl Store {
     /// The harness is about to begin a turn, or was told more during one.
     pub fn prompted(&mut self, bot: &str, message_id: Option<String>) {
         let log = self.logs.entry(bot.to_owned()).or_default();
+        let over = std::mem::take(&mut log.turn_over);
         match &mut log.turn {
-            Some(turn) if turn.message_id.is_some() && message_id.is_none() => turn.mixed = true,
+            Some(turn) if !over && turn.message_id.is_some() && message_id.is_none() => turn.mixed = true,
             turn => *turn = Some(Turn { message_id, mixed: false }),
         }
     }
@@ -614,7 +618,7 @@ impl Log {
         let mut message = entry.message;
         self.turns.count(entry.event, message.kind);
         match entry.event {
-            Event::Delivering => self.turn = None,
+            Event::Delivering => self.turn_over = true,
             // Unless the answer was quicker.
             Event::Delivered => self.asked = (marked(message.kind) && !self.answers.contains_key(&message.message_id)).then(|| message.message_id.clone()),
             Event::Replied if message.kind == Kind::Reply => {

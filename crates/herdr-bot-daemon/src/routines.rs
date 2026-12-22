@@ -169,6 +169,9 @@ pub struct Run {
     pub state: RunState,
     /// Counts from 1.
     pub attempt: u32,
+    /// It started something, and counts for the day.
+    #[serde(default)]
+    pub counted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_attempt_ms: Option<u64>,
     /// What the check printed.
@@ -463,6 +466,7 @@ fn new_run(routine: &Routine, cause: Cause, due: u64, event: Option<Value>, now:
         error: None,
         count: 1,
         tell: false,
+        counted: false,
         created_at: time::rfc3339(now),
         updated_at: String::new(),
     }

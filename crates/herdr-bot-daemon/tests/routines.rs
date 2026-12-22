@@ -337,7 +337,7 @@ fn an_answer_goes_to_the_message_that_began_the_turn() {
     // The harness began a turn with it, but is late with the answer.
     rig.ok("bot.prompt", json!({"bot": "a", "message_id": one}));
     let two = mark(&rig.deliver("a", &a));
-    rig.ok("bot.reply", json!({"bot": "a", "text": "First", "answers": one}));
+    rig.ok("bot.reply", json!({"bot": "a", "text": "First"}));
     rig.tick();
     assert_eq!((rig.last(&first)["answer"].clone(), rig.last(&second)["state"].clone()), (json!("First"), json!("running")));
     // What the person asked for in the terminal is nobody's answer.
@@ -349,6 +349,37 @@ fn an_answer_goes_to_the_message_that_began_the_turn() {
     rig.restart();
     rig.tick();
     assert_eq!(rig.last(&second)["answer"], "Second");
+    // A turn that was interrupted has no answer, and the next one's is not its.
+    rig.ok("routine.run", json!({"id": first}));
+    rig.tick();
+    let three = mark(&rig.deliver("a", &a));
+    rig.ok("bot.prompt", json!({"bot": "a", "message_id": three}));
+    rig.ok("message.send", json!({"bot": "a", "text": "Hello"}));
+    rig.deliver("a", &a);
+    rig.ok("bot.prompt", json!({"bot": "a", "message_id": null}));
+    rig.ok("bot.reply", json!({"bot": "a", "text": "Private"}));
+    rig.tick();
+    assert_eq!(rig.last(&first)["state"], "running");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_starts_at_its_second_attempt_counts_for_the_day() {
+    let rig = Rig::new();
+    let a = rig.bot("a", json!({}));
+    let id = rig.routine(json!({"bot": "a", "prompt": "Look", "when": "every 1h", "check": "test -e go.txt || exit 3", "max_per_day": 1}));
+    rig.advance(HOUR);
+    rig.tick();
+    let today = || rig.ok("routine.show", json!({"id": id}))["routine"]["runs_today"].clone();
+    assert_eq!((rig.last(&id)["attempt"].clone(), today()), (json!(2), json!(0)));
+    rig.write("a/go.txt", "");
+    rig.advance(5 * MINUTE);
+    rig.tick();
+    assert_eq!((rig.last(&id)["state"].clone(), today()), (json!("queued"), json!(1)));
+    rig.answer("a", &a, "Seen");
+    rig.advance(HOUR);
+    rig.tick();
+    assert_eq!(rig.last(&id)["error"], "the limit of 1 runs a day is reached");
 }
 
 #[test]
