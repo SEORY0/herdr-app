@@ -25,8 +25,10 @@ const keyOf = (at) => `${at.kind}:${at.id}`;
 const SLACK = 16; // the padding under the last line, which showing it leaves out
 
 /** A scroll area that stays at its end until the person scrolls up or opens something in it. */
-const end = () => ({ handle: ScrollHandle.new(), y: 0, on: true });
+const end = () => ({ handle: ScrollHandle.new(), y: 0, on: true, held: 0 });
+const toEnd = (area) => Object.assign(area, { y: 0, on: true, held: 0 });
 function follow(area, last) {
+  if (Date.now() < area.held) return;
   const y = area.handle.offset().y;
   const bottom = area.handle.content_size().height - area.handle.viewport_size().height;
   // What grows it, or takes some of its height, moves its end away but not where it is.
@@ -240,7 +242,7 @@ export default class Bots extends View {
     this.logError = null;
     this.screen = null;
     this.peeking = false;
-    Object.assign(this.scroll, { y: 0, on: true });
+    toEnd(this.scroll);
     this.notice = null;
     this.limit = PAGE;
     this.composer.set_value(at ? this.drafts.get(keyOf(at)) ?? "" : "");
@@ -293,6 +295,7 @@ export default class Bots extends View {
       if (this.drafts.get(key)?.trim() === text) this.drafts.delete(key);
       if (this.selected === at) {
         if (this.composer.value().trim() === text) this.composer.set_value("");
+        toEnd(this.scroll);
         await this.converse();
       }
     });
@@ -379,7 +382,8 @@ export default class Bots extends View {
 
   toggle(id, cx) {
     if (!this.open.delete(id)) this.open.add(id);
-    this.scroll.on = false; // what was opened stays where it is
+    // What was opened stays where it is, also for a look before it is laid out.
+    Object.assign(this.scroll, { on: false, held: Date.now() + 1000 });
     cx.notify();
   }
 
@@ -580,7 +584,7 @@ export default class Bots extends View {
       this.button(t, "bots-peek", this.peeking ? "Hide screen" : "Peek", (_e, cx) => {
         this.peeking = !this.peeking;
         this.screen = null;
-        Object.assign(this.screenScroll, { y: 0, on: true });
+        toEnd(this.screenScroll);
         cx.notify();
         cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
       }),
