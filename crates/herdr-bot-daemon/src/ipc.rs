@@ -31,11 +31,6 @@ impl Endpoint {
         }
         #[cfg(windows)]
         {
-            if let Ok(port) = std::fs::read_to_string(home.port_path()) {
-                if let Ok(port) = port.trim().parse() {
-                    return Endpoint::Localhost(port);
-                }
-            }
             Endpoint::NamedPipe(home.pipe_name())
         }
     }
@@ -184,6 +179,8 @@ fn serve_unix(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((mut stream, _)) => {
+                // macOS accepted sockets inherit the listener's nonblocking flag.
+                let _ = stream.set_nonblocking(false);
                 let home = home.clone();
                 std::thread::spawn(move || serve_connection(&mut stream, &home));
             }
@@ -199,8 +196,16 @@ fn serve_unix(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
 
 #[cfg(windows)]
 fn serve_windows(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
+    if daemon_running(home) {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "herdr-botd is already serving this home",
+        ));
+    }
+    let _ = std::fs::remove_file(home.port_path());
     match serve_named_pipe(home, stop.clone()) {
         Ok(()) => Ok(()),
+        Err(pipe_error) if pipe_error.kind() == io::ErrorKind::AddrInUse => Err(pipe_error),
         Err(pipe_error) => {
             eprintln!(
                 "herdr-botd: named pipe unavailable ({pipe_error}); falling back to localhost"
@@ -208,6 +213,11 @@ fn serve_windows(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
             serve_localhost(home, stop)
         }
     }
+}
+
+#[cfg(windows)]
+fn daemon_running(home: &BotHome) -> bool {
+    call(home, &Request { op: "ping".into() }).is_ok()
 }
 
 #[cfg(windows)]
@@ -222,6 +232,7 @@ fn serve_localhost(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
                 let home = home.clone();
                 std::thread::spawn(move || serve_connection(&mut stream, &home));
             }
@@ -237,38 +248,51 @@ fn serve_localhost(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
 
 #[cfg(windows)]
 fn call_windows(home: &BotHome, line: &str) -> io::Result<String> {
-    if home.port_path().is_file() {
-        let port: u16 = std::fs::read_to_string(home.port_path())?
-            .trim()
-            .parse()
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
-        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-        writeln!(stream, "{line}")?;
-        let mut reply = String::new();
-        BufReader::new(stream).read_line(&mut reply)?;
-        return Ok(reply);
+    match call_named_pipe(&home.pipe_name(), line) {
+        Ok(reply) => Ok(reply),
+        Err(pipe_error) => {
+            if !home.port_path().is_file() {
+                return Err(pipe_error);
+            }
+            let port: u16 = std::fs::read_to_string(home.port_path())?
+                .trim()
+                .parse()
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+            writeln!(stream, "{line}")?;
+            let mut reply = String::new();
+            BufReader::new(stream).read_line(&mut reply)?;
+            Ok(reply)
+        }
     }
-    call_named_pipe(&home.pipe_name(), line)
 }
 
 #[cfg(windows)]
 fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+    };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
         PIPE_TYPE_BYTE, PIPE_WAIT,
     };
 
     let name = wide(&home.pipe_name());
+    wake_pipe_on_stop(home.pipe_name(), stop.clone());
+    let mut first = true;
     while !stop.load(Ordering::Relaxed) {
+        let mut open_mode = PIPE_ACCESS_DUPLEX;
+        if first {
+            open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
+                open_mode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
                 1,
                 4096,
@@ -278,8 +302,16 @@ fn serve_named_pipe(home: &BotHome, stop: Arc<AtomicBool>) -> io::Result<()> {
             )
         };
         if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
+            let err = io::Error::last_os_error();
+            if first && matches!(err.raw_os_error(), Some(5 | 231)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "herdr-botd is already serving this home",
+                ));
+            }
+            return Err(err);
         }
+        first = false;
         let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
         if connected == 0 {
             let err = io::Error::last_os_error();
@@ -312,6 +344,19 @@ fn call_named_pipe(name: &str, line: &str) -> io::Result<String> {
     let mut reply = String::new();
     BufReader::new(file).read_line(&mut reply)?;
     Ok(reply)
+}
+
+#[cfg(windows)]
+fn wake_pipe_on_stop(name: String, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name);
+    });
 }
 
 #[cfg(windows)]
@@ -369,7 +414,14 @@ mod tests {
         assert_eq!(status.body["home"], home.root().to_string_lossy().as_ref());
 
         stop.store(true, Ordering::Relaxed);
-        let _ = call(&home, &Request { op: "ping".into() });
-        server.join().unwrap().unwrap();
+        let finished = thread::spawn(move || server.join().unwrap());
+        let start = Instant::now();
+        while !finished.is_finished() {
+            if start.elapsed() > Duration::from_secs(3) {
+                panic!("daemon did not stop after the stop flag");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        finished.join().unwrap().unwrap();
     }
 }

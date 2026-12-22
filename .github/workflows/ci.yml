@@ -148,10 +148,21 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             threads=(-- --test-threads 4)
           fi
-          cargo test --locked $PKGS \
-            --config 'profile.dev.package."*".opt-level=0' \
-            --config 'profile.dev.package.herdr-shell.opt-level=0' \
-            "${only[@]}" "${threads[@]}"
+          if [ "$RUNNER_OS" = Linux ]; then
+            cargo test --locked $PKGS \
+              --config 'profile.dev.package."*".opt-level=0' \
+              --config 'profile.dev.package.herdr-shell.opt-level=0' \
+              "${threads[@]}"
+          else
+            # Root --test names belong to herdr-app. Run the daemon separately so
+            # macOS and Windows still exercise library, CLI, and platform IPC tests.
+            cargo test --locked -p herdr-app \
+              --config 'profile.dev.package."*".opt-level=0' \
+              --config 'profile.dev.package.herdr-shell.opt-level=0' \
+              "${only[@]}"
+            cargo test --locked -p herdr-bot-daemon \
+              --config 'profile.dev.package."*".opt-level=0'
+          fi
       - name: Test Windows installer and uninstaller
         if: runner.os == 'Windows'
         shell: powershell
@@ -166,7 +177,7 @@ jobs:
         env:
           HERDR_SHOT_NATIVE_TEST: "1"
         run: |
-          cargo test --locked $PKGS \
+          cargo test --locked -p herdr-app \
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --test shot_pixels

@@ -54,8 +54,15 @@ fn status_talks_to_a_running_daemon() {
         .output()
         .unwrap();
     stop.store(true, Ordering::Relaxed);
-    let _ = ipc::call(&home, &Request { op: "ping".into() });
-    server.join().unwrap().unwrap();
+    let finished = thread::spawn(move || server.join().unwrap());
+    let start = Instant::now();
+    while !finished.is_finished() {
+        if start.elapsed() > Duration::from_secs(3) {
+            panic!("daemon did not stop after the stop flag");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    finished.join().unwrap().unwrap();
 
     assert!(
         output.status.success(),

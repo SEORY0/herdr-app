@@ -95,7 +95,7 @@ export const updatesPage = {
         this.row(t, "App updates", descriptions[u.mode], this.segmented(t, "st-updates", [
           ["auto", "Automatic"], ["notify", "Notify only"], ["off", "Off"],
         ], u.mode, (value, cx) => this.change((p) => {
-          if (value === "auto") delete p.updates;
+          if (value === "off") delete p.updates;
           else p.updates = value;
         }, cx, "updates")), "updates"),
         this.row(t, "Check for updates", result, check),
