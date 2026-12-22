@@ -659,10 +659,11 @@ impl Service {
             known.next_attempt_ms = None;
             known.error = None;
             known.check = run.check;
+            known.counted = true;
             known.message_id = message_id;
             known.task = task;
         })?;
-        if run.attempt == 1 {
+        if !run.counted {
             store.routines.count(&routine.id, now)?;
         }
         Ok(())
@@ -1001,6 +1002,8 @@ fn job(routine: &Routine, config: &BotConfig, run: &Run, text: String, key: Stri
 
 fn run_json(run: &Run) -> Reply {
     let mut json = to_json(run)?;
-    json.as_object_mut().map(|json| json.remove("tell"));
+    for key in ["tell", "counted"] {
+        json.as_object_mut().map(|json| json.remove(key));
+    }
     Ok(json)
 }
