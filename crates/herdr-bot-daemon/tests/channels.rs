@@ -443,17 +443,31 @@ fn routines_can_report_to_a_channel() {
     rig.connect();
     rig.link(json!({"bot": "a", "notices": true}));
     let id = rig.ok("routine.create", json!({"bot": "a", "prompt": "Sum up", "when": "every 1h", "name": "Summary"}))["routine"]["id"].clone();
-    rig.ok("routine.run", json!({"id": id}));
-    for run in rig.service().routine_tick() {
-        rig.service().step_run(&run).unwrap();
-    }
+    let tick = || {
+        for run in rig.service().routine_tick() {
+            rig.service().step_run(&run).unwrap();
+        }
+    };
+    let start = || {
+        rig.ok("routine.run", json!({"id": id}));
+        tick();
+    };
+    start();
     rig.turn("a", &a, "All quiet");
-    for run in rig.service().routine_tick() {
-        rig.service().step_run(&run).unwrap();
-    }
+    tick();
     let paper = Paper::default();
     assert_eq!(rig.send_out(&paper), [(place(None), "**Summary**\nAll quiet".into())]);
     assert!(rig.send_out(&paper).is_empty());
+    // The person typed something of their own meanwhile, and the answer may be to that.
+    rig.advance(1000);
+    start();
+    let read = rig.deliver("a", &a);
+    rig.ok("bot.prompt", json!({"bot": "a", "message_id": read.rsplit_once("[herdr message ").unwrap().1.trim_end_matches(']')}));
+    rig.ok("bot.prompt", json!({"bot": "a", "message_id": null}));
+    rig.ok("bot.reply", json!({"bot": "a", "text": "Private"}));
+    tick();
+    assert!(rig.send_out(&paper).is_empty());
+    assert_eq!(rig.ok("channel.list", json!({}))["waiting"][0]["text"], "**Summary**\nPrivate");
 }
 
 #[test]

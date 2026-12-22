@@ -43,6 +43,7 @@ const PACE: Duration = Duration::from_millis(1_100);
 /// Of who was not let in, for the person to find an id to allow.
 const SEEN: usize = 10;
 const DEFAULT_OUT: usize = 50;
+const UNSURE: &str = "something else was typed into the bot's terminal in between, or its program does not say what it answers";
 /// Tokens that could not be read are looked at again after that.
 const DIAL_AGAIN_MS: u64 = 30_000;
 
@@ -432,7 +433,7 @@ impl Service {
                     link: link.name.clone(),
                     to: link.place.clone(),
                     bot: Some(bot.clone()),
-                    reason: secret(&text),
+                    reason: if run.unsure { Some(UNSURE.into()) } else { secret(&text) },
                     text,
                 };
                 self.queue_out(&mut store, new)?;
@@ -454,7 +455,7 @@ impl Service {
         let reason = if answer.failed {
             Some("the turn ended in an error, and this is what it said".into())
         } else if !answer.sure {
-            Some("something else was typed into the bot's terminal in between, or its program does not say what it answers".into())
+            Some(UNSURE.into())
         } else {
             secret(&answer.text)
         };
