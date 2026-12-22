@@ -260,16 +260,19 @@ test("a chat stays at its end until the person scrolls up", async () => {
     await s.settle();
     return s.effects.filter(([what]) => what === "scroll");
   };
-  // Showing the last message leaves out the padding under it.
-  expect(await look({ y: 488, height: 500, content: 1000 })).toEqual([["scroll", 8]]);
+  // To what is under the last message, which can be taller than the chat.
+  expect(find(s.draw(), "bots-log-room:design").children).toHaveLength(10);
+  expect(await look({ y: 500, height: 500, content: 1000 })).toEqual([["scroll", 9]]);
   s.answers["room history"] = said(10);
-  expect(await look({})).toEqual([["scroll", 9]]);
+  expect(await look({})).toEqual([["scroll", 10]]);
   // The composer or the screen took some of its height.
-  expect(await look({ height: 300 })).toEqual([["scroll", 9]]);
-  expect(await look({ y: 688 })).toEqual([["scroll", 9]]);
-  expect(await look({ y: 200 })).toEqual([]);
+  expect(await look({ height: 300 })).toEqual([["scroll", 10]]);
+  expect(await look({ y: 700 })).toEqual([["scroll", 10]]);
+  // Scrolled up, also in between a change of its size and the next look.
+  expect(await look({ y: 200, height: 250 })).toEqual([]);
   s.answers["room history"] = said(11);
   expect(await look({ height: 500 })).toEqual([]);
+  expect(await look({ y: 700, height: 300 })).toEqual([["scroll", 11]]);
 });
 
 test("a daemon that is down, missing or broken is said, not thrown", async () => {
@@ -314,7 +317,7 @@ test("a chat shows messages with foldable tool calls and delivery steps", async 
   expect(textOf(find(s.draw(), "bots-msg-in-m1"))).toContain("ls");
   await s.click("bots-steps-in-m1");
   expect(s.text()).toContain("Gave up: boom");
-  expect(s.effects).toContainEqual(["scroll", 0]);
+  expect(s.effects).toContainEqual(["scroll", 1]);
 });
 
 test("a blocked bot asks for an answer in its terminal; peeking reads its screen", async () => {

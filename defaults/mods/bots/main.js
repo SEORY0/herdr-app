@@ -21,11 +21,13 @@ const keyOf = (at) => `${at.kind}:${at.id}`;
 const SLACK = 16; // the padding under the last line, which showing it leaves out
 
 /** A scroll area that stays at its end: until the person scrolls up, also when its size changes. */
-const end = () => ({ handle: ScrollHandle.new(), height: null, on: true });
+const end = () => ({ handle: ScrollHandle.new(), height: null, end: 0, on: true });
 function follow(area, last) {
-  const height = area.handle.viewport_size().height;
-  if (height === area.height) area.on = area.handle.offset().y + height >= area.handle.content_size().height - SLACK;
-  area.height = height;
+  const y = area.handle.offset().y, height = area.handle.viewport_size().height;
+  const bottom = area.handle.content_size().height - height;
+  // Resized, it is still where its end was, unless the person scrolled up since.
+  if (area.height !== null) area.on = y >= bottom - SLACK || (area.on && height !== area.height && y >= area.end - SLACK);
+  Object.assign(area, { height, end: bottom });
   if (area.on && last >= 0) area.handle.scroll_to_item(last);
 }
 
@@ -149,7 +151,7 @@ export default class Bots extends View {
     if (screen !== null) follow(this.screenScroll, screen.split("\n").length - 1);
     if (!log) return;
     this.log = log;
-    follow(this.scroll, log.items.length - 1);
+    follow(this.scroll, log.items.length);
   }
 
   item(at) {
@@ -591,9 +593,11 @@ export default class Bots extends View {
           this.limit += PAGE;
           cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
         }))))
-      .child(v_flex().id(`bots-log-${keyOf(at)}`).flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll.handle).p(12).gap(8)
+      .child(v_flex().id(`bots-log-${keyOf(at)}`).flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll.handle).pt(12).px(12).gap(8)
         .children(messages.map((m) => isRoom ? this.roomMessage(t, m, room) : this.botMessage(t, m)))
-        .when(Boolean(hint), (el) => el.child(div().text_size(12.5).text_color(t.dim).child(hint))))
+        .when(Boolean(hint), (el) => el.child(div().text_size(12.5).text_color(t.dim).child(hint)))
+        // What following scrolls to: a last message taller than the chat has no one place of its own.
+        .child(div().flex_none().h(4)))
       .when(Boolean(this.logError), (el) => el.child(div().flex_none().px(12).py(6).text_size(12).text_color(t.blocked).child(`Couldn't load the messages: ${this.logError}`)))
       .when(!isRoom && this.peeking, (el) => el.child(this.lines(t, this.screen ?? "Reading its screen…").id("bots-screen").flex_none().mx(12).mb(8).max_h(260)
         .overflow_y_scroll().track_scroll(this.screenScroll.handle).rounded(8).border_1().bg(t.background)))
