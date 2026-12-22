@@ -254,7 +254,10 @@ impl Service {
                     run.state = RunState::Skipped;
                     run.error = Some(why.to_owned());
                 })?;
-                let message = run.message_id.as_ref().and_then(|id| store.get(&run.bot, id)).cloned();
+                // By its key: a run that was cut off while it started has not noted the id.
+                let key = Some(run_key(run));
+                let message = store.messages(&run.bot).iter().rfind(|m| m.client_id == key).cloned();
+                let job = store.tasks.of(&run.bot).find(|t| t.client_id == key).map(|t| t.id.clone());
                 match message.map(|m| (m.state, m.message_id)) {
                     Some((State::Queued, message)) => drop(store.change(&run.bot, &message, Event::Cancelled, now, |m| {
                         m.state = State::Cancelled;
@@ -266,7 +269,7 @@ impl Service {
                     }
                     _ => {}
                 }
-                jobs.extend(run.task.clone());
+                jobs.extend(job);
             }
             open.len()
         };
@@ -631,10 +634,11 @@ impl Service {
         if store.routines.run(&run.id)?.state != RunState::Due {
             return Ok(());
         }
-        let last = store.routines.runs(&routine.id).iter().rfind(|r| r.state == RunState::Done).cloned();
+        // The last with something in it: a quiet one that found nothing has no answer.
+        let last = store.routines.runs(&routine.id).iter().rfind(|r| r.state == RunState::Done && r.answer.is_some()).cloned();
         let text = prompt(routine, &run, last.as_ref(), now);
         // The same key after a crash in between: it is not started twice.
-        let key = format!("routine:{}:{}", run.id, run.attempt);
+        let key = run_key(&run);
         let (message_id, task) = if routine.fresh {
             // The bot may have been changed since the routine was made.
             if let Err(e) = runs_alone(routine, &config) {
@@ -925,6 +929,11 @@ fn clip(text: &str, max: usize) -> String {
         true => text.to_owned(),
         false => format!("{}…", &text[..text.floor_char_boundary(max)]),
     }
+}
+
+/// What an attempt starts goes by this key, so that it is started once.
+fn run_key(run: &Run) -> String {
+    format!("routine:{}:{}", run.id, run.attempt)
 }
 
 /// Without the marks of Markdown: a notification shows them as they are.

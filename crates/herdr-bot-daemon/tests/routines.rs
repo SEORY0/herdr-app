@@ -291,6 +291,8 @@ fn a_fresh_run_is_the_bot_in_a_session_of_its_own() {
     let (_, read) = go("NOTHING_NEW");
     assert!(read.contains("\"last_result\": \"Two mails\""), "{read}");
     assert_eq!((said(&rig).len(), rig.last(&id)["nothing_new"].clone()), (1, json!(true)));
+    let (_, read) = go("NOTHING_NEW");
+    assert!(read.contains("\"last_result\": \"Two mails\""), "{read}");
     rig.bot("wild", json!({"harness": "claude", "command": ["claude", "--dangerously-skip-permissions"]}));
     let refused = json!({"bot": "wild", "prompt": "Look", "when": "every 1h", "fresh": true});
     assert_eq!(rig.ask("routine.create", refused), Err("not_allowed".into()));
@@ -361,6 +363,19 @@ fn an_answer_goes_to_the_message_that_began_the_turn() {
     rig.ok("bot.reply", json!({"bot": "a", "text": "Private"}));
     rig.tick();
     assert_eq!(rig.last(&first)["state"], "running");
+}
+
+#[test]
+fn stopping_a_run_takes_back_what_it_had_started_before_a_crash() {
+    let rig = Rig::new();
+    rig.bot("a", json!({}));
+    let id = rig.routine(json!({"bot": "a", "prompt": "Look", "when": "every 1h"}));
+    let run = rig.ok("routine.run", json!({"id": id}))["run"]["id"].as_str().unwrap().to_owned();
+    // The message is in the queue, and the run does not know yet.
+    rig.ok("message.send", json!({"bot": "a", "text": "Look", "client_id": format!("routine:{run}:1")}));
+    assert_eq!(rig.waiting("a"), 1);
+    rig.ok("routine.stop", json!({"id": id}));
+    assert_eq!(rig.waiting("a"), 0);
 }
 
 #[cfg(unix)]
