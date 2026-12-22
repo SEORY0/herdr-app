@@ -16,7 +16,7 @@ const ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
 const PAGE = 200;
 const WORDS = { working: "working", blocked: "needs you", done: "done", idle: "idle", unknown: "no status", off: "not running", offline: "daemon offline" };
 const STATES = { queued: "Queued", delivering: "Delivering", delivered: "Delivered", failed: "Failed", cancelled: "Cancelled", blocked: "Not asked", pending: "Pending", lost: "Not queued" };
-const STEPS = { queued: "Queued", sent: "Sent", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", revoked: "Stopped while being typed in", recovered: "Queued again after a restart" };
+const STEPS = { queued: "Queued", sent: "Sent", replied: "Answered", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", revoked: "Stopped while being typed in", recovered: "Queued again after a restart" };
 const keyOf = (at) => `${at.kind}:${at.id}`;
 
 export default class Bots extends View {
@@ -482,7 +482,7 @@ export default class Bots extends View {
       .child(`${clock(s.at)}  ${STEPS[s.event] ?? s.event}${s.error ? `: ${s.error}` : ""}`));
     return this.bubble(t, m.id, {
       from: m.from, at: m.at, text: m.text,
-      note: m.outgoing ? `to @${m.to}` : m.room ? `in room ${m.room}` : "",
+      note: m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : "",
       // What became of a message it wrote is in the other bot's log.
       foot: m.outgoing ? [] : [state, ...(open ? detail : [])],
     });

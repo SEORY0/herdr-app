@@ -155,10 +155,37 @@ fn drive(home: &Path) {
     assert!(text(home, &["queue", "list"]).contains("hello"));
     assert!(text(home, &["history", "ada"]).contains("user -> ada: hello"));
 
+    drive_answers(home);
     drive_rooms(home);
     assert_eq!(json(home, &["bot", "delete", "bob"])["deleted"], "bob");
     let bots = json(home, &["bot", "list"]);
     assert_eq!(bots["bots"].as_array().unwrap().len(), 1);
+}
+
+/// As the harnesses run it at the end of a turn.
+fn drive_answers(home: &Path) {
+    let quiet = |output: Output| {
+        assert!(output.status.success() && output.stdout.is_empty(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let codex = r#"{"type":"agent-turn-complete","turn-id":"7","last-assistant-message":"From codex"}"#;
+    for _ in 0..2 {
+        assert_eq!(quiet(run(home, &["hook", "codex", "ada", codex])), "");
+    }
+    let mut claude = bin(home);
+    let mut claude = claude.args(["hook", "claude", "ada"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let input = json!({"hook_event_name": "Stop", "last_assistant_message": "From **claude**\n한글"}).to_string();
+    claude.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    assert_eq!(quiet(claude.wait_with_output().unwrap()), "");
+    text(home, &["reply", "ada", "--", "--by hand"]);
+    let history = json(home, &["history", "ada"]);
+    let entries = history["entries"].as_array().unwrap().iter();
+    let said: Vec<_> = entries.filter(|e| e["event"] == "replied").map(|e| &e["message"]["text"]).collect();
+    assert_eq!(said, ["From codex", "From **claude**\n한글", "--by hand"]);
+    assert!(text(home, &["history", "ada"]).contains("ada -> user: From codex"));
+    // A harness must not fail over it.
+    assert!(quiet(run(home, &["hook", "codex", "gone", codex])).contains("not recorded"));
+    assert!(quiet(run(home, &["hook", "codex", "ada", "oops"])).contains("not JSON"));
 }
 
 /// Leaves ada's queue as it was: what the room queued is taken back.

@@ -1,0 +1,155 @@
+//! How a bot's own answers get into its transcript: its harness is started so
+//! that it runs `herdr-botd hook` at the end of each turn, with what it said last.
+//!
+//! Only for the harnesses' own programs. A custom command is used exactly as
+//! given; it can run `herdr-botd reply` itself.
+
+use serde_json::{Value, json};
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+use crate::files::write_atomic;
+use crate::paths::{BotHome, validate_bot_id};
+
+pub const CLAUDE: &str = "claude";
+pub const CODEX: &str = "codex";
+/// A longer answer is cut: it has to fit in one request to the daemon.
+pub const MAX_REPLY_BYTES: usize = 100_000;
+
+/// What a harness adds to its command line to report `bot`'s answers.
+/// `program` is this herdr-botd.
+pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> io::Result<Vec<String>> {
+    let root = home.root().to_string_lossy().into_owned();
+    let hook = ["--home", &root, "hook", harness, bot];
+    match harness {
+        CLAUDE => {
+            let run = json!([{ "hooks": [{ "type": "command", "command": program, "args": hook, "timeout": 30 }] }]);
+            // The second one runs instead when the turn ends in an API error.
+            let settings = json!({ "hooks": { "Stop": run, "StopFailure": run } });
+            // A file: JSON as an argument would not survive every Windows launcher.
+            let path = settings_path(home, bot)?;
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            write_atomic(&path, format!("{settings:#}\n").as_bytes())?;
+            Ok(vec!["--settings".into(), path.to_string_lossy().into_owned()])
+        }
+        CODEX => {
+            let argv = [program].into_iter().chain(hook).map(toml_string).collect::<Vec<_>>();
+            Ok(vec!["-c".into(), format!("notify=[{}]", argv.join(","))])
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn settings_path(home: &BotHome, bot: &str) -> io::Result<PathBuf> {
+    validate_bot_id(bot)?;
+    Ok(home.state_dir().join("harness").join(format!("{bot}.json")))
+}
+
+/// After the bot is deleted. What is left behind does no harm.
+pub fn forget(home: &BotHome, bot: &str) {
+    if let Ok(path) = settings_path(home, bot) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// A literal string where possible: no double quotes for a launcher to trip over.
+fn toml_string(text: &str) -> String {
+    if text.contains('\'') || text.chars().any(char::is_control) {
+        // JSON's escapes are TOML's too.
+        Value::from(text).to_string()
+    } else {
+        format!("'{text}'")
+    }
+}
+
+/// An answer, and an id that makes reporting it twice harmless, if the harness has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    pub text: String,
+    pub id: Option<String>,
+}
+
+/// Reads what a harness gives its hook. `None` when the turn ended without words.
+pub fn parse(harness: &str, input: &str) -> Result<Option<Reply>, String> {
+    let input: Value = serde_json::from_str(input).map_err(|e| format!("not JSON: {e}"))?;
+    let (text, id) = match harness {
+        CLAUDE => (&input["last_assistant_message"], None),
+        CODEX if input["type"] != "agent-turn-complete" => return Ok(None),
+        CODEX => (&input["last-assistant-message"], input["turn-id"].as_str()),
+        _ => return Err(format!("unknown harness {harness:?}")),
+    };
+    let text = clipped(text.as_str().unwrap_or_default());
+    let id = id.map(|id| format!("{harness}-{id}"));
+    Ok((!text.is_empty()).then_some(Reply { text, id }))
+}
+
+fn clipped(text: &str) -> String {
+    let text = text.trim().replace('\0', "");
+    if text.len() <= MAX_REPLY_BYTES {
+        return text;
+    }
+    format!("{}…", &text[..text.floor_char_boundary(MAX_REPLY_BYTES - '…'.len_utf8())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home() -> (tempfile::TempDir, BotHome) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = BotHome::at(&tmp.path().join("it's here")).unwrap();
+        (tmp, home)
+    }
+
+    #[test]
+    fn claude_gets_a_settings_file_with_its_hooks() {
+        let (_tmp, home) = home();
+        let args = launch_args(&home, CLAUDE, "ada", "/opt/a b/herdr-botd").unwrap();
+        assert_eq!(args[0], "--settings");
+        let settings: Value = serde_json::from_str(&fs::read_to_string(&args[1]).unwrap()).unwrap();
+        for event in ["Stop", "StopFailure"] {
+            let hook = &settings["hooks"][event][0]["hooks"][0];
+            assert_eq!(hook["command"], "/opt/a b/herdr-botd");
+            assert_eq!(hook["args"], json!(["--home", home.root(), "hook", "claude", "ada"]));
+        }
+        forget(&home, "ada");
+        assert!(!PathBuf::from(&args[1]).exists());
+    }
+
+    #[test]
+    fn codex_gets_a_notify_program() {
+        let (_tmp, home) = home();
+        let args = launch_args(&home, CODEX, "ada", r"C:\bin\herdr-botd.exe").unwrap();
+        let root = Value::from(home.root().to_string_lossy()).to_string();
+        let notify = format!(r"notify=['C:\bin\herdr-botd.exe','--home',{root},'hook','codex','ada']");
+        assert_eq!(args, ["-c".to_owned(), notify]);
+        assert!(launch_args(&home, "mine", "ada", "x").unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_last_message_of_a_turn_is_the_answer() {
+        let claude = r#"{"hook_event_name":"Stop","session_id":"s","last_assistant_message":" Done. "}"#;
+        assert_eq!(parse(CLAUDE, claude).unwrap(), Some(Reply { text: "Done.".into(), id: None }));
+        let codex = r#"{"type":"agent-turn-complete","turn-id":"7","last-assistant-message":"Done."}"#;
+        assert_eq!(parse(CODEX, codex).unwrap(), Some(Reply { text: "Done.".into(), id: Some("codex-7".into()) }));
+        for (harness, nothing) in [
+            (CLAUDE, r#"{"last_assistant_message":""}"#),
+            (CLAUDE, "{}"),
+            (CODEX, r#"{"type":"agent-turn-complete","last-assistant-message":null}"#),
+            (CODEX, r#"{"type":"something-new","last-assistant-message":"x"}"#),
+        ] {
+            assert_eq!(parse(harness, nothing).unwrap(), None, "{nothing}");
+        }
+        assert!(parse(CLAUDE, "oops").is_err() && parse("mine", "{}").is_err());
+    }
+
+    #[test]
+    fn long_answers_are_cut_between_characters() {
+        let input = json!({ "last_assistant_message": "한".repeat(MAX_REPLY_BYTES) }).to_string();
+        let text = parse(CLAUDE, &input).unwrap().unwrap().text;
+        assert!(text.len() <= MAX_REPLY_BYTES && text.ends_with("한…"), "{}", text.len());
+    }
+}

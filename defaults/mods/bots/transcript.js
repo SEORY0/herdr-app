@@ -53,11 +53,11 @@ export function fromRoom(message) {
 }
 
 /** One item per message from a bot's log, where each delivery step is a line of its own.
- *  `outgoing`: the bot wrote it, to another bot. */
+ *  `outgoing`: the bot wrote it, to another bot or as its answer. */
 export function items(entries) {
   const all = new Map();
   for (const { event, at, message } of entries ?? []) {
-    const outgoing = event === "sent";
+    const outgoing = event === "sent" || event === "replied";
     const id = `${outgoing ? "out" : "in"}-${message.message_id}`;
     let item = all.get(id);
     if (!item) {

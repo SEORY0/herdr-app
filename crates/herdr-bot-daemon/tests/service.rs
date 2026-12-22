@@ -169,7 +169,8 @@ fn starting_a_bot_maps_it_to_one_labelled_terminal() {
     {
         let state = rig.core.state();
         let launch = &state.terminals["t1"].launch;
-        assert_eq!(launch.argv, ["codex", "--no-daemon"]);
+        assert_eq!(launch.argv[..3], ["codex", "--no-daemon", "-c"]);
+        assert!(launch.argv[3].starts_with("notify=[") && launch.argv[3].ends_with(",'hook','codex','a']"));
         assert_eq!(launch.cwd, dir);
         assert_eq!(launch.labels[BOT_LABEL], "a");
         assert_eq!(launch.labels[SEEN_LABEL], "0");
@@ -333,6 +334,56 @@ fn a_dm_names_its_sender() {
     assert_eq!(rig.ask("dm", from_nobody), Err("not_found".into()));
     let to_nobody = json!({"bot": "zed", "text": "x"});
     assert_eq!(rig.ask("message.send", to_nobody), Err("not_found".into()));
+}
+
+#[test]
+fn answers_are_in_the_transcript_but_never_in_the_queue() {
+    let mut rig = Rig::with_bot(Status::Idle);
+    rig.send("hi");
+    assert_eq!(rig.tick(), "delivered");
+    let long = format!("@b `done` {}", "x".repeat(30_000));
+    let reply = json!({"bot": "a", "text": long, "message_id": "codex-1"});
+    assert_eq!(rig.ok("bot.reply", reply.clone())["duplicate"], false);
+    rig.restart();
+    assert_eq!(rig.ok("bot.reply", reply)["duplicate"], true);
+    rig.ok("bot.reply", json!({"bot": "a", "text": "again"}));
+    assert_eq!(rig.events("a"), ["queued", "delivering", "delivered", "replied", "replied"]);
+    let history = rig.ok("history.list", json!({"bot": "a"}));
+    let said = &history["entries"][3]["message"];
+    assert_eq!((&said["from"], &said["bot"], &said["kind"]), (&json!("a"), &json!("user"), &json!("reply")));
+    assert_eq!(said["text"], long);
+    let bot = &rig.ok("bot.show", json!({"id": "a"}))["bot"];
+    assert_eq!((&bot["message_count"], &bot["queue"]["delivered"]), (&json!(3), &json!(1)));
+    rig.core.set_status("t1", Status::Idle);
+    assert_eq!(rig.tick(), "empty");
+    assert_eq!(rig.core.received("t1"), ["hi"]);
+    for (bad, code) in [
+        (json!({"bot": "zed", "text": "x"}), "not_found"),
+        (json!({"bot": "a", "text": " "}), "invalid"),
+        (json!({"bot": "a", "text": "x".repeat(100_001)}), "invalid"),
+    ] {
+        assert_eq!(rig.ask("bot.reply", bad), Err(code.into()));
+    }
+}
+
+#[test]
+fn only_a_harness_of_its_own_is_told_to_report_answers() {
+    let rig = Rig::new();
+    let launched = |id: &str, settings: Value| {
+        let mut bot = json!({"id": id});
+        bot.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
+        rig.ok("bot.create", bot);
+        let started = rig.ok("bot.start", json!({"id": id}));
+        let address = started["terminal"]["address"].as_str().unwrap().to_owned();
+        rig.core.state().terminals[&address].launch.argv.clone()
+    };
+    let claude = launched("a", json!({"model": "opus"}));
+    assert_eq!(claude[..4], ["claude", "--model", "opus", "--settings"]);
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(&claude[4]).unwrap()).unwrap();
+    assert!(settings["hooks"]["Stop"].is_array());
+    assert_eq!(launched("b", json!({"command": ["claude", "-c"]})), ["claude", "-c"]);
+    rig.ok("bot.delete", json!({"id": "a"}));
+    assert!(!Path::new(&claude[4]).exists());
 }
 
 /// Holds a send until told, like hc while a person is typing.

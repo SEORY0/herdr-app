@@ -19,6 +19,7 @@ use crate::core::{BOT_LABEL, CoreClient, CoreError, Launch, SEEN_LABEL, Status, 
 use crate::ipc::{Endpoint, Request, Response};
 use crate::paths::BotHome;
 use crate::registry;
+use crate::replies;
 use crate::rooms::{NewRoomMessage, Room, RoomMessage, Target, delivery_key};
 use crate::shell::quoted;
 use crate::store::{
@@ -270,6 +271,7 @@ impl Service {
             "bot.delete" => self.bot_delete(params),
             "bot.status" => self.bot_status(params),
             "bot.start" => self.bot_start(params),
+            "bot.reply" => self.bot_reply(params),
             "message.send" => self.message_send(params),
             "dm" => self.dm(params),
             "queue.list" => self.queue_list(params),
@@ -400,6 +402,7 @@ impl Service {
         registry::move_to_trash(&self.home, &id)?;
         store.remove_bot(&id, self.now())?;
         registry::empty_trash(&self.home, &id)?;
+        replies::forget(&self.home, &id);
         Ok(json!({ "deleted": id, "killed_terminal": killed }))
     }
 
@@ -455,8 +458,13 @@ impl Service {
             Some(dir) => dir.clone(),
             None => self.home.bot(&config.id).map_err(failed)?.dir,
         };
+        let mut argv = config.argv().map_err(failed)?;
+        if config.command.is_none() {
+            let args = replies::launch_args(&self.home, &config.harness, &config.id, &self.program);
+            argv.extend(args.map_err(failed)?);
+        }
         let address = self.core.start(&Launch {
-            argv: config.argv().map_err(failed)?,
+            argv,
             cwd,
             labels,
         })?;
@@ -501,6 +509,17 @@ impl Service {
             return Err(ServiceError::new("invalid", "a bot cannot dm itself"));
         }
         self.enqueue(&params, "to", Kind::Dm, from)
+    }
+
+    /// What a bot answered, for its transcript. Nothing is typed anywhere.
+    fn bot_reply(&self, params: Params) -> Reply {
+        params.only(&["bot", "text", "message_id"])?;
+        let bot = params.text("bot")?;
+        let mut store = self.store();
+        registry::load(&self.home, &bot)?;
+        let id = params.optional("message_id")?;
+        let (id, new) = store.reply(&bot, id, params.text("text")?, self.now())?;
+        Ok(json!({ "bot": bot, "message_id": id, "duplicate": !new }))
     }
 
     fn enqueue(&self, params: &Params, to: &str, kind: Kind, from: String) -> Reply {
@@ -995,7 +1014,7 @@ impl Service {
 /// What the bot reads. A dm says who wrote it.
 fn prompt(message: &Message) -> String {
     match message.kind {
-        Kind::Message | Kind::Room => message.text.clone(),
+        Kind::Message | Kind::Room | Kind::Reply => message.text.clone(),
         Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
     }
 }

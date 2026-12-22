@@ -137,6 +137,22 @@ test("a bot's log becomes one item per message with its delivery steps", () => {
   expect(list[0].error).toBeNull();
 });
 
+test("a bot's answers are in its chat as its own bubbles", async () => {
+  const entries = [
+    { event: "queued", at: "t1", message: { message_id: "m1", bot: "ada", from: "user", kind: "message", state: "queued", text: "hi" } },
+    { event: "delivered", at: "t2", message: { message_id: "m1", bot: "ada", from: "user", kind: "message", state: "delivered" } },
+    { event: "replied", at: "t3", message: { message_id: "m2", bot: "user", from: "ada", kind: "reply", state: "delivered", text: "**Hello**\n```tool bash\nls\n```" } },
+  ];
+  expect(items(entries).map((i: any) => [i.from, i.to, i.outgoing])).toEqual([["user", "ada", false], ["ada", "user", true]]);
+  const s = await open({ props: { bot: "ada" }, answers: { history: ok({ entries }) } });
+  const answer = textOf(find(s.draw(), "bots-msg-out-m2"));
+  expect(answer).toStartWith("@ada");
+  expect(answer).toContain("**Hello** Tool: bash");
+  // Nothing about a delivery, which it never had, or about whom it is to.
+  expect(answer).not.toContain("Delivered");
+  expect(answer).not.toContain("@user");
+});
+
 test("a room's message shows its own words, not the context around them", () => {
   const context = JSON.stringify({ message: { text: "```\nfenced\n``` @ada" }, recent_messages: [] }, null, 2);
   const text = `[herdr room design] You are @ada.\n\`\`\`json\n${context}\n\`\`\`\nTo answer, run this`;

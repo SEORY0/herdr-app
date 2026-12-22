@@ -20,7 +20,9 @@ use std::path::PathBuf;
 
 use crate::files::{FileLock, append_line, read_lines};
 use crate::paths::{BotHome, validate_bot_id};
+use crate::mentions::USER;
 use crate::registry;
+use crate::replies::MAX_REPLY_BYTES;
 use crate::rooms::{Rooms, delivery_prefix};
 use crate::time;
 
@@ -50,6 +52,8 @@ pub enum Kind {
     Dm,
     /// From a room, with its context (see `rooms`).
     Room,
+    /// What the bot answered in its terminal (see `replies`).
+    Reply,
 }
 
 /// What a history line records.
@@ -73,6 +77,8 @@ pub enum Event {
     Recovered,
     /// This bot wrote a dm to `message.bot`.
     Sent,
+    /// This bot ended a turn with these words, for the person.
+    Replied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +150,8 @@ struct Log {
     messages: Vec<Message>,
     /// Ids of the dms this bot wrote.
     sent: HashSet<String>,
+    /// Ids of what this bot answered.
+    replies: HashSet<String>,
 }
 
 pub struct Store {
@@ -239,7 +247,7 @@ impl Store {
             event,
             message,
         };
-        if !matches!(event, Event::Queued | Event::Sent) {
+        if !matches!(event, Event::Queued | Event::Sent | Event::Replied) {
             entry.message.text = String::new();
         }
         append_line(&self.path(bot), &serde_json::to_vec(&entry)?)?;
@@ -298,6 +306,38 @@ impl Store {
             self.append(&sender, Event::Sent, message.clone(), now)?;
         }
         Ok((message, duplicate))
+    }
+
+    /// Records what `bot` answered. It is for reading only and never queued.
+    /// `false` if that id is recorded already.
+    pub fn reply(&mut self, bot: &str, id: Option<String>, text: String, now: u64) -> io::Result<(String, bool)> {
+        validate_bot_id(bot)?;
+        validate_length(&text, MAX_REPLY_BYTES)?;
+        let id = id.unwrap_or_else(|| new_message_id(now));
+        validate_message_id(&id)?;
+        if self.logs.get(bot).is_some_and(|log| log.replies.contains(&id)) {
+            return Ok((id, false));
+        }
+        let at = time::rfc3339(now);
+        let message = Message {
+            message_id: id.clone(),
+            client_id: None,
+            bot: USER.into(),
+            kind: Kind::Reply,
+            from: bot.to_owned(),
+            text,
+            state: State::Delivered,
+            attempts: 0,
+            launches: 0,
+            next_attempt_ms: None,
+            last_error: None,
+            terminal: None,
+            revoked: None,
+            created_at: at.clone(),
+            updated_at: at,
+        };
+        self.append(bot, Event::Replied, message, now)?;
+        Ok((id, true))
     }
 
     /// Records one change to a message. One that would queue a revoked message
@@ -408,7 +448,7 @@ impl Store {
 
     /// How many messages the bot's transcript has, to it and from it.
     pub fn message_count(&self, bot: &str) -> usize {
-        self.logs.get(bot).map_or(0, |log| log.messages.len() + log.sent.len())
+        self.logs.get(bot).map_or(0, |log| log.messages.len() + log.sent.len() + log.replies.len())
     }
 
     /// Takes back what a room has queued for a bot, and returns that. What is
@@ -451,8 +491,13 @@ impl Log {
     fn apply(&mut self, bot: &str, entry: HistoryEntry) {
         self.next_seq = entry.seq + 1;
         let mut message = entry.message;
-        if entry.event == Event::Sent {
-            self.sent.insert(message.message_id);
+        let said = match entry.event {
+            Event::Sent => Some(&mut self.sent),
+            Event::Replied => Some(&mut self.replies),
+            _ => None,
+        };
+        if let Some(said) = said {
+            said.insert(message.message_id);
             return;
         }
         debug_assert_eq!(message.bot, bot);
@@ -473,10 +518,14 @@ impl Log {
 }
 
 pub fn validate_text(text: &str) -> io::Result<()> {
+    validate_length(text, MAX_TEXT_BYTES)
+}
+
+fn validate_length(text: &str, max: usize) -> io::Result<()> {
     let problem = if text.trim().is_empty() {
         "a message needs text".to_owned()
-    } else if text.len() > MAX_TEXT_BYTES {
-        format!("a message can have at most {MAX_TEXT_BYTES} bytes")
+    } else if text.len() > max {
+        format!("a message can have at most {max} bytes")
     } else if text.contains('\0') {
         "a message cannot contain NUL".to_owned()
     } else {

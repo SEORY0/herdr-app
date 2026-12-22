@@ -12,6 +12,7 @@ pub mod ipc;
 pub mod mentions;
 pub mod paths;
 pub mod registry;
+pub mod replies;
 pub mod rooms;
 pub mod service;
 pub mod shell;

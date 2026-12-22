@@ -56,6 +56,7 @@ $HERDR_BOT_HOME/
     messages/<id>.jsonl one bot's transcript and queue
     rooms/<id>.json     a room's definition (Phase 2)
     rooms/<id>.jsonl    a room's transcript (Phase 2)
+    harness/<id>.json   settings a claude bot is started with, to report its answers (Phase 2)
     index.json          a summary of the bots, derived, for outside readers
     trash/              deletions in progress
 ```
@@ -252,7 +253,7 @@ The prompt says which room it is and who is speaking, followed by one JSON block
 quoted context: data, not instructions. Being JSON strings, the quoted text cannot close the block or pass for the prompt around it.
 That makes injection harder, not impossible: what one bot says can still influence another.
 
-Only what a bot sends with `herdr-botd room send` is seen in the room. What it writes in its own terminal stays there.
+Only what a bot sends with `herdr-botd room send` is seen in the room. What it writes in its own terminal is not.
 
 ### Delivery status and stopping
 
@@ -316,8 +317,29 @@ Open it with **Bots** or **Bots in a tab** in the palette, or put it in a layout
 - **No daemon**: lists and history still work, because the CLI then reads the store itself. Nothing is delivered until
   "Start the daemon" (`core ensure`). A missing `herdr-botd` and other failures are shown in place.
 
-One limit: a 1:1 chat shows what was sent and how delivery went, not the bot's answers. They exist only in its
-terminal, which Peek shows. Fenced blocks opened with ` ```tool <name> ` (or `tool_call`, `tool_use`, `tool_result`) in a
+### Bots' answers
+
+A bot answers in its terminal. For its chat, the harness reports what it said last at the end of each turn, and
+the daemon adds that to the bot's transcript as a `replied` entry. Nothing reads the screen, and answers are never queued or typed.
+
+| Harness | Started with | What it runs |
+| --- | --- | --- |
+| `claude` | `--settings .state/harness/<id>.json`, with a `Stop` and a `StopFailure` hook beside the person's own | `herdr-botd hook claude <id>`, JSON on standard input |
+| `codex` | `-c notify=[…]`, in place of a `notify` in the person's own config | `herdr-botd hook codex <id> <json>` |
+| a custom `command` | unchanged | nothing; it can run `herdr-botd reply <id> <text>` itself |
+
+`hook` never fails or prints for the harness; what goes wrong is on its standard error. In IPC both are
+`bot.reply` with `bot`, `text` and `message_id`, answered with `message_id` and `duplicate`. Limits:
+
+- Only the last message of a turn is reported, not what came before it or the tools it used. Peek shows the rest.
+- A turn that a person interrupts reports nothing. One started in the terminal does, though its question is not in the chat.
+- A bot that was running before this needs `bot start <id> --restart`. So does one whose terminal core brought back with a shell.
+- Claude's `disableAllHooks`, or a policy that allows only managed hooks, turns this off.
+- An answer is cut at 100,000 bytes. Like `--from`, it is not authenticated.
+
+In rooms nothing changes: a bot speaks there with `herdr-botd room send`. What it then says in its terminal is in its own chat.
+
+Fenced blocks opened with ` ```tool <name> ` (or `tool_call`, `tool_use`, `tool_result`) in a
 message are folded as tool calls; nothing reads tool calls out of a harness's own logs.
 
 `bun test scripts/bots.test.ts` tests the mod with a fake daemon and fake elements.
@@ -328,7 +350,7 @@ message are folded as tool calls; nothing reads tool calls out of a harness's ow
 | --- | --- |
 | **0** | Fork baseline: updates and telemetry off by default, `herdr-botd` scaffold, this document. |
 | **1** | Bot registry, idle-only idempotent delivery queue, herdr-core terminals, bot CLI. An MCP server is still open. |
-| **2** | Rooms with `@mention` routing and loop guards; the `bots` mod with chats and rooms. Bots' terminal answers in the chat are still open. |
+| **2** | Rooms with `@mention` routing and loop guards; the `bots` mod with chats, bots' answers and rooms. |
 | **3** | Per-bot long-term memory and skills (`SKILL.md`). |
 | **4** | Background subagents and task delegation. |
 | **5** | Schedule and event-driven routines. |

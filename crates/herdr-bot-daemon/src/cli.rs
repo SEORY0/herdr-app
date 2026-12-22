@@ -13,7 +13,7 @@ use herdr_bot_daemon::core::hc::{HcCli, run_args};
 use herdr_bot_daemon::service::{ServiceError, ServiceOptions};
 use herdr_bot_daemon::shell::quoted;
 use herdr_bot_daemon::store::new_message_id;
-use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, daemon, ipc, time};
+use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, daemon, ipc, replies, time};
 
 const HELP: &str = "\
 herdr-botd: persistent bot daemon for the Herdr app fork.
@@ -59,7 +59,10 @@ Messages
                             undelivered messages; --all: delivered ones too
   queue flush [--bot <id>]  try to deliver now, without waiting out a backoff
   history <bot> [--limit <n>] [--before <seq>]
-                            every message and delivery step, oldest first
+                            every message, delivery step and answer, oldest first
+  reply <bot> <text>        record what a bot answered (text - reads standard input);
+                            claude and codex do it by themselves
+  hook claude|codex <bot>   what they run for that, with their own JSON
 
 Rooms
   room create <id> [options]
@@ -348,6 +351,8 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("queue", "list") => queue_list(context, args),
         ("queue", "flush") => queue_flush(context, args),
         ("history", _) => history(context, args),
+        ("reply", _) => reply(context, args),
+        ("hook", _) => hook(context, args),
         ("room", "create") => room_write(context, args, "room.create"),
         ("room", "update") => room_write(context, args, "room.update"),
         ("room", "list") => room_list(context, args),
@@ -584,6 +589,39 @@ fn dm(context: &mut Context, args: Vec<String>) -> Result<()> {
         return usage("dm needs --from <bot>");
     };
     queue(context, &request.with("from", from), sent)
+}
+
+fn reply(context: &mut Context, args: Vec<String>) -> Result<()> {
+    let (mut request, _) = message(context, args, "bot.reply", "bot", &[], &[])?;
+    // Its answers have no key of their own.
+    request.params.remove("client_id");
+    context.show(&request, |body| word(&body["message_id"]))
+}
+
+/// Run by a harness at the end of a turn. Whatever goes wrong here must not
+/// trouble it, so this prints nothing and only complains on standard error.
+fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
+    let ([harness, bot], input) = match &args[..] {
+        [harness, bot] => ([harness, bot], None),
+        [harness, bot, input] => ([harness, bot], Some(input.clone())),
+        _ => return usage("hook needs a harness and a bot"),
+    };
+    let input = input.map_or_else(|| std::io::read_to_string(std::io::stdin()), Ok);
+    let input = input.map_err(|e| e.to_string());
+    let done = input.and_then(|input| replies::parse(harness, &input)).and_then(|reply| {
+        let Some(reply) = reply else { return Ok(()) };
+        let mut request = Request::new("bot.reply").with("bot", bot.as_str()).with("text", reply.text);
+        if let Some(id) = reply.id {
+            request = request.with("message_id", id);
+        }
+        context.ask(&request).map(drop).map_err(|e| match e {
+            Failure::Usage(error) | Failure::Failed(_, error) => error,
+        })
+    });
+    if let Err(error) = done {
+        eprintln!("herdr-botd: the answer of {bot} was not recorded: {error}");
+    }
+    Ok(())
 }
 
 fn queue(context: &Context, request: &Request, words: fn(&Value) -> String) -> Result<()> {
