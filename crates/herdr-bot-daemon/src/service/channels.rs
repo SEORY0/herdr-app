@@ -334,6 +334,10 @@ impl Service {
         }
         let received = store.channels.received(&connection.id);
         let known = received.iter().rfind(|r| r.outer_id == message.id).cloned();
+        // Answered, or its link was taken away meanwhile: who reads the channel now has nothing to do with it.
+        if known.as_ref().is_some_and(|r| !r.open) {
+            return Ok(());
+        }
         if known.is_none() {
             let goes_on = message.place.thread.is_some() && received.iter().any(|r| r.link == link.name && r.reply_to == message.reply_to);
             if link.mention_only && !message.direct && !message.mentions_us && !goes_on {
@@ -419,7 +423,7 @@ impl Service {
             let since = time::parse(&link.created_at).unwrap_or(now);
             let ended: Vec<_> = store.routines.all_runs().filter(|run| {
                 let at = time::parse(&run.updated_at).unwrap_or(0);
-                run.bot == *bot && matches!(run.state, RunState::Done | RunState::Failed) && !run.nothing_new && at >= since && now.saturating_sub(at) < HOUR_MS
+                run.bot == *bot && matches!(run.state, RunState::Done | RunState::Failed) && !run.nothing_new && at >= since && now.saturating_sub(at) < OPEN_MS
             }).cloned().collect();
             for run in ended {
                 let Some(routine) = store.routines.find(&run.routine).filter(|r| r.notify) else { continue };
@@ -547,9 +551,12 @@ impl Service {
                 }
                 thread::sleep(pace);
             }
-            self.store().channels.change(&out.id, self.now(), |out| {
+            let mut store = self.store();
+            let linked = store.channels.named(&out.link).is_ok_and(|(_, link)| link.place.channel == out.to.channel);
+            store.channels.change(&out.id, self.now(), |out| {
                 (out.state, out.error) = match result {
                     Ok(()) => (OutState::Sent, None),
+                    Err(ChannelError::Later(..)) if !linked => (OutState::Rejected, Some("the link was removed".into())),
                     Err(ChannelError::Later(error, after)) if out.attempts < MAX_ATTEMPTS => {
                         let wait = (RETRY_BASE_MS << out.attempts.min(10)).min(RETRY_MAX_MS);
                         out.next_attempt_ms = Some(now + after.unwrap_or(wait));
@@ -617,16 +624,22 @@ impl Service {
 
     /// Starts to listen, and goes on until it is hung up.
     fn dial(self: &Arc<Self>, id: &str, messenger: Messenger) -> Option<Arc<dyn Adapter>> {
-        let made = Secrets::load(&self.home, id, messenger).and_then(|secrets| (self.options.adapter)(messenger, secrets));
         let stop = Arc::new(AtomicBool::new(false));
+        // First, for `hang_up` to find: what is read below may be replaced meanwhile.
+        let line = Line { stop: stop.clone(), adapter: None, state: "connecting", error: None, since: time::rfc3339(self.now()), dialed_ms: self.now() };
+        self.lines.0.lock().unwrap().insert(id.to_owned(), line);
+        let made = Secrets::load(&self.home, id, messenger).and_then(|secrets| (self.options.adapter)(messenger, secrets));
         let (adapter, error) = match made {
             Ok(adapter) => (Some(adapter), None),
             // Until it is connected again, with tokens that work.
             Err(e) => (None, Some(e.to_string())),
         };
         let state = if error.is_some() { "error" } else { "connecting" };
-        let line = Line { stop: stop.clone(), adapter: adapter.clone(), state, error, since: time::rfc3339(self.now()), dialed_ms: self.now() };
-        self.lines.0.lock().unwrap().insert(id.to_owned(), line);
+        {
+            let mut lines = self.lines.0.lock().unwrap();
+            let line = lines.get_mut(id).filter(|line| Arc::ptr_eq(&line.stop, &stop))?;
+            (line.adapter, line.state, line.error) = (adapter.clone(), state, error);
+        }
         let listening = adapter.clone()?;
         let (service, id) = (Arc::clone(self), id.to_owned());
         thread::spawn(move || {

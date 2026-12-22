@@ -208,6 +208,39 @@ fn links_can_be_for_mentions_and_for_one_thread() {
     rig.turn("a", &a, "Late");
     let paper = Paper::default();
     assert!(rig.send_out(&paper).is_empty());
+    // One of then that comes again is not for who reads the channel now.
+    rig.link(json!({"bot": "b", "name": "new"}));
+    rig.take(Incoming { id: "C1:3".into(), place: place(Some("2")), ..said("2", "U2", "and this") });
+    assert_eq!(rig.waiting("b").len(), 1);
+}
+
+/// The link is gone before Slack answers.
+struct Unlinks(Arc<herdr_bot_daemon::Service>);
+
+impl Adapter for Unlinks {
+    fn listen(&self, _stop: &AtomicBool, _sink: &dyn Sink) -> Result<(), ChannelError> {
+        Ok(())
+    }
+
+    fn split(&self, text: &str) -> Vec<String> {
+        vec![text.to_owned()]
+    }
+
+    fn send(&self, _to: &Place, _text: &str) -> Result<(), ChannelError> {
+        self.0.handle(&herdr_bot_daemon::ipc::Request::new("channel.unlink").with("name", "eng"));
+        Err(ChannelError::Later("slow down".into(), None))
+    }
+}
+
+#[test]
+fn what_is_on_its_way_when_its_link_goes_is_not_tried_again() {
+    let rig = Rig::new();
+    rig.bot("a", json!({}));
+    rig.connect();
+    rig.link(json!({"bot": "a"}));
+    rig.ok("channel.send", json!({"link": "eng", "text": "Hi"}));
+    rig.service().send_out("work", &Unlinks(rig.service().clone()), Duration::ZERO).unwrap();
+    assert_eq!((rig.outbox()[0]["state"].clone(), rig.outbox()[0]["error"].clone()), (json!("rejected"), json!("the link was removed")));
 }
 
 #[test]
