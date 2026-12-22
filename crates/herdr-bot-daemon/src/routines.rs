@@ -185,6 +185,9 @@ pub struct Run {
     /// The start of what the bot answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    /// Its harness did not say that the answer is the one to this run alone.
+    #[serde(default)]
+    pub unsure: bool,
     /// There was nothing new.
     #[serde(default)]
     pub nothing_new: bool,
@@ -467,6 +470,7 @@ fn new_run(routine: &Routine, cause: Cause, due: u64, event: Option<Value>, now:
         count: 1,
         tell: false,
         counted: false,
+        unsure: false,
         created_at: time::rfc3339(now),
         updated_at: String::new(),
     }

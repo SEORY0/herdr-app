@@ -665,6 +665,10 @@ impl Service {
             };
             (Some(store.enqueue(new, now)?.0.message_id), None)
         };
+        // First: cut off in between, it counts twice and not never.
+        if !run.counted {
+            store.routines.count(&routine.id, now)?;
+        }
         store.routines.change_run(&run.id, now, |known| {
             known.state = RunState::Queued;
             known.next_attempt_ms = None;
@@ -674,9 +678,6 @@ impl Service {
             known.message_id = message_id;
             known.task = task;
         })?;
-        if !run.counted {
-            store.routines.count(&routine.id, now)?;
-        }
         Ok(())
     }
 
@@ -733,7 +734,7 @@ impl Service {
             State::Delivered => {}
         }
         if let Some(answer) = answer {
-            return if answer.failed { self.run_failed(routine, run, &clip(&answer.text, 300)) } else { self.run_done(routine, run, Some(answer.text)) };
+            return if answer.failed { self.run_failed(routine, run, &clip(&answer.text, 300)) } else { self.run_done(routine, run, Some(answer.text), !answer.sure) };
         }
         if run.state == RunState::Queued {
             self.change_open(run, |run| run.state = RunState::Running)?;
@@ -749,7 +750,7 @@ impl Service {
         }
         let config = registry::load(&self.home, &run.bot)?;
         let limit = if config.command.is_none() && is_known_harness(&config.harness) { SILENT_MS } else { IDLE_MS };
-        if self.lasted(&run.id, "idle", limit) { self.run_done(routine, run, None) } else { Ok(()) }
+        if self.lasted(&run.id, "idle", limit) { self.run_done(routine, run, None, false) } else { Ok(()) }
     }
 
     /// In a session of its own, as a subagent (see `subagents`).
@@ -762,7 +763,7 @@ impl Service {
             TaskState::Starting | TaskState::Blocked => Ok(()),
             TaskState::Running if run.state == RunState::Running => Ok(()),
             TaskState::Running => self.change_open(run, |run| run.state = RunState::Running),
-            TaskState::Done => self.run_done(routine, run, task.report),
+            TaskState::Done => self.run_done(routine, run, task.report, false),
             TaskState::Failed => self.run_failed(routine, run, task.error.as_deref().unwrap_or("its subagent failed")),
             TaskState::Stopped => self.change_open(run, |run| {
                 run.state = RunState::Skipped;
@@ -771,7 +772,7 @@ impl Service {
         }
     }
 
-    fn run_done(&self, routine: &Routine, run: &Run, answer: Option<String>) -> Result<(), ServiceError> {
+    fn run_done(&self, routine: &Routine, run: &Run, answer: Option<String>, unsure: bool) -> Result<(), ServiceError> {
         let answer = answer.filter(|a| !a.trim().is_empty());
         let nothing_new = routine.quiet && {
             let store = self.store();
@@ -782,12 +783,18 @@ impl Service {
         // A bot in its own session has answered in its transcript already.
         if let Some(text) = answer.as_ref().filter(|_| run.task.is_some() && !nothing_new) {
             let found = NewReply { id: Some(format!("run-{}", run.id)), text: text.clone(), by_routine: true, ..NewReply::default() };
-            self.store().reply(&run.bot, found, self.now())?;
+            let mut store = self.store();
+            // Stopped, or gone with its bot, whose transcript must not begin again.
+            if !store.routines.run(&run.id).is_ok_and(|run| run.state.open()) {
+                return Ok(());
+            }
+            store.reply(&run.bot, found, self.now())?;
         }
         self.change_open(run, |run| {
             run.state = RunState::Done;
             run.answer = answer.as_ref().filter(|a| !says_nothing(a)).map(|a| clip(a.trim(), MAX_ANSWER));
             run.nothing_new = nothing_new;
+            run.unsure = unsure;
             run.error = None;
             run.tell = routine.notify && !nothing_new;
         })

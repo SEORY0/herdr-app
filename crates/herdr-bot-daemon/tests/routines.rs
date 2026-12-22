@@ -318,7 +318,8 @@ fn what_a_session_of_its_own_found_is_no_answer_of_the_bots() {
     assert_eq!((rig.last(&fresh)["answer"].clone(), rig.last(&own)["state"].clone()), (json!("Two mails"), json!("running")));
     rig.ok("bot.reply", json!({"bot": "a", "text": "Summed up"}));
     rig.tick();
-    assert_eq!(rig.last(&own)["answer"], "Summed up");
+    // Nobody said that this is what the bot answered to.
+    assert_eq!((rig.last(&own)["answer"].clone(), rig.last(&own)["unsure"].clone()), (json!("Summed up"), json!(true)));
 }
 
 #[test]
@@ -348,7 +349,7 @@ fn an_answer_goes_to_the_message_that_began_the_turn() {
     rig.ok("bot.reply", json!({"bot": "a", "text": "Second"}));
     rig.restart();
     rig.tick();
-    assert_eq!(rig.last(&second)["answer"], "Second");
+    assert_eq!((rig.last(&second)["answer"].clone(), rig.last(&second)["unsure"].clone()), (json!("Second"), json!(false)));
     // A turn that was interrupted has no answer, and the next one's is not its.
     rig.ok("routine.run", json!({"id": first}));
     rig.tick();
