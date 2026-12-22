@@ -421,7 +421,7 @@ const page = {
   "memory show": ok({ text: "- Likes tea\n", limit_bytes: 12000, held: false }),
   "skill list": ok({ skills: [{ name: "diff", description: "Read a diff" }], held: ["odd"], problems: [{ id: "Bad", error: "invalid skill name" }] }),
   // Older than what the history shows, and still waiting.
-  "change list": (args: string[]) => ok({ changes: args.includes("--pending") ? [{ id: "c-2", state: "pending" }] : [{ id: "c-3", state: "pending", subject: "memory", from: "ada" }, { id: "c-1", state: "applied", subject: "memory", from: "user", updated_at: "2026-01-01T00:00:00Z" }] }),
+  "change list": (args: string[]) => ok({ changes: args.includes("--pending") ? [{ id: "c-2", state: "pending" }] : [{ id: "c-3", state: "pending", subject: "memory", from: "ada" }, { id: "c-1", state: "applied", subject: "memory", from: "[user]", updated_at: "2026-01-01T00:00:00Z" }] }),
   "change show": ok({ change: { id: "c-2", state: "pending", subject: "memory", from: "ada", append: "Uses just", before: "- Likes tea\n", after: "- Likes tea\n- Uses just\n", findings: [{ risk: "injection", rule: "new_identity", line: 1 }] } }),
 };
 

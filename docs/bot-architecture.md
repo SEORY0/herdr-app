@@ -389,7 +389,7 @@ next message, and one that was told by a message can lose it when its harness sh
 - **A bot's** proposals follow `memory_updates` in its `bot.json`. `review` (the default): each waits for the person. `auto`: a change to the memory
   is made at once if the guard finds nothing; a skill always waits, being instructions by nature. `off`: there are none.
   A bot proposes only for itself, never for its `SOUL.md`, and at most 20 can wait.
-- **Edits made around the daemon**, with an editor or by a bot's own shell, are noticed when the file is next read and recorded as from `file`.
+- **Edits made around the daemon**, with an editor or by a bot's own shell, are noticed when the file is next read and recorded as from `[file]`; what the person does is from `[user]`.
   If the guard finds something, the edit is `pending`: the file keeps it, but the bot is told the text from before until the person accepts it.
   Until then a bot's proposals for that file wait too. Whatever the person writes there settles it.
 
