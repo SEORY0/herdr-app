@@ -214,8 +214,8 @@ impl Channels {
             // A broken one receives and sends nothing. The others go on.
             match fs::read(&path).and_then(|text| Ok(serde_json::from_slice::<Connection>(&text)?)) {
                 Ok(connection) if connection.id == id => drop(channels.connections.insert(id.to_owned(), connection)),
-                Ok(_) => eprintln!("herdr-botd: {} is for another connection", path.display()),
-                Err(e) => eprintln!("herdr-botd: cannot read {}: {e}", path.display()),
+                Ok(_) => eprintln!("nightherd-botd: {} is for another connection", path.display()),
+                Err(e) => eprintln!("nightherd-botd: cannot read {}: {e}", path.display()),
             }
         }
         for id in channels.connections.keys().cloned().collect::<Vec<_>>() {

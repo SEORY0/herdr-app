@@ -1,4 +1,4 @@
-//! The `herdr-botd` program, with and without a daemon, and never with a real hc.
+//! The `nightherd-botd` program, with and without a daemon, and never with a real hc.
 
 use std::io::Write;
 use std::path::Path;
@@ -11,7 +11,7 @@ use herdr_bot_daemon::ipc;
 use serde_json::{Value, json};
 
 fn bin(home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_herdr-botd"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nightherd-botd"));
     command
         .env("HERDR_BOT_HOME", home)
         .env("HERDR_BOT_HC", home.join("no-hc-here"))
@@ -39,7 +39,7 @@ fn text(home: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// `herdr-botd serve`, killed when the test ends.
+/// `nightherd-botd serve`, killed when the test ends.
 struct Daemon(Child);
 
 impl Daemon {
@@ -65,7 +65,7 @@ impl Drop for Daemon {
 #[test]
 fn version_and_help_print() {
     let tmp = tempfile::tempdir().unwrap();
-    assert!(text(tmp.path(), &["version"]).starts_with("herdr-botd "));
+    assert!(text(tmp.path(), &["version"]).starts_with("nightherd-botd "));
     assert!(json(tmp.path(), &["version"])["version"].is_string());
     let help = text(tmp.path(), &["--help"]);
     for word in ["serve", "status", "core ensure", "bot create", "send", "dm", "queue flush", "history", "room send"] {

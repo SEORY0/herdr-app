@@ -1,8 +1,8 @@
 //! How a bot's own answers get into its transcript: its harness is started so
-//! that it runs `herdr-botd hook` at the end of each turn, with what it said last.
+//! that it runs `nightherd-botd hook` at the end of each turn, with what it said last.
 //!
 //! Only for the harnesses' own programs. A custom command is used exactly as
-//! given; it can run `herdr-botd reply` itself.
+//! given; it can run `nightherd-botd reply` itself.
 
 use serde_json::{Value, json};
 use std::fs;
@@ -27,7 +27,7 @@ const HARMLESS: [&str; 7] =
 const OMITTED: &str = "(Codex could not pass on this turn: its report was too long. The bot's terminal has it.)";
 
 /// What a harness adds to its command line to report `bot`'s answers.
-/// `program` is this herdr-botd.
+/// `program` is this nightherd-botd.
 pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> io::Result<Vec<String>> {
     let root = home.root().to_string_lossy().into_owned();
     let hook = ["--home", &root, "hook", harness, bot];
@@ -57,7 +57,7 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> i
 }
 
 /// What a harness adds to its command line to give `bot` the daemon's tools
-/// (`herdr-botd mcp`). It has nothing after it on the line that is no option:
+/// (`nightherd-botd mcp`). It has nothing after it on the line that is no option:
 /// claude takes every such word for one more file.
 pub fn tool_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> io::Result<Vec<String>> {
     let root = home.root().to_string_lossy().into_owned();
@@ -168,12 +168,12 @@ mod tests {
     #[test]
     fn claude_gets_a_settings_file_with_its_hooks() {
         let (_tmp, home) = home();
-        let args = launch_args(&home, CLAUDE, "ada", "/opt/a b/herdr-botd").unwrap();
+        let args = launch_args(&home, CLAUDE, "ada", "/opt/a b/nightherd-botd").unwrap();
         assert_eq!(args[0], "--settings");
         let settings: Value = serde_json::from_str(&fs::read_to_string(&args[1]).unwrap()).unwrap();
         for event in ["Stop", "StopFailure", "UserPromptSubmit"] {
             let hook = &settings["hooks"][event][0]["hooks"][0];
-            assert_eq!(hook["command"], "/opt/a b/herdr-botd");
+            assert_eq!(hook["command"], "/opt/a b/nightherd-botd");
             assert_eq!(hook["args"], json!(["--home", home.root(), "hook", "claude", "ada"]));
         }
         let allowed = settings["permissions"]["allow"].as_array().unwrap();
@@ -185,9 +185,9 @@ mod tests {
     #[test]
     fn codex_gets_a_notify_program() {
         let (_tmp, home) = home();
-        let args = launch_args(&home, CODEX, "ada", r"C:\bin\herdr-botd.exe").unwrap();
+        let args = launch_args(&home, CODEX, "ada", r"C:\bin\nightherd-botd.exe").unwrap();
         let root = Value::from(home.root().to_string_lossy()).to_string();
-        let notify = format!(r"notify=['C:\bin\herdr-botd.exe','--home',{root},'hook','codex','ada']");
+        let notify = format!(r"notify=['C:\bin\nightherd-botd.exe','--home',{root},'hook','codex','ada']");
         assert_eq!(args, ["-c".to_owned(), notify]);
         assert!(launch_args(&home, "mine", "ada", "x").unwrap().is_empty());
     }
@@ -195,12 +195,12 @@ mod tests {
     #[test]
     fn known_harnesses_get_the_daemons_tools() {
         let (_tmp, home) = home();
-        let args = tool_args(&home, CLAUDE, "ada", "/opt/a b/herdr-botd").unwrap();
+        let args = tool_args(&home, CLAUDE, "ada", "/opt/a b/nightherd-botd").unwrap();
         let config: Value = serde_json::from_str(&fs::read_to_string(&args[1]).unwrap()).unwrap();
         assert_eq!(args[0], "--mcp-config");
         assert_eq!(config["mcpServers"]["herdr"]["args"], json!(["--home", home.root(), "mcp", "ada"]));
-        let args = tool_args(&home, CODEX, "ada", r"C:\bin\herdr-botd.exe").unwrap();
-        assert!(args[1].starts_with(r"mcp_servers.herdr={command='C:\bin\herdr-botd.exe',args=['--home',"), "{args:?}");
+        let args = tool_args(&home, CODEX, "ada", r"C:\bin\nightherd-botd.exe").unwrap();
+        assert!(args[1].starts_with(r"mcp_servers.herdr={command='C:\bin\nightherd-botd.exe',args=['--home',"), "{args:?}");
         assert!(args[1].ends_with("'mcp','ada']}"), "{args:?}");
         forget(&home, "ada");
         assert_eq!(fs::read_dir(home.state_dir().join("harness")).unwrap().count(), 0);

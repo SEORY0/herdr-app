@@ -4,7 +4,7 @@ import { run, theme, themes, fonts, settings, layout, layoutOptions, unavailable
 
 const I = (name) => `frame/settings/${name}.svg`;
 
-const LOOKS = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" };
+const LOOKS = { main: "Nightherd", terminals: "Terminals", win98: "Herdr 98" };
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],

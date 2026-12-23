@@ -68,7 +68,7 @@ pub fn skill_list(home: &BotHome, store: &mut Store, bot: &str, now: u64) -> io:
     Ok(list)
 }
 
-/// `command` is the start of a herdr-botd command line for this home;
+/// `command` is the start of a nightherd-botd command line for this home;
 /// `proposes` says whether the bot may suggest changes.
 pub fn compose(home: &BotHome, store: &mut Store, bot: &str, command: &str, proposes: bool, now: u64) -> io::Result<Context> {
     let mut context = Context::default();

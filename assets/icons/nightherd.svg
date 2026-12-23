@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Nightherd</title>
+  <desc id="desc">A crescent moon over three small herd animals on a night-blue tile.</desc>
+  <rect x="64" y="64" width="896" height="896" rx="192" fill="#171c33"/>
+  <rect x="66" y="66" width="892" height="892" rx="190" fill="none" stroke="#39436b" stroke-width="4"/>
+  <path d="M 566 190 A 190 190 0 1 0 726 474 A 156 156 0 0 1 566 190 Z" fill="#f3d58a"/>
+  <circle cx="752" cy="258" r="14" fill="#f4f1e9"/>
+  <circle cx="286" cy="300" r="10" fill="#f4f1e9"/>
+  <circle cx="822" cy="420" r="9" fill="#f4f1e9"/>
+  <g fill="#f4f1e9">
+    <rect x="196" y="690" width="160" height="96" rx="48"/><rect x="224" y="766" width="20" height="62" rx="10"/><rect x="306" y="766" width="20" height="62" rx="10"/>
+    <rect x="432" y="690" width="160" height="96" rx="48"/><rect x="460" y="766" width="20" height="62" rx="10"/><rect x="542" y="766" width="20" height="62" rx="10"/>
+    <rect x="668" y="690" width="160" height="96" rx="48"/><rect x="696" y="766" width="20" height="62" rx="10"/><rect x="778" y="766" width="20" height="62" rx="10"/>
+  </g>
+  <g fill="#8fa2e8">
+    <rect x="330" y="668" width="62" height="54" rx="25"/><rect x="566" y="668" width="62" height="54" rx="25"/><rect x="802" y="668" width="62" height="54" rx="25"/>
+  </g>
+</svg>

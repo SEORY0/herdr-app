@@ -62,7 +62,7 @@ const ada = { id: "ada", name: "Ada", harness: "claude", model: "opus", message_
 const bob = { id: "bob", name: "Bob", harness: "codex", message_count: 0, queue: { queued: 0, delivering: 0 } };
 const design = { id: "design", name: "Design", members: ["ada", "bob"], default_host: "ada", max_hops: 3, max_replies_per_turn: 5, message_count: 1 };
 
-/** The mod with a herdr-botd that answers from `answers`, by the command's first words. */
+/** The mod with a nightherd-botd that answers from `answers`, by the command's first words. */
 async function open(options: { answers?: Record<string, any>; props?: object; terminals?: any[]; panes?: any[]; seen?: object; data?: Map<string, any>; checking?: boolean } = {}) {
   const answers: Record<string, any> = {
     status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }), "routine notices": ok({ notices: [] }), "channel list": ok({ connections: [], waiting: [] }),
@@ -197,19 +197,19 @@ test("loop guards and strangers are put in words", () => {
   expect(clock("nonsense")).toBe("");
 });
 
-test("the client looks where herdr-botd may be and keeps the daemon's codes", async () => {
+test("the client looks where nightherd-botd may be and keeps the daemon's codes", async () => {
   const tried: string[] = [];
   let reply: any = ok({ bots: [] });
   const botd = client(async (command: string, args: string[]) => {
     tried.push(command);
-    if (command !== "/h/.local/bin/herdr-botd") throw new Error(`herdr.exec: cannot start ${command}: program not found`);
+    if (command !== "/h/.local/bin/nightherd-botd") throw new Error(`herdr.exec: cannot start ${command}: program not found`);
     expect(args[0]).toBe("--json");
     if (reply instanceof Error) throw reply;
     return reply;
   }, places("/h"));
   await botd(["bot", "list"]);
   await botd(["bot", "list"]);
-  expect(tried).toEqual(["herdr-botd", "/h/.local/bin/herdr-botd", "/h/.local/bin/herdr-botd"]);
+  expect(tried).toEqual(["nightherd-botd", "/h/.local/bin/nightherd-botd", "/h/.local/bin/nightherd-botd"]);
   for (const [answer, code] of [
     [no("not_found", "no bot"), "not_found"], [{ code: 101, stdout: "", stderr: "panic" }, "bad_answer"], [new Error("timed out"), "no_answer"],
   ] as const) {
@@ -305,8 +305,8 @@ test("a daemon that is down, missing or broken is said, not thrown", async () =>
   expect(off.calls).toContainEqual(["core", "ensure"]);
   expect(off.text()).not.toContain("offline");
 
-  const missing = await open({ answers: { status: () => { throw new Error("herdr.exec: cannot start herdr-botd: program not found"); } } });
-  expect(missing.text()).toContain("herdr-botd is not installed");
+  const missing = await open({ answers: { status: () => { throw new Error("herdr.exec: cannot start nightherd-botd: program not found"); } } });
+  expect(missing.text()).toContain("nightherd-botd is not installed");
   expect(find(missing.draw(), "bots-daemon")).toBeNull();
 
   const broken = await open({ props: { bot: "ada" }, answers: { "bot list": { code: 101, stdout: "", stderr: "it panicked" }, history: no("io", "disk full") } });
@@ -316,7 +316,7 @@ test("a daemon that is down, missing or broken is said, not thrown", async () =>
   expect(log.text()).toContain("Couldn't load the messages: disk full");
 });
 
-test("herdr-app check starts nothing", async () => {
+test("nightherd check starts nothing", async () => {
   const s = await open({ checking: true });
   expect(s.calls).toEqual([]);
   expect(s.text()).toContain("Looking…");
@@ -769,7 +769,7 @@ test("channels show their links, who was not let in, and take a click twice befo
 test("without a messenger the page says how to connect one, and asks for no token", async () => {
   const s = await open();
   await s.click("bots-new-channel");
-  expect(s.text()).toContain("herdr-botd channel connect slack");
+  expect(s.text()).toContain("nightherd-botd channel connect slack");
   expect(s.text()).toContain("Not connected to a messenger");
   s.answers["channel list"] = ok({ connections: [{ ...slack, state: "error", error: "Slack says invalid_auth", links: [], turned_away: null }], waiting: [] });
   await s.view.overview();

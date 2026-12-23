@@ -1,4 +1,4 @@
-//! Keeping `herdr-botd serve` up in a herdr-core terminal of its own.
+//! Keeping `nightherd-botd serve` up in a herdr-core terminal of its own.
 //!
 //! hc is not a service manager. A program it runs outlives the window, and
 //! `--keep` holds on to the terminal after a crash or reboot, but what comes
@@ -137,7 +137,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = BotHome::at(tmp.path()).unwrap();
         let core = MemoryCore::default();
-        let launch = launch(&home, Path::new("/bin/herdr-botd"), Some(Path::new("/bin/hc")));
+        let launch = launch(&home, Path::new("/bin/nightherd-botd"), Some(Path::new("/bin/hc")));
         assert_eq!(launch.argv[1], "--home");
         assert_eq!(launch.argv[3..], ["--hc", "/bin/hc", "serve"]);
         for expected in ["t1", "t2"] {
@@ -163,7 +163,7 @@ mod tests {
             thread::sleep(Duration::from_millis(1200));
             drop(command);
         });
-        let launch = launch(&home, Path::new("/bin/herdr-botd"), None);
+        let launch = launch(&home, Path::new("/bin/nightherd-botd"), None);
         let ensured = ensure(&home, &*core, &launch, false, Duration::from_millis(500)).unwrap();
         assert!(ensured.started);
         done.join().unwrap();
@@ -183,7 +183,7 @@ mod tests {
             thread::spawn(move || ipc::serve_service(Arc::new(service), stop))
         };
         assert!(answers(&home, Duration::from_secs(5)));
-        let launch = launch(&home, Path::new("/bin/herdr-botd"), None);
+        let launch = launch(&home, Path::new("/bin/nightherd-botd"), None);
         let ensured = ensure(&home, &*core, &launch, false, SHORT).unwrap();
         assert_eq!((ensured.started, ensured.terminal), (false, None));
         let outside = ensure(&home, &*core, &launch, true, SHORT).unwrap_err();

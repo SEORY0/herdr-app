@@ -32,8 +32,8 @@ pub fn notification(mod_name: &str, tag: &str, title: String, body: String) -> S
 pub fn test_notification() -> SystemNotification {
     SystemNotification {
         tag: "herdr-test".into(),
-        title: "Herdr can reach you here".into(),
-        body: "System notifications from Herdr look like this.".into(),
+        title: "Nightherd can reach you here".into(),
+        body: "System notifications from Nightherd look like this.".into(),
         actions: Vec::new(),
     }
 }

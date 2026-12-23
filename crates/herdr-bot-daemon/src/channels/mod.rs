@@ -1,4 +1,4 @@
-//! Channels: messengers outside Herdr, where people the person lets in can talk to bots.
+//! Channels: messengers outside Nightherd, where people the person lets in can talk to bots.
 //!
 //! An [`Adapter`] speaks one messenger's protocol and nothing else: what it
 //! receives and sends are plain [`Incoming`] messages and texts. Who may write,

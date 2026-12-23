@@ -86,7 +86,7 @@ fn start(context: &mut Context, args: Vec<String>) -> Result<()> {
     }
     context.show(&by_caller(request), |body| task_line(&body["task"]))?;
     if context.direct.get() && !context.json {
-        eprintln!("herdr-botd: no daemon runs to start it; start one with herdr-botd core ensure");
+        eprintln!("nightherd-botd: no daemon runs to start it; start one with nightherd-botd core ensure");
     }
     Ok(())
 }

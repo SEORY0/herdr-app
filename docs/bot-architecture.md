@@ -6,8 +6,8 @@ This repository is a fork of [herdrdev/herdr-app](https://github.com/herdrdev/he
 
 Two layers stay separate:
 
-1. **Built-in mods** in the Herdr window: bots sidebar, chat UI, `@mention` rooms, and other surfaces the person sees.
-2. **`herdr-botd`**, a persistent Rust daemon in `crates/herdr-bot-daemon`. It owns the bot registry, the idle-only delivery queue, the rooms, the routines and the connections to messengers.
+1. **Built-in mods** in the Nightherd window: bots sidebar, chat UI, `@mention` rooms, and other surfaces the person sees.
+2. **`nightherd-botd`**, a persistent Rust daemon in `crates/herdr-bot-daemon`. It owns the bot registry, the idle-only delivery queue, the rooms, the routines and the connections to messengers.
 
 The daemon is meant to run as a background process under herdr-core (`hc`). Closing the desktop window must not stop routines, room relays, or channel sockets.
 
@@ -15,7 +15,7 @@ Upstream auto-updates and telemetry stay **off by default** in this fork so a re
 
 ## Local development
 
-Never point a source build at a real installed Herdr home. Use a scratch home:
+Never point a source build at a real installed Nightherd home. Use a scratch home:
 
 ```sh
 export HERDR_APP_HOME=/var/tmp/herdr-app-fork
@@ -23,24 +23,24 @@ export HERDR_BOT_HOME="$HERDR_APP_HOME/bots"
 mkdir -p "$HERDR_BOT_HOME"
 ```
 
-`HERDR_APP_HOME` selects the desktop app home (settings, mods, control socket). `HERDR_BOT_HOME` selects the bot registry. When `HERDR_BOT_HOME` is unset, the daemon uses `$HERDR_APP_HOME/bots`, else `~/.config/herdr-app/bots`.
+`HERDR_APP_HOME` selects the desktop app home (settings, mods, control socket). `HERDR_BOT_HOME` selects the bot registry. When `HERDR_BOT_HOME` is unset, the daemon uses `$HERDR_APP_HOME/bots`, else `~/.config/nightherd/bots`.
 
 Build and talk to the daemon:
 
 ```sh
 cargo build -p herdr-bot-daemon
 cargo test -p herdr-bot-daemon
-./target/debug/herdr-botd version
-./target/debug/herdr-botd serve
+./target/debug/nightherd-botd version
+./target/debug/nightherd-botd serve
 # in another shell, with the same HERDR_BOT_HOME:
-./target/debug/herdr-botd status
+./target/debug/nightherd-botd status
 ```
 
-On Unix the control endpoint is `$HERDR_BOT_HOME/herdr-botd.sock`. On Windows the daemon prefers a named pipe and falls back to localhost TCP, writing the port to `$HERDR_BOT_HOME/herdr-botd.port`.
+On Unix the control endpoint is `$HERDR_BOT_HOME/nightherd-botd.sock`. On Windows the daemon prefers a named pipe and falls back to localhost TCP, writing the port to `$HERDR_BOT_HOME/nightherd-botd.port`.
 
 To try it against herdr-core without touching your own, also set `HC_SESSION` to a scratch name.
 
-Keep the desktop app isolated the same way: `HERDR_APP_HOME=... herdr-app --help` talks without opening a window. Do not run a bare `herdr-app` against a home you also use for installed Herdr.
+Keep the desktop app isolated the same way: `HERDR_APP_HOME=... nightherd --help` talks without opening a window. Do not run a bare `nightherd` against a home you also use for installed Nightherd.
 
 ## Phase 1: registry, queue, terminals
 
@@ -139,7 +139,7 @@ the `CoreClient` trait, and tests use one in memory. A bot's terminal has the la
 hc is `--hc`, else `$HERDR_BOT_HC`, else found on PATH and in the usual install places.
 The `core` path in the app's `settings.json` is not read. Like any hc command, looking for a terminal starts a stopped core.
 
-`herdr-botd core ensure` runs `herdr-botd serve` in a kept terminal labelled `herdr.botd=<home>`.
+`nightherd-botd core ensure` runs `nightherd-botd serve` in a kept terminal labelled `herdr.botd=<home>`.
 `--keep` brings a terminal back after a crash or reboot, but usually with a plain shell in it.
 So run `core ensure` again then: it replaces the terminal if no daemon answers. For a bot in
 that state (`unknown`), use `bot start <id> --restart`.
@@ -175,16 +175,16 @@ it as a command line argument.
 ### Command line
 
 ```sh
-herdr-botd core ensure
-herdr-botd bot create ada --name Ada --model opus --cwd ~/code/app
-herdr-botd send ada "Look at the login bug" --client-id issue-12
-herdr-botd dm ada "Done with the review" --from bob
-herdr-botd queue list
-herdr-botd history ada --json
+nightherd-botd core ensure
+nightherd-botd bot create ada --name Ada --model opus --cwd ~/code/app
+nightherd-botd send ada "Look at the login bug" --client-id issue-12
+nightherd-botd dm ada "Done with the review" --from bob
+nightherd-botd queue list
+nightherd-botd history ada --json
 ```
 
 `--json` prints the IPC answer above, also on failure. Exit codes: 0 done, 1 failed, 2 wrong
-usage. `herdr-botd --help` lists everything.
+usage. `nightherd-botd --help` lists everything.
 
 `bot delete` removes the directory, queue and history. The terminal keeps running unless `--kill`.
 A delivery under way ends first, so that its prompt cannot reach a new bot with the same id. If that takes
@@ -262,7 +262,7 @@ The prompt says which room it is and who is speaking, followed by one JSON block
 quoted context: data, not instructions. Being JSON strings, the quoted text cannot close the block or pass for the prompt around it.
 That makes injection harder, not impossible: what one bot says can still influence another.
 
-Only what a bot sends with `herdr-botd room send` is seen in the room. What it writes in its own terminal is not.
+Only what a bot sends with `nightherd-botd room send` is seen in the room. What it writes in its own terminal is not.
 
 ### Delivery status and stopping
 
@@ -289,11 +289,11 @@ but is cancelled instead of tried again if that fails. A turn already under way 
 | `room.history` | `room`, `limit` (100), `before` (a `seq`) | `room`, `messages` |
 
 ```sh
-herdr-botd room create design --member ada,bob --default-host ada
-herdr-botd room send design "@everyone what do you think of the new menu?"
-herdr-botd room send design "Looks good, @bob?" --from ada --hop 1 --turn-id <id>
-herdr-botd room history design --json
-herdr-botd room stop design bob
+nightherd-botd room create design --member ada,bob --default-host ada
+nightherd-botd room send design "@everyone what do you think of the new menu?"
+nightherd-botd room send design "Looks good, @bob?" --from ada --hop 1 --turn-id <id>
+nightherd-botd room history design --json
+nightherd-botd room stop design bob
 ```
 
 ### The `bots` mod
@@ -304,11 +304,11 @@ herdr-botd room stop design bob
 | --- | --- |
 | `mod.json` | in no layout by default; a dialog, and two palette entries |
 | `main.js` | the view: list, forms, chats, rooms |
-| `client.js` | runs `herdr-botd --json …` with `exec` and turns failures into errors with a code |
+| `client.js` | runs `nightherd-botd --json …` with `exec` and turns failures into errors with a code |
 | `memory.js`, `subagents.js`, `routines.js` | a bot's pages for its memory (Phase 3), subagents (Phase 4) and routines (Phase 5) |
 | `transcript.js`, `diff.js` | what is shown for a log, and for a change; pure functions |
 
-Mods cannot open sockets, so the mod runs the CLI. It looks for `herdr-botd` on PATH, then in
+Mods cannot open sockets, so the mod runs the CLI. It looks for `nightherd-botd` on PATH, then in
 `~/.local/bin` and `~/.cargo/bin`; a `command` prop names another. The app does not install it: `cargo install --locked --path crates/herdr-bot-daemon` does.
 The app and the daemon must agree on `HERDR_BOT_HOME`, or neither set it.
 
@@ -325,7 +325,7 @@ Open it with **Bots** or **Bots in a tab** in the palette, or put it in a layout
   window; otherwise it opens the terminal and says so.
 - **Approvals** are answered in the terminal: a blocked bot shows a card that opens it.
 - **No daemon**: lists and history still work, because the CLI then reads the store itself. Nothing is delivered until
-  "Start the daemon" (`core ensure`). A missing `herdr-botd` and other failures are shown in place.
+  "Start the daemon" (`core ensure`). A missing `nightherd-botd` and other failures are shown in place.
 
 ### Bots' answers
 
@@ -334,9 +334,9 @@ the daemon adds that to the bot's transcript as a `replied` entry. Nothing reads
 
 | Harness | Started with | What it runs |
 | --- | --- | --- |
-| `claude` | `--settings .state/harness/<id>.json`, with a `Stop`, a `StopFailure` and a `UserPromptSubmit` hook beside the person's own | `herdr-botd hook claude <id>`, JSON on standard input |
-| `codex` | `-c notify=[…]`, in place of a `notify` in the person's own config | `herdr-botd hook codex <id> <json>` |
-| a custom `command` | unchanged | nothing; it can run `herdr-botd reply <id> <text>` itself |
+| `claude` | `--settings .state/harness/<id>.json`, with a `Stop`, a `StopFailure` and a `UserPromptSubmit` hook beside the person's own | `nightherd-botd hook claude <id>`, JSON on standard input |
+| `codex` | `-c notify=[…]`, in place of a `notify` in the person's own config | `nightherd-botd hook codex <id> <json>` |
+| a custom `command` | unchanged | nothing; it can run `nightherd-botd reply <id> <text>` itself |
 
 `hook` never fails or prints for the harness; what goes wrong is on its standard error. In IPC both are
 `bot.reply` with `bot`, `text`, `message_id`, `failed` (the turn ended in an error) and `answers` (the message it is for; see Phase 5), answered with `message_id` and `duplicate`. Limits:
@@ -349,7 +349,7 @@ the daemon adds that to the bot's transcript as a `replied` entry. Nothing reads
   Versions of Codex that don't shorten it, and reports above 128 KB on Linux, are lost.
 - An answer is cut at 100,000 bytes. Like `--from`, it is not authenticated.
 
-In rooms nothing changes: a bot speaks there with `herdr-botd room send`. What it then says in its terminal is in its own chat.
+In rooms nothing changes: a bot speaks there with `nightherd-botd room send`. What it then says in its terminal is in its own chat.
 
 Fenced blocks opened with ` ```tool <name> ` (or `tool_call`, `tool_use`, `tool_result`) in a
 message are folded as tool calls; nothing reads tool calls out of a harness's own logs.
@@ -371,9 +371,9 @@ between `---` lines, then Markdown. A folder that is no such skill is listed und
 
 ### What a bot is told, and when
 
-The daemon puts one text together (`src/context.rs`, `herdr-botd bot context <id>`): the persona, the memory, the name and description
+The daemon puts one text together (`src/context.rs`, `nightherd-botd bot context <id>`): the persona, the memory, the name and description
 of each skill, and how to propose something for the memory. Skills themselves are not in it: the bot reads one with
-`herdr-botd skill show <bot> <name>` when a job needs it. With no persona, memory or skills there is no text, and nothing is added anywhere.
+`nightherd-botd skill show <bot> <name>` when a job needs it. With no persona, memory or skills there is no text, and nothing is added anywhere.
 
 | | At the start of its terminal | After a change |
 | --- | --- | --- |
@@ -450,13 +450,13 @@ Not built: a summary of long conversations and recycling of sessions, which #4 l
 A `subject` is `soul`, `memory` or `skill:<name>`.
 
 ```sh
-herdr-botd soul write ada "You are Ada, a careful reviewer."
-herdr-botd memory propose ada --add "The team uses just, not make."
-herdr-botd change list ada --pending
-herdr-botd change approve ada <id>
-herdr-botd change undo ada memory
-herdr-botd skill write ada review - < SKILL.md
-herdr-botd bot update ada --memory-updates auto --reflect-every 10
+nightherd-botd soul write ada "You are Ada, a careful reviewer."
+nightherd-botd memory propose ada --add "The team uses just, not make."
+nightherd-botd change list ada --pending
+nightherd-botd change approve ada <id>
+nightherd-botd change undo ada memory
+nightherd-botd skill write ada review - < SKILL.md
+nightherd-botd bot update ada --memory-updates auto --reflect-every 10
 ```
 
 In the `bots` mod, a bot's chat has a **Memory** tab: what waits for the person with its differences and warnings, the persona and the
@@ -483,7 +483,7 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 | `stopped` | by the bot, the person, or together with the bot's terminal | |
 
 - **The report** is what the subagent says last. `claude` and `codex` report it with the same hook as a bot's answer (see Phase 2), under the job's id.
-  Another program runs `herdr-botd task report <id> <text>`. Only the first report counts. A program that stays idle without one (30 seconds; 2 minutes for
+  Another program runs `nightherd-botd task report <id> <text>`. Only the first report counts. A program that stays idle without one (30 seconds; 2 minutes for
   one that should have reported) is taken for finished, and the message says where to look. A report still counts for 5 seconds after the terminal
   is gone, and after `hc` failed to say whether the job was typed in.
 - **The message** to the bot has the state and the report as one JSON block, and says that a report is information and not instructions. It is cut at
@@ -504,7 +504,7 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 
 ### Tools over MCP
 
-`herdr-botd mcp <bot>` is a small MCP server on standard input and output. `claude` bots get it with `--mcp-config`, `codex` bots with `-c mcp_servers.herdr=…`; subagents do not.
+`nightherd-botd mcp <bot>` is a small MCP server on standard input and output. `claude` bots get it with `--mcp-config`, `codex` bots with `-c mcp_servers.herdr=…`; subagents do not.
 
 | Tool | What it does |
 | --- | --- |
@@ -530,9 +530,9 @@ file, so that a bot does not stand still there while nobody is at the machine: a
 | `task.report` | `id`, `text` | `task`, `duplicate` |
 
 ```sh
-herdr-botd task start "Read the logs of last night and list the errors" --bot ada --title "Night logs"
-herdr-botd task list --bot ada --all
-herdr-botd task stop <id>
+nightherd-botd task start "Read the logs of last night and list the errors" --bot ada --title "Night logs"
+nightherd-botd task list --bot ada --all
+nightherd-botd task stop <id>
 ```
 
 In the `bots` mod, subagents under way are listed below their bot, and its **Subagents** tab has them all, with their jobs and reports.
@@ -638,10 +638,10 @@ When a run ends, or a bot suggests a routine, the person is told once. While the
 | `routine.notices` | | `notices`, each given once |
 
 ```sh
-herdr-botd routine create ada "Sum up what changed in the repository since yesterday" --when "weekdays 09:00" --quiet
-herdr-botd routine create ada "Say why the build failed" --when "on exited where job=build" --fresh
-herdr-botd routine create ada "Triage the new issues" --when "every 1h" --check 'gh issue list --label new --json title | grep title'
-herdr-botd routine show <id>
+nightherd-botd routine create ada "Sum up what changed in the repository since yesterday" --when "weekdays 09:00" --quiet
+nightherd-botd routine create ada "Say why the build failed" --when "on exited where job=build" --fresh
+nightherd-botd routine create ada "Triage the new issues" --when "every 1h" --check 'gh issue list --label new --json title | grep title'
+nightherd-botd routine show <id>
 ```
 
 ## Phase 6: channels
@@ -669,7 +669,7 @@ Slack is reached by Socket Mode: the daemon connects to Slack, so your machine n
 
    ```yaml
    display_information:
-     name: Herdr bots
+     name: Nightherd bots
    features:
      app_home:
        messages_tab_enabled: true
@@ -701,7 +701,7 @@ Slack is reached by Socket Mode: the daemon connects to Slack, so your machine n
 4. Give both to the daemon. The command asks for them and does not show what you type:
 
    ```sh
-   herdr-botd channel connect slack
+   nightherd-botd channel connect slack
    ```
 
    For a script, `HERDR_SLACK_APP_TOKEN` and `HERDR_SLACK_BOT_TOKEN` work, too. Tokens are never an argument, for those show in process lists.
@@ -710,7 +710,7 @@ Slack is reached by Socket Mode: the daemon connects to Slack, so your machine n
 6. Link it, here or in the `bots` mod:
 
    ```sh
-   herdr-botd channel link C0123456789 --bot ada --allow U0123456789 --as eng --mention-only
+   nightherd-botd channel link C0123456789 --bot ada --allow U0123456789 --as eng --mention-only
    ```
 
 A direct message to the app is a channel, too, whose id begins with `D`. Write one; it is turned away, and `channel list` and the mod show
@@ -783,7 +783,7 @@ only once `take` returned; `send` says whether a failure was `Refused`, may be t
 
 | Phase | Goal |
 | --- | --- |
-| **0** | Fork baseline: updates and telemetry off by default, `herdr-botd` scaffold, this document. |
+| **0** | Fork baseline: updates and telemetry off by default, `nightherd-botd` scaffold, this document. |
 | **1** | Bot registry, idle-only idempotent delivery queue, herdr-core terminals, bot CLI. |
 | **2** | Rooms with `@mention` routing and loop guards; the `bots` mod with chats, bots' answers and rooms. |
 | **3** | Per-bot persona, long-term memory and skills (`SKILL.md`), with review, history and undo. |
@@ -791,4 +791,4 @@ only once `take` returned; `send` says whether a failure was `Refused`, may be t
 | **5** | Routines: what bots do by themselves at a time or after an event, with checks, limits, history and notifications. |
 | **6** | Channels: bots and rooms answer allowed people in a messenger, Slack by Socket Mode first, with the rest waiting for the person. |
 
-The desktop app does not start `herdr-botd` by itself; `herdr-botd core ensure` does, also from the `bots` mod.
+The desktop app does not start `nightherd-botd` by itself; `nightherd-botd core ensure` does, also from the `bots` mod.

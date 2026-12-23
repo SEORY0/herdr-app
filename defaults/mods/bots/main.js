@@ -1,8 +1,8 @@
 // Bots: the list, a chat with each, and rooms where several work together.
-// herdr-botd keeps bots, transcripts and queues; this only shows them and
+// nightherd-botd keeps bots, transcripts and queues; this only shows them and
 // passes on what the person does. A bot's status comes live from its terminal,
 // which carries the label herdr.bot=<id>.
-// Props: { bot } or { room } opens one; { command } names another herdr-botd.
+// Props: { bot } or { room } opens one; { command } names another nightherd-botd.
 // Narrow (a sidebar), the list and the chat take turns.
 
 import { View, div, svg } from "gpui-kit";
@@ -437,8 +437,8 @@ export default class Bots extends View {
     const { state, error } = this.daemon;
     const says = {
       offline: ["The daemon is offline", "You can read and write; messages wait until it runs."],
-      missing: ["herdr-botd is not installed", "Install it with cargo install --locked --path crates/herdr-bot-daemon."],
-      error: ["herdr-botd has a problem", error],
+      missing: ["nightherd-botd is not installed", "Install it with cargo install --locked --path crates/herdr-bot-daemon."],
+      error: ["nightherd-botd has a problem", error],
     }[state];
     if (!says) return null;
     const starting = this.doing.has("daemon");

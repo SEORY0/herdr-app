@@ -226,7 +226,7 @@ impl Service {
             if self.end_terminal(&id).is_err() {
                 // The bot goes either way; the terminal follows once core can end it.
                 if let Err(e) = self.store().tasks.leave(&id) {
-                    eprintln!("herdr-botd: subagent {id} of the deleted {bot} may go on: {e}");
+                    eprintln!("nightherd-botd: subagent {id} of the deleted {bot} may go on: {e}");
                 }
             }
         }
@@ -302,7 +302,7 @@ impl Service {
             thread::spawn(move || match service.tend(&id) {
                 // Core comes back, and a deleted bot's jobs go.
                 Err(e) if !["core_unavailable", "not_found"].contains(&e.code) => {
-                    eprintln!("herdr-botd: subagent {id}: {}", e.message);
+                    eprintln!("nightherd-botd: subagent {id}: {}", e.message);
                 }
                 _ => {}
             });

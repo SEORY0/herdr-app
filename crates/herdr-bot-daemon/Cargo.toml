@@ -1,6 +1,6 @@
 [package]
 name = "herdr-bot-daemon"
-description = "Persistent bot daemon for the Herdr app fork: registry, delivery queue, local IPC, and a herdr-botd CLI."
+description = "Persistent bot daemon for the Nightherd app fork: registry, delivery queue, local IPC, and a nightherd-botd CLI."
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ name = "herdr_bot_daemon"
 path = "src/lib.rs"
 
 [[bin]]
-name = "herdr-botd"
+name = "nightherd-botd"
 path = "src/main.rs"
 
 [dependencies]

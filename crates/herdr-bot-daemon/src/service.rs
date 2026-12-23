@@ -251,7 +251,7 @@ impl Service {
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::ResourceBusy,
-                    format!("another herdr-botd is using {}", home.root().display()),
+                    format!("another nightherd-botd is using {}", home.root().display()),
                 ));
             }
             thread::sleep(Duration::from_millis(20));
@@ -273,7 +273,7 @@ impl Service {
             window_until_ms: AtomicU64::new(0),
             lines: Lines::default(),
             turned: Turned::default(),
-            program: program.unwrap_or_else(|_| "herdr-botd".into()),
+            program: program.unwrap_or_else(|_| "nightherd-botd".into()),
         };
         // Deliveries of room messages that a crash kept from being queued.
         {
@@ -737,7 +737,7 @@ impl Service {
             thread::spawn(move || {
                 let result = service.flush_bot(&bot, true);
                 if let Err(mpsc::SendError((_, Err(e)))) = sender.send((index, result)) {
-                    eprintln!("herdr-botd: cannot deliver to {bot}: {}", e.message);
+                    eprintln!("nightherd-botd: cannot deliver to {bot}: {}", e.message);
                 }
             });
         }
@@ -1164,7 +1164,7 @@ impl Service {
                 thread::spawn(move || match service.flush_bot(&bot, false) {
                     // A missing or broken bot.json shows in `bot.list`, not here every tick.
                     Err(e) if !["not_found", "bad_data"].contains(&e.code) => {
-                        eprintln!("herdr-botd: cannot deliver to {bot}: {}", e.message);
+                        eprintln!("nightherd-botd: cannot deliver to {bot}: {}", e.message);
                     }
                     _ => {}
                 });

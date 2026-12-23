@@ -438,7 +438,7 @@ impl Service {
             };
             let done = begun.and_then(|()| Ok(store.routines.change(&routine.id, now, |r| r.since_ms = since)?));
             if let Err(e) = done {
-                eprintln!("herdr-botd: routine {}: {}", routine.id, e.message);
+                eprintln!("nightherd-botd: routine {}: {}", routine.id, e.message);
             }
         }
         store.routines.all_runs().filter(|run| run.state.open()).map(|run| run.id.clone()).collect()
@@ -521,7 +521,7 @@ impl Service {
                     On::Label(..) => "label",
                 });
                 if let Err(e) = begin(&mut store, &routine, Cause::Event, now, Some(happened), now) {
-                    eprintln!("herdr-botd: routine {}: {}", routine.id, e.message);
+                    eprintln!("nightherd-botd: routine {}: {}", routine.id, e.message);
                 }
             }
         }
@@ -569,7 +569,7 @@ impl Service {
             thread::spawn(move || {
                 let Some(_notifying) = Flushing::begin(&service.tending, NOTIFYING) else { return };
                 if let Err(e) = service.notify() {
-                    eprintln!("herdr-botd: cannot notify: {}", e.message);
+                    eprintln!("nightherd-botd: cannot notify: {}", e.message);
                 }
             });
         }
@@ -581,7 +581,7 @@ impl Service {
             thread::spawn(move || match service.step_run(&id) {
                 // Core comes back, a deleted bot's runs go, and a bot's subagents end.
                 Err(e) if !["core_unavailable", "not_found", "busy"].contains(&e.code) => {
-                    eprintln!("herdr-botd: routine run {id}: {}", e.message);
+                    eprintln!("nightherd-botd: routine run {id}: {}", e.message);
                 }
                 _ => {}
             });
@@ -918,7 +918,7 @@ fn shell(script: &str) -> Command {
     }
 }
 
-/// Labels for the bot to read. Herdr's own say nothing to it.
+/// Labels for the bot to read. Nightherd's own say nothing to it.
 fn shown(labels: &BTreeMap<String, String>) -> Value {
     let labels = labels.iter().filter(|(key, _)| !key.starts_with("herdr."));
     labels.map(|(key, value)| (key.clone(), json!(clip(value, 200)))).collect::<Map<_, _>>().into()

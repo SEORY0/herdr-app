@@ -6,7 +6,7 @@ import { clock } from "./transcript.js";
 
 const LINES = { connected: "done", connecting: "working", error: "blocked", offline: "idle" };
 const WHY = { waiting: "Waits for you", failed: "Could not be sent", unsure: "May have been sent" };
-const SETUP = "herdr-botd channel connect slack";
+const SETUP = "nightherd-botd channel connect slack";
 const ids = (text) => text.split(/[\s,]+/).filter(Boolean);
 const readerOf = ({ reader }) => reader.room ? `room ${reader.room}` : `@${reader.bot}`;
 

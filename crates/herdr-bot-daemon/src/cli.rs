@@ -22,14 +22,14 @@ mod routines;
 mod tasks;
 
 const HELP: &str = "\
-herdr-botd: persistent bot daemon for the Herdr app fork.
+nightherd-botd: persistent bot daemon for the Nightherd app fork.
 
-Usage: herdr-botd [--home <dir>] [--hc <file>] <command> [--json]
+Usage: nightherd-botd [--home <dir>] [--hc <file>] <command> [--json]
 
 Daemon
   serve                     listen on the local control endpoint and deliver messages
   status                    ask a running daemon for status
-  core ensure               run `herdr-botd serve` in a kept herdr-core terminal,
+  core ensure               run `nightherd-botd serve` in a kept herdr-core terminal,
                             unless it is up; run it again after a reboot
       [--restart]           replace a running one, e.g. after an update
       [--print]             only print the hc command
@@ -111,7 +111,7 @@ Without a daemon, commands work on the files directly, and only `send --now`
 and `queue flush` deliver.
 
 Home: --home, else $HERDR_BOT_HOME, else $HERDR_APP_HOME/bots, else
-~/.config/herdr-app/bots. herdr-core: --hc, else $HERDR_BOT_HC, else found
+~/.config/nightherd/bots. herdr-core: --hc, else $HERDR_BOT_HC, else found
 like the desktop app does.
 ";
 
@@ -148,9 +148,9 @@ pub fn main(args: Vec<String>) -> i32 {
     if json {
         out(&format!("{:#}", json!(Response::err(&code, error))));
     } else if exit == 2 {
-        eprintln!("herdr-botd: {error}\n\nSee herdr-botd --help.");
+        eprintln!("nightherd-botd: {error}\n\nSee nightherd-botd --help.");
     } else {
-        eprintln!("herdr-botd: {error}");
+        eprintln!("nightherd-botd: {error}");
     }
     exit
 }
@@ -330,7 +330,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         if json || args.switch("json") {
             out(&format!("{:#}", json!(Response::ok(json!({ "version": VERSION })))));
         } else {
-            out(&format!("herdr-botd {VERSION}"));
+            out(&format!("nightherd-botd {VERSION}"));
         }
         return Ok(());
     }
@@ -448,7 +448,7 @@ fn core_ensure(context: &mut Context, args: Vec<String>) -> Result<()> {
             None => "outside herdr-core".into(),
         };
         let what = if ensured.started { "started" } else { "already running" };
-        format!("herdr-botd {what} {place}")
+        format!("nightherd-botd {what} {place}")
     });
     Ok(())
 }
@@ -526,7 +526,7 @@ fn bot_list(context: &mut Context, args: Vec<String>) -> Result<()> {
         for problem in items(&body["problems"]) {
             lines.push(format!("{}\tbroken: {}", word(&problem["id"]), word(&problem["error"])));
         }
-        or_else(lines, "no bots; make one with herdr-botd bot create <id>")
+        or_else(lines, "no bots; make one with nightherd-botd bot create <id>")
     })
 }
 
@@ -676,7 +676,7 @@ fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
         })
     });
     if let Err(error) = done {
-        eprintln!("herdr-botd: the answer of {bot} was not recorded: {error}");
+        eprintln!("nightherd-botd: the answer of {bot} was not recorded: {error}");
     }
     Ok(())
 }
@@ -684,7 +684,7 @@ fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
 fn queue(context: &Context, request: &Request, words: fn(&Value) -> String) -> Result<()> {
     context.show(request, words)?;
     if context.direct.get() && !context.json {
-        eprintln!("herdr-botd: no daemon runs to deliver it; start one with herdr-botd core ensure");
+        eprintln!("nightherd-botd: no daemon runs to deliver it; start one with nightherd-botd core ensure");
     }
     Ok(())
 }
@@ -788,7 +788,7 @@ fn room_list(context: &mut Context, args: Vec<String>) -> Result<()> {
         for problem in items(&body["problems"]) {
             lines.push(format!("{}\tbroken: {}", word(&problem["id"]), word(&problem["error"])));
         }
-        or_else(lines, "no rooms; make one with herdr-botd room create <id> --member <bot>")
+        or_else(lines, "no rooms; make one with nightherd-botd room create <id> --member <bot>")
     })
 }
 

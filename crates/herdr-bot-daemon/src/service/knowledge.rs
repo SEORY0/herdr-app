@@ -37,7 +37,7 @@ impl Service {
             Ok(preface.map(|preface| (preface, text)))
         });
         preface.unwrap_or_else(|e| {
-            eprintln!("herdr-botd: cannot tell {} its context: {e}", config.id);
+            eprintln!("nightherd-botd: cannot tell {} its context: {e}", config.id);
             None
         })
     }

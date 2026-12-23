@@ -7,7 +7,7 @@ use std::io::BufRead;
 /// The newest protocol this was written against. Older ones differ in nothing used here.
 const PROTOCOL: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "Tools of herdr-botd, the program that runs you as a bot. Use `task` to hand a long or separate \
+const INSTRUCTIONS: &str = "Tools of nightherd-botd, the program that runs you as a bot. Use `task` to hand a long or separate \
 job to a subagent and go on; its report reaches you as a message, so do not wait or poll for it. Use `propose_routine` when \
 something should happen again and again, or later; never wait or loop yourself.";
 
@@ -42,7 +42,7 @@ fn answer(line: &str, ask: impl Fn(&Request) -> Result<Value>, bot: &str) -> Opt
         Some("initialize") => json!({
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
             "capabilities": { "tools": {} },
-            "serverInfo": { "name": "herdr", "title": "Herdr", "version": VERSION },
+            "serverInfo": { "name": "herdr", "title": "Nightherd", "version": VERSION },
             "instructions": INSTRUCTIONS,
         }),
         Some("ping") => json!({}),

@@ -609,7 +609,7 @@ impl Service {
     /// The daemon's look at all channels: connects what is not, and sends what is due.
     pub(super) fn channels_all(self: &Arc<Self>) {
         if let Err(e) = self.channel_tick() {
-            eprintln!("herdr-botd: channels: {}", e.message);
+            eprintln!("nightherd-botd: channels: {}", e.message);
         }
         let wanted: Vec<_> = self.store().channels.connections().filter(|c| c.enabled).map(|c| (c.id.clone(), c.messenger)).collect();
         for (id, messenger) in wanted {
@@ -629,7 +629,7 @@ impl Service {
                 thread::spawn(move || {
                     let Some(_sending) = Flushing::begin(&service.tending, &slot) else { return };
                     if let Err(e) = service.send_out(&id, &*adapter, PACE) {
-                        eprintln!("herdr-botd: channel {id}: {}", e.message);
+                        eprintln!("nightherd-botd: channel {id}: {}", e.message);
                     }
                 });
             }

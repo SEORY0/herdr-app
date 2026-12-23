@@ -1,5 +1,5 @@
-//! Mods: folders of JavaScript under ~/.config/herdr-app/mods that agents write and
-//! Herdr runs live (gpui-shell), plus the `herdr` module they import.
+//! Mods: folders of JavaScript under ~/.config/nightherd/mods that agents write and
+//! Nightherd runs live (gpui-shell), plus the `herdr` module they import.
 
 use crate::{layout::Node, links};
 use gpui::App;
@@ -42,7 +42,7 @@ thread_local! {
     static CHECKING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// True while `herdr-app check` loads a mod: `init()` runs there with live
+/// True while `nightherd check` loads a mod: `init()` runs there with live
 /// exec and write capabilities, so mods can see it (`herdr.checking()`) and
 /// those side effects warn.
 fn checking() -> bool {
@@ -62,10 +62,10 @@ pub fn note_fonts(cx: &gpui::App) {
 }
 
 /// The app's home: `$HERDR_APP_HOME` (tests, experiments), else
-/// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
+/// `$XDG_CONFIG_HOME/nightherd`, else `~/.config/nightherd`, on every OS.
 pub fn app_dir() -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("herdr-app"))
+    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("nightherd"))
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -432,7 +432,7 @@ fn as_shipped(dir: &Path, files: &Files) -> bool {
 
 /// File path (inside the mod) to content fingerprint.
 type Files = std::collections::BTreeMap<String, String>;
-/// Default mods Herdr installed, with the files as installed.
+/// Default mods Nightherd installed, with the files as installed.
 type Installed = std::collections::BTreeMap<String, Files>;
 
 /// FNV-1a: stable across builds, unlike std's hasher.
@@ -441,7 +441,7 @@ fn fingerprint(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-/// Whether every file Herdr installed is still there as installed.
+/// Whether every file Nightherd installed is still there as installed.
 fn untouched(dir: &Path, files: &Files) -> bool {
     files.iter().all(|(path, want)| std::fs::read(dir.join(path)).is_ok_and(|b| fingerprint(&b) == *want))
 }
@@ -560,7 +560,7 @@ pub enum Request {
     Refresh,
     /// Copies whose reads changed re-render (`snapshot_changed`).
     Changed,
-    /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
+    /// From `nightherd do` / `nightherd status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
 
@@ -1676,12 +1676,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
-            Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
+            Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("nightherd is shutting down")) })
         })
         .async_function("nextSystemNotificationClick", move |_| {
             let rx = clicks.get_or_init(|| crate::alert::listen(&click_mod)).clone();
             Ok(async move {
-                let tag = rx.recv().await.map_err(|_| HostError::new("herdr-app is shutting down"))?;
+                let tag = rx.recv().await.map_err(|_| HostError::new("nightherd is shutting down"))?;
                 Ok(HostObject::new().field("tag", tag).into())
             })
         });

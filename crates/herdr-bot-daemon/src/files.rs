@@ -79,7 +79,7 @@ pub fn read_lines(
         whole += line.len() as u64;
         number += 1;
         if let Err(e) = read(&line) {
-            eprintln!("herdr-botd: skipping {}:{number}: {e}", path.display());
+            eprintln!("nightherd-botd: skipping {}:{number}: {e}", path.display());
         }
         line.clear();
     }

@@ -111,7 +111,7 @@ impl BotConfig {
         let mut config: Self = serde_json::from_str(&text).map_err(invalid_data)?;
         if config.version > CONFIG_VERSION {
             return Err(invalid_data(format!(
-                "{} has version {}; this herdr-botd reads up to {CONFIG_VERSION}",
+                "{} has version {}; this nightherd-botd reads up to {CONFIG_VERSION}",
                 path.display(),
                 config.version
             )));

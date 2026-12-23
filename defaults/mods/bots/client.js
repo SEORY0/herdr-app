@@ -1,4 +1,4 @@
-// Talks to herdr-botd through its command line. Every command prints one JSON
+// Talks to nightherd-botd through its command line. Every command prints one JSON
 // object: { ok: true, ... }, or { ok: false, error, code }.
 
 export class BotdError extends Error {
@@ -8,8 +8,8 @@ export class BotdError extends Error {
   }
 }
 
-/** Where herdr-botd may be: on PATH, else where a person's own builds go. */
-export const places = (home) => ["herdr-botd", `${home}/.local/bin/herdr-botd`, `${home}/.cargo/bin/herdr-botd`];
+/** Where nightherd-botd may be: on PATH, else where a person's own builds go. */
+export const places = (home) => ["nightherd-botd", `${home}/.local/bin/nightherd-botd`, `${home}/.cargo/bin/nightherd-botd`];
 
 /** A function that runs one command and returns its answer, or throws a BotdError:
  *  the daemon's own codes, or `missing`, `no_answer` and `bad_answer`. */
@@ -34,11 +34,11 @@ export function client(exec, commands) {
       try {
         answer = JSON.parse(result.stdout);
       } catch {
-        throw new BotdError("bad_answer", (result.stderr || result.stdout || "herdr-botd printed nothing").trim());
+        throw new BotdError("bad_answer", (result.stderr || result.stdout || "nightherd-botd printed nothing").trim());
       }
-      if (!answer?.ok) throw new BotdError(answer?.code ?? "failed", answer?.error ?? "herdr-botd refused");
+      if (!answer?.ok) throw new BotdError(answer?.code ?? "failed", answer?.error ?? "nightherd-botd refused");
       return answer;
     }
-    throw new BotdError("missing", "herdr-botd is not installed");
+    throw new BotdError("missing", "nightherd-botd is not installed");
   };
 }

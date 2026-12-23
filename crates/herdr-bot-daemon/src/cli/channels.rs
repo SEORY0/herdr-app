@@ -70,7 +70,7 @@ pub(super) fn run(context: &mut Context, action: &str, args: Vec<String>) -> Res
             context.show(&Request::new("channel.list"), |body| {
                 let mut lines: Vec<String> = items(&body["connections"]).flat_map(connection_lines).collect();
                 lines.extend(items(&body["waiting"]).map(|out| format!("waits for you\t{}", out_line(out))));
-                or_else(lines, "no channels; connect one with herdr-botd channel connect slack")
+                or_else(lines, "no channels; connect one with nightherd-botd channel connect slack")
             })
         }
         "send" => {
@@ -123,7 +123,7 @@ fn connect(context: &mut Context, args: Vec<String>) -> Result<()> {
     secrets.save(&context.home, id).map_err(bad)?;
     context.show(&asked, |body| {
         let id = word(&body["connection"]["id"]);
-        format!("{id}: the daemon connects it; see herdr-botd channel list\nThen link a channel: herdr-botd channel link <channel id> --bot <bot> --allow <your member id>")
+        format!("{id}: the daemon connects it; see nightherd-botd channel list\nThen link a channel: nightherd-botd channel link <channel id> --bot <bot> --allow <your member id>")
     })
 }
 
@@ -158,7 +158,7 @@ fn the_only_one(context: &Context) -> Result<String> {
     let ids: Vec<_> = items(&body["connections"]).map(|c| word(&c["id"])).collect();
     match &ids[..] {
         [id] => Ok(id.clone()),
-        [] => Err(failed("not_found", "nothing is connected; run herdr-botd channel connect slack")),
+        [] => Err(failed("not_found", "nothing is connected; run nightherd-botd channel connect slack")),
         _ => usage(format!("say on which connection with --on: {}", ids.join(", "))),
     }
 }
