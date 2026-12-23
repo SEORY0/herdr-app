@@ -1,6 +1,7 @@
 // What is beside a chat: who the bot is, where and how far it works, its
 // routines and what it is at. `host` is the Bots view, `ui` is what gpui gives.
 
+import { codingLines, setMain, worker } from "./coding.js";
 import { COLOR_NAMES, avatar, brief, colorOf, dropdown, fill, flip, pill, tilde, toggle, until } from "./look.js";
 import { outcome } from "./routines.js";
 import { TASK_WORDS, taskColor } from "./subagents.js";
@@ -178,7 +179,8 @@ export class AboutPage {
     const job = (task) => h_flex().id(`bots-about-job-${task.id}`).flex_none().gap(8).items_center()
       .child(host.dot(t, taskColor(task.state)))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(task.title))
-      .child(div().flex_none().text_size(11).text_color(task.state === "blocked" ? t.blocked : t.dim).child(TASK_WORDS[task.state] ?? task.state));
+      .child(div().flex_none().text_size(11).text_color(task.state === "blocked" ? t.blocked : t.dim).child([...(task.coding ? [worker(host, task)] : []), TASK_WORDS[task.state] ?? task.state].join(" · ")));
+    const main = Boolean(bot.primary);
     return v_flex().id(`bots-about-${bot.id}`).flex_1().min_h(0).overflow_y_scroll().p(18).gap(22)
       .child(v_flex().flex_none().items_center().gap(6)
         .child(avatar(this.ui, t, bot, word, 84, t.background))
@@ -192,12 +194,17 @@ export class AboutPage {
         this.line(t, "Model", h_flex().min_w(0).flex_1().gap(4).items_center().child(div().flex_none().text_size(12.5).text_color(t.muted).child(bot.harness))
           .when(!bot.command, (el) => el.child(this.text(t, "model", bot.model || "default", { dim: !bot.model }).when(this.editing !== "model", (inner) => inner.ml(0))))),
         this.line(t, "Color", h_flex().gap(8).children(COLOR_NAMES.map(swatch))),
+        this.line(t, "Main bot", h_flex().flex_1().min_w(0).gap(9).items_center()
+          .child(toggle(this.ui, t, "bots-about-main", main, "Main bot", (_e, cx) => setMain(host, main ? null : bot.id, cx), { color, off: host.doing.has("main") || !host.settings?.coding }))
+          .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child(main ? "You talk to it first" : "The one you talk to first"))),
         ...(running && host.store.changed.has(bot.id) ? [h_flex().flex_none().gap(8).items_center().p(9).rounded(9).bg(t.raised)
           .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child("What you changed counts from its next start on."))
           .child(host.button(t, "bots-about-restart", restarting ? "Starting…" : "Restart", (_e, cx) => this.restart(cx), { off: restarting }))] : [])))
       .child(this.section(t, "Routines", ...(routines.length ? routines.map(routine) : [quiet("What it does by itself, at a time or after an event.")]),
         h_flex().child(host.chip(t, "bots-about-new-routine", "New routine", (_e, cx) => host.go({ kind: "page", id: "automations", make: bot.id }, cx)))))
       .when(jobs.length > 0, (el) => el.child(this.section(t, "Under way", ...jobs.map(job))))
+      .when(main, (el) => el.child(this.section(t, "Coding work", quiet("What it hands over instead of doing it itself. The same for all bots."),
+        ...codingLines(host, this.ui, t, "about", (name, value) => this.line(t, name, value).when(name === "Projects", (row) => row.items_start())))))
       .child(h_flex().flex_none().gap(6).items_center().child(svg("mods/workspace-chrome/file-text.svg").size(12).flex_none().text_color(t.dim))
         .child(div().min_w(0).truncate().text_size(11).text_color(t.dim).tooltip(bot.directory).child(`Its notes are in ${brief(bot.directory, user)}`)));
   }

@@ -59,7 +59,19 @@ export function fromTask(message) {
   try {
     const end = JSON.parse(text.slice(text.indexOf("```json\n") + 8, text.lastIndexOf("\n```")));
     const how = end.state === "done" ? "" : `**${end.state === "stopped" ? "Stopped" : "Failed"}**${end.error ? `: ${end.error}` : ""}`;
-    return { title: end.title ?? "", text: [how, end.report].filter(Boolean).join("\n\n") || text };
+    return { title: end.title ?? "", text: [how, end.report].filter(Boolean).join("\n\n") || text, coding: text.startsWith("[herdr subagent] The coding agent") };
+  } catch {
+    return { title: "", text };
+  }
+}
+
+/** What came of a question to another bot: what was asked, and the answer or why there is none; null for other messages. */
+export function fromAnswer(message) {
+  if (message.kind !== "answer") return null;
+  const text = message.text ?? "";
+  try {
+    const { asked, answer, error } = JSON.parse(text.slice(text.indexOf("```json\n") + 8, text.lastIndexOf("\n```")));
+    return { title: asked ?? "", text: answer ?? `**No answer**${error ? `: ${error}` : ""}` };
   } catch {
     return { title: "", text };
   }
@@ -101,8 +113,8 @@ export function items(entries) {
     if (!item) {
       // The message itself is on an older page.
       if (!message.text) continue;
-      const room = fromRoom(message), task = outgoing ? null : fromTask(message) ?? fromRoutine(message) ?? fromChannel(message);
-      item = { id, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, at, outgoing, steps: [] };
+      const room = fromRoom(message), task = outgoing ? null : fromTask(message) ?? fromAnswer(message) ?? fromRoutine(message) ?? fromChannel(message);
+      item = { id, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, coding: Boolean(task?.coding), at, outgoing, steps: [] };
       all.set(id, item);
     }
     item.state = message.state;

@@ -2,6 +2,7 @@
 // under way, and what was done meanwhile. `host` is the Bots view, `ui` is what
 // gpui gives.
 
+import { logo, mainBot, setMain, worker } from "./coding.js";
 import { ago, avatar, desk, dropdown, flip, folderName, pill, tilde, until } from "./look.js";
 import { outcome } from "./routines.js";
 import { subjectName } from "./memory.js";
@@ -36,7 +37,6 @@ export class HomePage {
   constructor(host, ui) {
     this.host = host;
     this.ui = ui;
-    this.agents = []; // the programs a job can be given to, besides bots
     this.done = null; // { activity, done, failed, more }
     this.error = null;
     this.said = null; // what became of the last job: { text, bad }
@@ -50,10 +50,10 @@ export class HomePage {
 
   focus() { this.job.focus(); }
 
+  /** The programs a job can be given to, besides bots. */
+  get agents() { return this.host.agents.filter((agent) => agent.installed); }
+
   async load() {
-    try {
-      this.agents = (await this.host.app.knownAgents()).filter((agent) => agent.installed);
-    } catch { /* the bots are there still */ }
     try {
       this.done = await this.host.botd(["activity", "--limit", String(this.limit)]);
       this.error = null;
@@ -64,7 +64,7 @@ export class HomePage {
 
   // Who does it, and where
 
-  /** The bot or program that gets the job: what was chosen last, as long as it is there. */
+  /** The bot or program that gets the job: what was chosen last, as long as it is there, or the main bot. */
   who() {
     const { bots, app } = this.host, last = app.shared("bots.who") ?? {};
     const bot = bots.find((one) => one.id === last.bot), agent = this.agents.find((one) => one.key === last.agent);
@@ -109,17 +109,14 @@ export class HomePage {
 
   // Drawing
 
-  mark(agent, size = 14) {
-    const { svg, image } = this.ui;
-    return agent.tint ? svg(agent.icon).size(size).flex_none() : image(agent.icon).size(size).flex_none();
-  }
+  mark(agent, size) { return logo(this.ui, agent, size); }
 
   pickers(t) {
     const { host, ui } = this, { app } = host, { bot, agent } = this.who(), user = app.home(), folder = this.where();
     const choose = (value) => () => app.setShared("bots.who", value);
     const people = [
       ...(host.bots.length ? [{ heading: "Bots, which keep at it" }] : []),
-      ...host.bots.map((one) => ({ key: `bot-${one.id}`, label: one.name, note: one.about, on: bot?.id === one.id, mark: avatar(ui, t, one, host.status(one.id), 22, t.popover), pick: choose({ bot: one.id }) })),
+      ...host.bots.map((one) => ({ key: `bot-${one.id}`, label: one.name, note: one.about || (one.primary ? "Your main bot" : ""), on: bot?.id === one.id, mark: avatar(ui, t, one, host.status(one.id), 22, t.popover), pick: choose({ bot: one.id }) })),
       ...(this.agents.length ? [{ heading: "Agents, for one job in a tab" }] : []),
       ...this.agents.map((one) => ({ key: `agent-${one.key}`, label: one.name, on: agent?.key === one.key, mark: this.mark(one), pick: choose({ agent: one.key }) })),
       { heading: "" },
@@ -165,12 +162,12 @@ export class HomePage {
   /** Something that waits: who wants what, and the answers there are. */
   need(t, one) {
     const { div, h_flex, v_flex, svg } = this.ui, { host } = this;
-    const name = host.bots.find((bot) => bot.id === one.bot)?.name ?? one.who ?? one.bot ?? "";
+    const name = host.bots.find((bot) => bot.id === one.bot)?.name ?? one.who ?? one.bot ?? "", job = host.tasks.find((task) => task.id === one.id);
     const says = {
       change: [`${name} wants to change ${subjectName(one.title ?? "")}`, one.text],
       routine: [`${name} suggests a routine: ${one.title}`, `${one.when} · ${one.text}`],
       outgoing: [one.state === "waiting" ? `${name} wants to post in ${one.title}` : `A post of ${name} did not reach ${one.title}`, one.text],
-      task: [`A subagent of ${name} needs you`, one.title],
+      task: [job?.coding ? `${worker(host, job)} needs you for ${name}` : `A subagent of ${name} needs you`, one.title],
       terminal: [`${name} needs you`, one.title],
       agent: [`${name} needs you`, [one.title, one.where].filter(Boolean).join(" · ")],
     }[one.kind] ?? [name, one.title];
@@ -207,7 +204,7 @@ export class HomePage {
       ...busy.map((bot) => row(`bots-going-${bot.id}`, this.face(t, bot.id, 22), bot.last?.from === "user" ? bot.last.text : `${bot.name} is working`, bot.name, (_e, cx) => host.go({ kind: "bot", id: bot.id }, cx))),
       ...waits.map((bot) => row(`bots-waits-${bot.id}`, this.face(t, bot.id, 22), `${bot.queue.queued} ${bot.queue.queued === 1 ? "message waits" : "messages wait"} for ${bot.name}`, "waiting", (_e, cx) => host.go({ kind: "bot", id: bot.id }, cx))),
       ...runs.map((one) => row(`bots-going-${one.id}`, this.face(t, one.bot, 22), one.name, outcome(one.last_run), (_e, cx) => host.go({ kind: "page", id: "automations", open: one.id }, cx))),
-      ...tasks.map((task) => row(`bots-going-${task.id}`, this.face(t, task.bot, 22), task.title, TASK_WORDS[task.state] ?? task.state, (_e, cx) => host.see(task.bot, "jobs", cx), host.dot(t, taskColor(task.state)))),
+      ...tasks.map((task) => row(`bots-going-${task.id}`, this.face(t, task.bot, 22), task.title, [...(task.coding ? [worker(host, task)] : []), TASK_WORDS[task.state] ?? task.state].join(" · "), (_e, cx) => host.see(task.bot, "jobs", cx), host.dot(t, taskColor(task.state)))),
       ...agents.map((one) => row(`bots-going-${one.address}`, h_flex().size(22).flex_none().items_center().justify_center().rounded(7).bg(t.raised).children(one.program?.icon ? [this.mark(one.program, 13)] : []),
         one.title || (one.program?.name ?? "An agent"), one.space_name, () => host.openTerminal(one.address))),
     ];
@@ -231,6 +228,22 @@ export class HomePage {
       .child(svg(`mods/workspace-chrome/${bad ? "x" : "check"}.svg`).size(13).flex_none().text_color(bad ? t.blocked : t.done));
   }
 
+  /** Whom to talk to first, until the person said so or does not want one. */
+  main(t) {
+    const { div, h_flex, v_flex, svg } = this.ui, { host } = this, { app } = host;
+    if (!host.settings?.coding || mainBot(host) || app.shared("bots.nomain")) return [];
+    const make = (_e, cx) => host.go({ kind: "page", id: "new-bot", main: true }, cx), busy = host.doing.has("main");
+    return [v_flex().id("bots-main").flex_none().w_full().max_w(780).p(16).gap(12).rounded(14).bg(t.surface).border_1().border_color(t.border)
+      .child(h_flex().gap(14).items_start().child(avatar(this.ui, t, { id: "assistant" }, "idle", 44, t.surface))
+        .child(v_flex().flex_1().min_w(0).gap(3).child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(host.bots.length ? "Choose your main bot" : "Begin with a main bot"))
+          .child(div().text_size(12).line_height("18px").text_color(t.muted).child("The one you talk to first. It knows your other bots and asks them, hands coding work to the agent you choose, and puts together for you what comes back.")))
+        .child(h_flex().id("bots-main-later").flex_none().size(22).rounded(6).items_center().justify_center().text_color(t.dim).cursor_pointer().role("button").accessibility_label("Not now").tooltip("Not now")
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => app.setShared("bots.nomain", true)).child(svg("mods/workspace-chrome/x.svg").size(12))))
+      .child(h_flex().flex_wrap().gap(7).items_center()
+        .children(host.bots.map((bot) => pill(this.ui, t, `bots-main-${bot.id}`, { mark: avatar(this.ui, t, bot, "idle", 16), label: bot.name, tip: bot.about || `Make ${bot.name} your main bot`, onClick: (_e, cx) => { if (!busy) setMain(host, bot.id, cx); } })))
+        .child(host.button(t, "bots-main-new", host.bots.length ? "A new one" : "Create it", make, { primary: !host.bots.length })))];
+  }
+
   view(t) {
     const { div, h_flex, v_flex } = this.ui, { host } = this;
     const { bot, agent } = this.who(), text = this.job.value().trim(), busy = host.doing.has("job"), waiting = host.needs();
@@ -247,6 +260,7 @@ export class HomePage {
         }))
         .when(Boolean(this.said), (el) => el.child(quiet(this.said?.text ?? ""))))
       .children(strip ? [strip.w_full().max_w(780)] : [])
+      .children(this.main(t))
       .children(waiting.length ? [this.section(t, "Needs you", waiting.length, waiting.map((one) => this.need(t, one)))] : [])
       .children(going.length ? [this.section(t, "Under way", going.length, [v_flex().children(going)])] : [])
       .children(next.length ? [this.section(t, "Next", 0, [h_flex().gap(8).flex_wrap().children(next.map((one) => h_flex().id(`bots-next-${one.id}`).flex_none().max_w(360).h(34).px(11).gap(9).items_center().rounded(10).bg(t.surface)

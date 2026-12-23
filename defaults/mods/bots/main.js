@@ -18,9 +18,10 @@ import { AUTONOMY, AboutPage, PanelTabs, WORDS, autonomy } from "./about.js";
 import { AutomationsPage } from "./automations.js";
 import { ChannelsPage, lineColor, lineWord, outgoing } from "./channels.js";
 import { client, places } from "./client.js";
+import { jobStrip, mainBot } from "./coding.js";
 import { Head } from "./head.js";
 import { HomePage, needs } from "./home.js";
-import { avatar, brief, desk, pill } from "./look.js";
+import { avatar, brief, desk, pill, toggle } from "./look.js";
 import { MemoryPage } from "./memory.js";
 import { RoutinesPage, notification } from "./routines.js";
 import { SideList } from "./side.js";
@@ -38,7 +39,7 @@ const APP = { home, terminals, agents, panes, spaces, focused, run, settings, wi
 // The default layout has the terminals and this mod's pages in one stack.
 const STACK = "center", HOME = "home";
 const START = { kind: "page", id: "home", t: 0 };
-const BLANK = { harness: "claude", members: [], host: null, folder: null, autonomy: "ask" };
+const BLANK = { harness: "claude", members: [], host: null, folder: null, autonomy: "ask", main: false };
 const PAGES = { home: ["Home", "mods/bots/home.svg"], automations: ["Automations", "mods/workspace-chrome/clock.svg"] };
 const keyOf = (at) => `${at.kind}:${at.id}`;
 const SLACK = 16; // the padding under the last line, which showing it leaves out
@@ -79,6 +80,7 @@ export default class Bots extends View {
     this.waiting = []; // what only the person can decide
     this.settings = null;
     this.autostart = null;
+    this.agents = []; // the programs this window knows, installed or not
     this.tasks = []; // subagents under way, of every bot
     this.channels = { connections: [], waiting: [] };
     this.take();
@@ -205,7 +207,7 @@ export default class Bots extends View {
     if (this.part === "panel" && at.kind === "bot") this.beside(cx);
     if (this.pages) {
       if (at.kind !== "page") this.show({ kind: at.kind, id: at.id }, cx);
-      else if (at.id === "new-bot" || at.id === "new-room") this.openForm(at.id.slice(4), cx);
+      else if (at.id === "new-bot" || at.id === "new-room") this.openForm(at.id.slice(4), cx, at.main);
       else if (at.id === "channels") this.showChannels(cx);
       else {
         this.select(null);
@@ -263,7 +265,7 @@ export default class Bots extends View {
   }
 
   async look() {
-    await this.store.look(this.botd);
+    await this.store.look(this.botd, knownAgents);
     this.take();
     // The daemon tells the first window that asks, and the system when none does.
     if (this.daemon.state === "online") for (const notice of (await this.botd(["routine", "notices"]).catch(() => ({}))).notices ?? []) notify(notification(notice));
@@ -280,9 +282,11 @@ export default class Bots extends View {
 
   /** What the last look found, by this copy or another one. */
   take() {
-    const { version, daemon, bots, rooms, routines, tasks, connections, outgoing, waiting, problems, settings, autostart } = this.store;
+    const { version, daemon, rooms, routines, tasks, connections, outgoing, waiting, problems, settings, autostart, agents } = this.store;
     this.taken = version;
-    Object.assign(this, { daemon, bots, rooms, routines, tasks, waiting, problems, settings, autostart, channels: { connections, waiting: outgoing } });
+    // Everywhere the one the person talks to first comes first.
+    const bots = [...this.store.bots].sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)));
+    Object.assign(this, { daemon, bots, rooms, routines, tasks, waiting, problems, settings, autostart, agents, channels: { connections, waiting: outgoing } });
     if (!["online", "offline"].includes(daemon.state)) return;
     if (this.selected && !this.item(this.selected)) this.part === "page" ? setShared("bots.at", { ...START, t: Date.now() }) : this.select(null);
     if (!this.selected) this.besideOf = null;
@@ -541,19 +545,21 @@ export default class Bots extends View {
     this.turn(new ChannelsPage(this, UI), cx);
   }
 
-  openForm(kind, cx) {
+  /** The first bot is the main one unless the person says otherwise. */
+  openForm(kind, cx, main = !this.bots.length) {
     if (kind === "channel") return this.showChannels(cx);
     this.select(null);
     this.form = kind;
     this.page = null;
     for (const input of [this.newId, this.newName, this.newAbout, this.newModel]) input.set_value("");
-    this.draft = { ...BLANK };
+    this.draft = { ...BLANK, main: kind === "bot" && Boolean(main) };
+    if (this.draft.main && !this.bots.some((bot) => bot.id === "assistant")) this.newId.set_value("assistant");
     this.newId.focus();
     cx.notify();
   }
 
   create(cx) {
-    const kind = this.form, id = this.newId.value().trim(), { harness, members, host, folder, autonomy } = this.draft;
+    const kind = this.form, id = this.newId.value().trim(), { harness, members, host, folder, autonomy, main } = this.draft;
     if (!kind || !ID.test(id)) return;
     const [name, about, model] = [this.newName, this.newAbout, this.newModel].map((input) => input.value().trim());
     this.act(cx, "create", async (cx) => {
@@ -562,6 +568,10 @@ export default class Bots extends View {
       if (kind === "bot") {
         await this.botd(["bot", "create", id, "--harness", harness, ...(model ? ["--model", model] : []), ...named, ...(about ? [`--about=${about}`] : []),
           ...(folder ? ["--cwd", folder] : []), ...(autonomy !== "ask" ? ["--autonomy", autonomy] : [])]);
+        if (main) {
+          await this.botd(["settings", "set", "primary", id]);
+          setShared("bots.who", { bot: id });
+        }
       } else await this.botd(["room", "create", id, ...named, ...members.flatMap((bot) => ["--member", bot]), ...(host ? ["--default-host", host] : [])]);
       await this.overview();
       this.rouse(cx);
@@ -672,6 +682,7 @@ export default class Bots extends View {
     return this.row(t, { kind: "bot", id: bot.id }, bot.name, this.dot(t, word),
       h_flex().gap(5).items_center().overflow_hidden()
         .child(div().flex_none().text_size(11).text_color(word === "blocked" ? t.blocked : t.dim).child(WORDS[word]))
+        .when(Boolean(bot.primary), (el) => el.child(this.badge(t, "main", t.accent)))
         .child(this.badge(t, [bot.harness, bot.model].filter(Boolean).join(" · ")))
         .when(waiting > 0, (el) => el.child(this.badge(t, `${waiting} queued`, t.working)))
         .when((bot.pending_changes ?? 0) + (bot.proposed_routines ?? 0) > 0, (el) => el.child(this.badge(t, "to review", t.accent))));
@@ -778,9 +789,10 @@ export default class Bots extends View {
         .child(`${STATES[m.state] ?? m.state}${m.error && m.state !== "delivered" ? `: ${m.error}` : ""}`));
     const detail = m.steps.map((s) => div().pl(16).text_size(11).text_color(t.dim)
       .child(`${clock(s.at)}  ${STEPS[s.event] ?? s.event}${s.error ? `: ${s.error}` : ""}`));
+    const between = { question: m.outgoing ? `asks @${m.to}` : "asks", answer: `answers: ${m.title}` }[m.kind];
     return this.bubble(t, m.id, {
-      from: m.from, who: { task: "Subagent", routine: "Routine", channel: m.from }[m.kind], at: m.at, text: m.text,
-      note: m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : m.kind === "channel" ? `from outside, in ${m.title}` : m.title ?? "",
+      from: m.from, who: { task: m.coding ? "Coding agent" : "Subagent", routine: "Routine", channel: m.from }[m.kind], at: m.at, text: m.text,
+      note: between ?? (m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : m.kind === "channel" ? `from outside, in ${m.title}` : m.title ?? ""),
       // What became of a message it wrote is in the other bot's log.
       foot: m.outgoing ? [] : [state, ...(open ? detail : [])],
     });
@@ -917,6 +929,8 @@ export default class Bots extends View {
       .children(isRoom ? [] : this.peeked(t))
       .when(waiting.length > 0, (el) => el.child(v_flex().id("bots-outgoing").flex_none().max_h(260).overflow_y_scroll().px(12).pb(8).gap(8).children(waiting.map((out) => outgoing(this, UI, t, out)))))
       .when(!isRoom && this.status(at.id) === "blocked", (el) => el.child(this.approval(t, item)))
+      // The dialog has them below their bot in its list.
+      .children(isRoom || !this.part ? [] : jobStrip(this, UI, t, item, taskColor, TASK_WORDS))
       .child(this.noticeView(t))
       .child(this.composerView(t, room));
   }
@@ -926,7 +940,8 @@ export default class Bots extends View {
     return v_flex().flex_none().w_full().max_w(420).items_center().gap(10).pt(80)
       .child(avatar(UI, t, bot, this.status(bot.id), 72, t.background))
       .child(div().text_size(17).font_semibold().text_color(t.foreground).child(bot.name))
-      .child(div().text_center().text_size(12.5).text_color(t.dim).child(bot.about || "Write to it below. It works in a terminal of its own, also while this window is closed."));
+      .child(div().text_center().text_size(12.5).text_color(t.dim).child(bot.about || (bot.primary ? "Your main bot. It answers what it can, asks your other bots, and hands coding work to the agent you chose."
+        : "Write to it below. It works in a terminal of its own, also while this window is closed.")));
   }
 
   noticeView(t) {
@@ -975,7 +990,11 @@ export default class Bots extends View {
           }) })))
           .child(label("How far it goes before it asks you"))
           .child(h_flex().flex_wrap().gap(6).children(Object.entries(AUTONOMY).map(([key, [name]]) => this.chip(t, `bots-new-${key}`, name, choose(() => { draft.autonomy = key; }), draft.autonomy === key))))
-          .child(div().text_size(11.5).text_color(alone ? t.blocked : t.dim).child(alone ? "Choose where it works first: that is what it may change." : AUTONOMY[draft.autonomy][1])))
+          .child(div().text_size(11.5).text_color(alone ? t.blocked : t.dim).child(alone ? "Choose where it works first: that is what it may change." : AUTONOMY[draft.autonomy][1]))
+          .child(h_flex().pt(10).gap(10).items_center()
+            .child(toggle(UI, t, "bots-new-main", draft.main, "Main bot", choose(() => { draft.main = !draft.main; })))
+            .child(v_flex().flex_1().min_w(0).child(div().text_size(12.5).text_color(t.foreground).child("Main bot"))
+              .child(div().text_size(11.5).text_color(t.dim).child(`The one you talk to first. It knows the others and passes work on.${draft.main && mainBot(this) ? ` Now that is ${mainBot(this).name}.` : ""}`)))))
         .when(!bot, (el) => el
           .child(label(this.bots.length ? "Members" : "Members: make a bot first, or add them later"))
           .child(h_flex().flex_wrap().gap(6).children(this.bots.map(member)))

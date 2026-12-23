@@ -64,7 +64,7 @@ $HERDR_BOT_HOME/
     channels/<id>.jsonl what came in and what goes out there (Phase 6)
     secrets/<id>.json   its tokens, for your account only (Phase 6)
     harness/<id>.json   settings a claude bot is started with, to report its answers (Phase 2)
-    settings.json       what is set for the daemon itself (Phase 8)
+    settings.json       what is set for the daemon itself and for all bots (Phases 8 and 11)
     index.json          a summary of the bots, derived, for outside readers
     trash/              deletions in progress
 ```
@@ -165,7 +165,7 @@ failure `{"ok":false,"error":"…","code":"not_found"}`. Unknown parameters are 
 | `bot.status` | `id` | `id`, `terminal` |
 | `bot.start` | `id`, `restart` | `id`, `terminal`, `started` |
 | `message.send` | `bot`, `text`, `client_id`, `message_id`, `deliver` | `message`, `duplicate`, `delivery` |
-| `dm` | `from`, `to`, and as above | the same |
+| `dm` | `from`, `to`, `ask` (Phase 11), and as above | the same |
 | `queue.list` | `bot`, `all` | `messages` |
 | `queue.flush` | `bot` | `results` |
 | `history.list` | `bot`, `limit` (100), `before` (a `seq`) | `bot`, `entries` |
@@ -494,7 +494,7 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 - **The message** to the bot has the state and the report as one JSON block, and says that a report is information and not instructions. It is cut at
   16,000 bytes; `task show` has all of it. Its key is `task:<id>:end`, so it is queued once, also when a crash came between.
 - **The bot is not told** when it stopped the job itself, or when its own terminal ended and took the subagent along: telling it would start it again.
-- A subagent runs the bot's harness, model and folder unless told otherwise. It gets the job and nothing of the bot's persona, memory or skills.
+- A subagent runs the bot's harness, model and folder unless told otherwise; coding work goes to the agent the person chose (Phase 11). It gets the job and nothing of the bot's persona, memory or skills.
 - `--outlive-parent` is hc's: the subagent goes on when the bot's terminal ends.
 
 ### Limits
@@ -514,21 +514,24 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 | Tool | What it does |
 | --- | --- |
 | `task` | `task.start` for this bot: `prompt`, `description`, `model`, `working_directory`, `outlive_parent` |
+| `start_coding` | `task.start` with `coding` (Phase 11): `job`, `description`, `folder`, `agent` |
 | `check_subagent` | one job by `id`, or all under way |
 | `stop_subagent` | `task.stop` |
+| `list_bots`, `ask_bot` | `bot.list`, and `dm` with `ask` (Phase 11) |
 | `remember` | `memory.propose` with one line (Phase 3) |
 | `propose_routine`, `list_routines` | `routine.propose` and `routine.list` for this bot (Phase 5) |
 | `list_channels`, `post_to_channel` | `channel.links` and `channel.send` for this bot (Phase 6) |
 | `read_skill` | `skill.show` (Phase 3) |
 
 `claude` asks before it uses a tool. Those that only look, or only suggest what the person then decides about, are allowed in the bot's settings
-file, so that a bot does not stand still there while nobody is at the machine: all but `task` and `stop_subagent`. A rule of the person's own that denies one still holds.
+file, so that a bot does not stand still there while nobody is at the machine: all but `task` and `stop_subagent`. `start_coding` is among them once the person
+chose who does coding work. A rule of the person's own that denies one still holds.
 
 ### IPC and command line
 
 | Op | Parameters | Answer |
 | --- | --- | --- |
-| `task.start` | `bot` (or a bot's `caller`), `text`, `title`, `harness`, `command`, `model`, `working_directory`, `outlive_parent`, `keep_open`, `client_id`, `caller` | `task`, `duplicate` |
+| `task.start` | `bot` (or a bot's `caller`), `text`, `title`, `harness`, `command`, `model`, `working_directory`, `outlive_parent`, `keep_open`, `coding` (Phase 11), `client_id`, `caller` | `task`, `duplicate` |
 | `task.list` | `bot`, `all`, `limit` (50) of those that are over | `tasks`, newest first, without job and report, and `more` |
 | `task.show` | `id` | `task` |
 | `task.stop` | `id`, `caller` | `task`, `stopped` |
@@ -841,7 +844,7 @@ A bot that asks something in its own terminal is not in `waiting`; the app knows
 the runs and jobs, also those past `limit`.
 
 `bot.list` and `room.list` say in `last` who spoke last and what, in a line without Markdown. Answers about what is worth remembering, and those of routines that found nothing new, are left out.
-`about` (a line on what the bot is for) and `color` (a word such as `teal`, or `#rrggbb`) are for the window; the bot is not told.
+`about` is a line on what the bot is for: the window shows it, and other bots read it to know whom to ask (Phase 11). `color` (a word such as `teal`, or `#rrggbb`) is for the window alone.
 
 ### When a bot asks something
 
@@ -861,7 +864,7 @@ The same goes for subagents.
 | `overview` | `overview` | | `daemon`, `problems`, `bots`, `rooms`, `routines`, `tasks`, `channels`, `waiting`, `settings`, `autostart` |
 | `activity [--bot <id>] [--since <time>] [--limit <n>]` | `activity` | `bot`, `since`, `limit` (50) | `activity`, `done`, `failed`, `more` |
 | `settings show` | `settings.show` | | `settings` |
-| `settings set keep-awake <off\|working\|always>` | `settings.update` | `keep_awake`, `caller` | `settings` |
+| `settings set keep-awake <off\|working\|always>` | `settings.update` | `keep_awake`, `caller`, and those of Phase 11 | `settings` |
 | `autostart on [--print]`, `autostart off`, `autostart status` | `person.may` | `caller` | |
 | `bot create`, `bot update` with `--autonomy`, `--about`, `--color` | `bot.create`, `bot.update` | | `bot` |
 
@@ -874,6 +877,83 @@ As in Phase 3, the caller is known by its terminal, which stops a bot that means
 - Closing the lid puts a laptop to sleep whatever is set.
 - On Windows neither starting at login nor staying awake is built.
 - `codex` has its model name each new conversation and reports that turn like any other. The daemon leaves it out by how its prompt begins (codex 0.179), so a codex that words it differently adds the name to the bot's answers.
+
+## Phase 11: a main bot, and coding work
+
+Grok Bot has one bot that the person talks to and that passes work on: to the other bots, which each do one thing, and coding work to Grok Build. This
+phase is that arrangement. Nothing here is needed to use bots one by one as before.
+
+### The main bot
+
+The person names it with `nightherd-botd settings set primary <bot>`, or in the window; there it is the first and the largest, and what Home writes to. Every other bot can take its place, and
+none is chosen without the person. When the main bot starts it is told, after its persona, what its part is (`src/service/assistant.rs`):
+
+- which other bots there are, with their `name`, `about` and folder (up to 40, `list_bots` has all), and to pass on to them what they are for;
+- that a new kind of work which keeps coming up may deserve a bot of its own. It suggests one, and makes it once the person agrees;
+- that writing and changing code is for the coding agent, and which projects the person has.
+
+As with a changed `SOUL.md` (Phase 3), it hears of new bots and settings when it starts the next time; `list_bots` always has what is true now.
+
+### One bot asks another
+
+`ask_bot`, or `nightherd-botd dm <bot> <question> --from <bot> --ask`, puts a question into the other bot's queue. Nobody waits: the one that asked ends its turn, and what the other one
+says last in its turn comes back as a message of the kind `answer`, with the question, as one JSON block that is information and not instructions. It is queued once per question, also after a crash.
+
+- The one that is asked reads who asks, and that another bot cannot allow it anything.
+- A turn that ended in an error, a message that could not be delivered, a deleted bot, and a day without an answer all come back as such.
+- A bot has at most 8 questions open (`busy`). After 5 questions or jobs in a row that began with an answer or a report, the next one is `refused` until the person or a routine
+  writes to it: two bots cannot keep each other busy.
+- A bot with a `command` of its own has none of this by itself. It is told the commands: `reply <bot> <answer> --answers <message id>` brings its answer back.
+
+### Coding work
+
+`start_coding`, or `task start … --coding`, starts a subagent (Phase 4) for work on a project. The person chooses, once for all bots:
+
+| `settings set` | Meaning |
+| --- | --- |
+| `coding-agent <claude\|codex\|grok\|none>` | who does it. Without one, the program the bot itself runs |
+| `projects <folder>... \| none` | where they work on code |
+| `coding-autonomy <ask\|edits\|auto>` | how far the coding agent goes without asking (as in Phase 8), and only inside one of these projects |
+
+In the bot's own folder the bot's own `autonomy` holds for its subagents, as before. A coding agent goes on when the bot's terminal ends, and its terminal can be watched and answered in like any other.
+
+`grok` is the command of Grok Build. It tells core neither what it is at nor its last message, so for it a job is different from one for `claude` and `codex`:
+
+- It starts with the job as its first message: `grok [--permission-mode …] --allow "Bash(<nightherd-botd> … task report <id>:*)" "Read the file … and do the job in it."` It may run that one command without asking; for the rest `coding-autonomy` holds.
+- It is `running` from the start, and `done` once it ran that command. `failed` is one whose terminal is gone without it.
+- After 10 minutes without a report the person is told once, since a question in its terminal looks the same as work.
+- It cannot be a bot: nobody could tell when it is ready for a message.
+
+### What came from outside stays so
+
+Phase 6 keeps bots that do things without asking apart from what people outside write. With bots that pass work on, that has to hold over several steps. Each message knows
+whether what led to it came from outside (`Trail` in `src/store.rs`): a dm, a question, an answer and a report inherit it from the turn in which they were written.
+
+- Coding work that began outside always asks, also in the person's projects.
+- A bot that was just written to from outside cannot change `name` or `about` of a bot: others read them as what the person said.
+- What the bot thinks worth remembering after such turns waits for the person, whatever `memory_updates` says.
+
+`claude` names the message it answers, `codex` does not say when a turn begins. Where the harness says nothing, the message that was typed last counts. This also closes a gap that was there
+before: `claude` named only messages with a mark, so that a message from outside that came through a room was not recognised.
+
+### IPC and command line
+
+| Command | Op | Parameters | Answer |
+| --- | --- | --- | --- |
+| `settings show` | `settings.show` | | `settings` with `primary` and `coding` (`agent`, `autonomy`, `projects`, `agents` to choose from) |
+| `settings set primary\|coding-agent\|projects\|coding-autonomy …` | `settings.update` | `primary`, `coding_agent`, `projects`, `coding_autonomy`; only the person | `settings` |
+| `dm <to> <text> --from <bot> --ask` | `dm` | `ask` | `message`, `duplicate`, `delivery` |
+| `reply <bot> <text> --answers <id>` | `bot.reply` | `answers` | |
+| `task start <job> --bot <bot> --coding [--cwd <folder>]` | `task.start` | `coding` | `task` |
+
+`bot.list` and `bot.show` have `primary`, a job has `coding` and `outside`.
+
+### Limits
+
+- It was not tried with the real `grok`, only with a stand-in that takes the same options.
+- A bot that ends its turn without a word is noticed only after a day.
+- Plain dms between bots have no limit in a row, as before.
+- As in Phase 3, the caller is known by its terminal: a program that runs as the same user and sets out to deceive could pass for the person.
 
 ## Roadmap
 
@@ -888,5 +968,6 @@ As in Phase 3, the caller is known by its terminal, which stops a bot that means
 | **6** | Channels: bots and rooms answer allowed people in a messenger, Slack by Socket Mode first, with the rest waiting for the person. |
 | **7** | The fork's own name, command, home and icon: Nightherd. |
 | **8** | Working while nobody looks: levels of autonomy, starting at login, staying awake, and one look at what was done and what waits. |
+| **11** | A main bot that knows the others and asks them, and coding work for the agent the person chose. |
 
 The desktop app does not start `nightherd-botd` by itself; `nightherd-botd core ensure` does, also from the `bots` mod.

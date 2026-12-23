@@ -2,6 +2,7 @@
 // said last. `host` is the Bots view, `ui` is what gpui gives.
 
 import { WORDS } from "./about.js";
+import { worker } from "./coding.js";
 import { ago, avatar } from "./look.js";
 import { unread } from "./transcript.js";
 
@@ -54,10 +55,10 @@ export class SideList {
   }
 
   mark(t, row) {
-    const { div, h_flex } = this.ui, { kind, one } = row, on = this.on(row);
-    return h_flex().id(`bots-side-${kind}-${one.id}`).relative().w(34).h(32).rounded(8).items_center().justify_center().cursor_pointer().tooltip(one.name)
+    const { div, h_flex } = this.ui, { kind, one } = row, on = this.on(row), main = Boolean(one.primary);
+    return h_flex().id(`bots-side-${kind}-${one.id}`).relative().w(main ? 40 : 34).h(main ? 40 : 32).rounded(8).items_center().justify_center().cursor_pointer().tooltip(one.name)
       .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => this.host.go({ kind, id: one.id }, cx)).child(this.face(t, row, 22))
+      .on_click((_e, cx) => this.host.go({ kind, id: one.id }, cx)).child(this.face(t, row, main ? 30 : 22))
       .when(this.fresh(row) > 0, (el) => el.child(div().absolute().top(2).right(2).size(7).rounded(4).bg(t.accent)));
   }
 
@@ -67,21 +68,23 @@ export class SideList {
     if (word === "blocked") return ["Needs you in its terminal", t.blocked];
     const job = kind === "bot" ? this.host.tasks.find((task) => task.bot === one.id) : null;
     if (word === "working") return [job ? `Working · ${job.title}` : "Working…", t.muted];
-    if (last?.text) return [`${last.from === "user" ? "You: " : kind === "room" ? `@${last.from}: ` : ""}${last.text}`, t.dim];
+    // It waits for what it handed over.
+    if (job) return [`${worker(this.host, job)} · ${job.title}`, job.state === "blocked" ? t.blocked : t.muted];
+    if (last?.text) return [`${last.from === "user" ? "You: " : kind === "room" || last.from !== one.id ? `@${last.from}: ` : ""}${last.text}`, t.dim];
     return [kind === "room" ? one.members.map((id) => `@${id}`).join(", ") || "Nobody yet" : one.about || WORDS[word], t.dim];
   }
 
   row(t, row) {
     const { div, h_flex, v_flex } = this.ui, { host } = this, { kind, one } = row;
     const on = this.on(row), fresh = this.fresh(row), [text, color] = this.line(t, row);
-    const review = (one.pending_changes ?? 0) + (one.proposed_routines ?? 0);
-    return h_flex().id(`bots-side-${kind}-${one.id}`).flex_none().h(46).px(8).gap(10).items_center().rounded(8).cursor_pointer()
+    const review = (one.pending_changes ?? 0) + (one.proposed_routines ?? 0), main = Boolean(one.primary);
+    return h_flex().id(`bots-side-${kind}-${one.id}`).flex_none().h(main ? 64 : 46).when(main, (el) => el.mb(6)).px(8).gap(main ? 12 : 10).items_center().rounded(main ? 12 : 8).cursor_pointer()
       .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click((_e, cx) => host.go({ kind, id: one.id }, cx))
-      .child(this.face(t, row, 28))
-      .child(v_flex().flex_1().min_w(0).gap(1)
+      .child(this.face(t, row, main ? 44 : 28))
+      .child(v_flex().flex_1().min_w(0).gap(main ? 2 : 1).when(main, (el) => el.text_size(14))
         .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_color(on || fresh ? t.foreground : t.muted).when(fresh > 0, (el) => el.font_semibold()).child(one.name))
+          .child(div().flex_1().min_w(0).truncate().text_color(on || fresh || main ? t.foreground : t.muted).when(fresh > 0 || main, (el) => el.font_semibold()).child(one.name))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(one.last?.at))))
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(color).child(text))
