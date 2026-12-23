@@ -4,6 +4,7 @@ import * as about from "../defaults/mods/bots/about.js";
 import * as automations from "../defaults/mods/bots/automations.js";
 import * as channels from "../defaults/mods/bots/channels.js";
 import * as clientModule from "../defaults/mods/bots/client.js";
+import * as coding from "../defaults/mods/bots/coding.js";
 import * as diffModule from "../defaults/mods/bots/diff.js";
 import * as head from "../defaults/mods/bots/head.js";
 import * as homeModule from "../defaults/mods/bots/home.js";
@@ -17,7 +18,7 @@ import * as transcript from "../defaults/mods/bots/transcript.js";
 
 const { clock, complete, fromChannel, fromRoom, hints, items, notices, segments, squeeze, typing, unread } = transcript as any;
 const { client, places } = clientModule as any;
-const files: Record<string, any> = { about, automations, channels, client: clientModule, head, home: homeModule, look, memory, routines, side, store, subagents, transcript };
+const files: Record<string, any> = { about, automations, channels, client: clientModule, coding, head, home: homeModule, look, memory, routines, side, store, subagents, transcript };
 const main = await readFile(new URL("../defaults/mods/bots/main.js", import.meta.url), "utf8");
 // What the view takes from the mod's other files. What the app gives it is stood in for below.
 const own = Object.fromEntries([...main.matchAll(/^import \{ (.*) \} from "\.\/(.*)\.js";$/gm)]
@@ -87,7 +88,7 @@ async function open(options: Options = {}) {
   const calls: string[][] = [], effects: any[] = [], tasks: Promise<unknown>[] = [], timers: Function[] = [];
   // The one look, made of the lists, so that a test names only what it is about.
   answers.overview ??= async () => {
-    const said: any = { settings: { keep_awake: "working", keep_awake_supported: true }, autostart: { supported: true, enabled: false }, problems: [], waiting: [], ...options.answers?.looked };
+    const said: any = { settings: { keep_awake: "working", keep_awake_supported: true, primary: null, coding: { autonomy: "ask", projects: [], agents: ["claude", "codex", "grok"] } }, autostart: { supported: true, enabled: false }, problems: [], waiting: [], ...options.answers?.looked };
     for (const [list, key, name] of [["bot list", "bots", "bots"], ["room list", "rooms", "rooms"], ["routine list", "routines", "routines"], ["task list", "tasks", "tasks"], ["channel list", "connections", "channels"]]) {
       const answer = typeof answers[list] === "function" ? await answers[list](list.split(" ")) : answers[list];
       if (answer.code) return answer;
@@ -1100,4 +1101,103 @@ test("a new bot gets a folder before it works on its own", async () => {
   await s.click("bots-new-folder");
   await s.click("bots-create");
   expect(s.calls).toContainEqual(["bot", "create", "cy", "--harness", "claude", "--about=--tests", "--cwd", "/home/me/app", "--autonomy", "edits"]);
+});
+
+const grok = { key: "grok", name: "Grok", icon: "g.svg", run: ["grok"], installed: true };
+/** Settings with a main bot and a coding agent, as the overview has them. */
+const chose = (more: object = {}) => ({ settings: { keep_awake: "off", keep_awake_supported: true, primary: "bob", coding: { agent: "grok", autonomy: "edits", projects: ["/home/me/app"], agents: ["claude", "codex", "grok"], ...more } } });
+const withMain = { "bot list": ok({ bots: [ada, { ...bob, primary: true }] }), looked: chose() };
+
+test("the main bot comes first, and one is asked for until there is one", async () => {
+  const s = await open({ props: { part: "side" }, layout: frame(), answers: withMain });
+  expect(s.view.bots.map((bot: any) => bot.id)).toEqual(["bob", "ada"]);
+  const home = await open({ answers: { settings: ok({}) } });
+  expect(textOf(find(home.draw(), "bots-main"))).toContain("Choose your main bot");
+  await home.click("bots-main-bob");
+  expect(home.calls).toContainEqual(["settings", "set", "primary", "bob"]);
+  expect(home.data.get("bots.who")).toEqual({ bot: "bob" });
+  await home.click("bots-main-later");
+  expect(find(home.draw(), "bots-main")).toBeNull();
+  expect(find((await open({ answers: withMain })).draw(), "bots-main")).toBeNull();
+});
+
+test("the first bot becomes the main one unless the person says otherwise", async () => {
+  const answers = { "bot list": ok({ bots: [] }), "room list": ok({ rooms: [] }), "bot create": ok({ bot: {} }), settings: ok({}) };
+  const s = await open({ answers });
+  await s.click("bots-main-new");
+  expect(s.view.newId.value()).toBe("assistant");
+  s.answers["bot list"] = ok({ bots: [{ ...bob, id: "assistant" }] });
+  await s.click("bots-create");
+  expect(s.calls.filter(([word]) => word !== "status" && word !== "overview" && word !== "history").slice(-3)).toEqual([["bot", "create", "assistant", "--harness", "claude"], ["settings", "set", "primary", "assistant"], ["routine", "notices"]]);
+  const not = await open({ answers });
+  await not.click("bots-new-bot");
+  await not.click("bots-new-main");
+  await not.click("bots-create");
+  expect(not.calls.some(([word]) => word === "settings")).toBe(false);
+  // With bots there already it is for the person to say.
+  const later = await open();
+  await later.click("bots-new-bot");
+  expect(later.view.newId.value()).toBe("");
+  expect(later.view.draft.main).toBe(false);
+});
+
+test("what bots ask each other reads as questions and answers", async () => {
+  const text = `[herdr answer] @bob answered.\n\`\`\`json\n${JSON.stringify({ bot: "bob", asked: "Green?", answer: "All **green**.", error: null }, null, 2)}\n\`\`\``;
+  const { fromAnswer } = transcript as any;
+  expect(fromAnswer({ kind: "answer", text })).toEqual({ title: "Green?", text: "All **green**." });
+  expect(fromAnswer({ kind: "answer", text: text.replace('"All **green**."', "null").replace('"error": null', '"error": "gone"') }).text).toBe("**No answer**: gone");
+  expect(fromAnswer({ kind: "answer", text: "odd" })).toEqual({ title: "", text: "odd" });
+  expect(fromAnswer({ kind: "dm", text })).toBeNull();
+  const entry = (id: string, more: object) => ({ event: "queued", at: "2026-01-01T00:00:00Z", message: { message_id: id, bot: "ada", kind: "dm", state: "queued", ...more } });
+  const entries = [entry("m1", { bot: "bob", from: "ada", kind: "question", text: "Green?" }), entry("m2", { from: "bob", kind: "answer", text }), entry("m3", { from: "bob", kind: "question", text: "Who is on call?" })];
+  entries[0].event = "sent";
+  const s = await open({ props: { bot: "ada" }, answers: { history: ok({ entries }) } });
+  expect(textOf(find(s.draw(), "bots-msg-out-m1"))).toMatch(/^@ada asks @bob .*Green\?$/);
+  expect(textOf(find(s.draw(), "bots-msg-in-m2"))).toMatch(/^@bob answers: Green\? .*All \*\*green\*\*\. Queued$/);
+  expect(textOf(find(s.draw(), "bots-msg-in-m3"))).toMatch(/^@bob asks .*Who is on call\? Queued$/);
+});
+
+test("coding work names who does it, and is started in a project", async () => {
+  const task = { id: "s-7", bot: "ada", title: "Fix the login", state: "blocked", coding: true, harness: "grok" };
+  const answers = { "task list": ok({ tasks: [task] }), "task start": ok({}), looked: chose() };
+  const terminals = [{ address: "t9", state: "live", status: null, labels: { "herdr.task": "s-7" } }];
+  const list = await open({ props: { part: "side" }, layout: frame(), programs: [grok], answers });
+  expect(textOf(find(list.draw(), "bots-side-bot-ada"))).toContain("Grok · Fix the login");
+  const chat = await open({ props: { part: "page" }, layout: frame(), data: at("bot", "ada"), programs: [grok], answers, terminals });
+  expect(textOf(find(chat.draw(), "bots-job-s-7"))).toBe("Fix the login Grok · needs you Respond");
+  find(chat.draw(), "bots-job-open-s-7").click({}, { ...chat.cx, stop_propagation() {} });
+  expect(chat.effects.at(-1)).toEqual(["terminal.peek", { terminal: "t9" }]);
+
+  const jobs = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada", { "bots.tab": "jobs" }), programs: [grok], answers });
+  jobs.view.page.job.set_value("Fix the signup");
+  await jobs.click("bots-task-coding");
+  await jobs.click("bots-task-start");
+  expect(jobs.calls).toContainEqual(["task", "start", "--bot", "ada", "--coding", "--cwd", "/home/me/app", "Fix the signup"]);
+  // Without a folder there is nothing to start in.
+  const nowhere = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada", { "bots.tab": "jobs" }), answers: { ...answers, looked: chose({ projects: [] }) } });
+  nowhere.view.page.job.set_value("Fix the signup");
+  await nowhere.click("bots-task-coding");
+  expect(find(nowhere.draw(), "bots-task-start").click).toBeUndefined();
+});
+
+test("who does coding work, how far and where is chosen beside the main bot", async () => {
+  const s = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "bob"), programs: [grok], folder: "/home/me/site", answers: { ...withMain, settings: ok({}) } });
+  expect(textOf(find(s.draw(), "bots-coding-who-about"))).toBe("Grok");
+  await s.click("bots-coding-who-about");
+  await s.click("bots-coding-who-about-codex");
+  await s.click("bots-coding-far-about");
+  await s.click("bots-coding-far-about-auto");
+  await s.click("bots-coding-add-about");
+  await s.click("bots-coding-drop-about-0");
+  await s.click("bots-about-main");
+  expect(s.calls.filter((c) => c[0] === "settings")).toEqual([
+    ["settings", "set", "coding-agent", "codex"], ["settings", "set", "coding-autonomy", "auto"], ["settings", "set", "projects", "/home/me/app", "/home/me/site"], ["settings", "set", "projects", "none"], ["settings", "set", "primary", "none"],
+  ]);
+  // Only the main bot has them: they are the same for all.
+  expect(find((await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada"), answers: withMain })).draw(), "bots-coding-who-about")).toBeNull();
+});
+
+test("a daemon that knows nothing of coding work has to start again", async () => {
+  const s = await open({ answers: { looked: { settings: { keep_awake: "off", keep_awake_supported: true } }, "core ensure": ok({}) } });
+  expect(s.text()).toContain("The daemon is from before the last update");
 });
