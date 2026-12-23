@@ -183,9 +183,26 @@ the highlighted line shows where it will land.
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. The default is `main` ("Nightherd"). Its active tab joins
-the terminal surface, with Files and Changes beside the panes when open.
-`sheet-side` groups spaces by machine and shows agents and their helpers.
+shown one's name. The default is `main` ("Nightherd"). It has two views in
+one stack, `center`. A button at the lower left of each leads to the other
+one, and so does `mod.open {"name": "bots"}`:
+
+- `home` is for the bots: who there is, the chosen chat (or the overview, the
+  automations and the channels), and beside a chat what the bot does, its
+  memory and its folder's changes and files. The `bots` mod draws all of it,
+  a part of it in each block.
+- `work` is for the terminals: spaces, agents and tabs, with Files and
+  Changes beside the panes when open. What bots do there is listed over the
+  spaces. A terminal of theirs that has no tab shows in place of the tabs
+  (`bot-work` in the stack `work-view`), and gives way to the job's report
+  when it closes.
+
+From a chat the button leads to the terminal where that bot's work goes on, or
+where it did some that you have not looked at; without any, the terminals
+are as you left them. The sidebars of the two views, `bots-sidebar` and
+`sidebar`, keep the same width and hide together.
+
+In `work`, `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. The welcome sets which panels are available in
 shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
@@ -265,7 +282,9 @@ A layout is a tree of nodes. Four types:
   terminals as it arranges them), or `{ "agent": "focused" }`. An agent block
   shows one terminal at full size. It shows the agent chosen by `agent.focus`,
   `agent.select`, `agent.next` or `agent.prev`. Otherwise it shows the focused
-  pane's agent or the first agent in navigation order.
+  pane's agent or the first agent in navigation order. With
+  `{ "agent": "chosen" }` it shows only the chosen one and is empty without
+  one, so that no other agent takes the place, and the keys, of one that ended.
 - `row` / `column`: children side by side / stacked.
 - `stack`: shows one child (`"active": "<child id>"`), with an optional
   `"header"` (a mod that draws tabs, or `"tabs"` for a plain built-in strip).
@@ -473,12 +492,12 @@ layout's look and a block can differ:
   "terminal_padding": [10, 6], "terminal_opacity": 1, ... }
 ```
 
-- `theme`: `graphite`, `ink`, `moss` (dark), `paper` (light), or the name
+- `theme`: `night`, `graphite`, `ink`, `moss` (dark), `paper` (light), or the name
   of a file in `themes/`; or one for each appearance:
   `"theme": { "light": "paper", "dark": "graphite" }` follows the system's
   light or dark mode (or the person's `appearance`). `app.theme {name}`
   sets the half of the name's lightness. A layout without a theme shows
-  settings.json's theme, else graphite or paper. `colors` overrides any theme color by name (see
+  settings.json's theme, else night or paper. `colors` overrides any theme color by name (see
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
   writing hex when a layout should work light and dark.
@@ -1194,20 +1213,21 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   place of the shown pane's), and `bots`
   (bots, `@mention` rooms and what they do by themselves, through the `nightherd-botd` program,
   which has to be installed; see `nightherd-botd --help`).
-  The default layout has its pages behind the terminals, in the stack `center`: `nightherd do bots.home`
-  (what needs you, is under way and was done, and a job to give), `bots.automations`
-  (routines, and whether bots work while nobody looks) and `bots.new` open them, and
-  `layout.select {"stack": "center", "child": "home"}` shows the last one. Beside a chat are the
-  bot's settings, memory, skills and jobs, and the changes and files of its folder.
+  In the default layout they are the view `home`: `nightherd do bots.home` (what needs you, is under
+  way and was done, and a job to give), `bots.automations` (routines, and whether bots work while
+  nobody looks) and `bots.new` open its pages, and `layout.select {"stack": "center", "child": "home"}`
+  shows the last one. Beside a chat are the bot's jobs and routines, its skills, its memory, the changes
+  and files of its folder, and behind the gear how it is set up.
   One bot can be the main one, on top: it knows the others, asks them, and hands coding work to
   Claude Code, Codex or Grok Build in the folders the person chose
-  (`nightherd-botd settings set primary|coding-agent|projects|coding-autonomy`, or beside its chat).
+  (`nightherd-botd settings set primary|coding-agent|projects|coding-autonomy`, or behind that gear).
   Skills come with the app in packs (`everyday`, `grok-build`, `pstack`; `nightherd-botd library list`): the person
   switches them on for a bot in the Library beside its chat (`bot update <bot> --packs`), and for coding work with
   `settings set coding-packs`. A message to a bot that begins with `/<skill>` has it use that one.
   In another layout the palette's Bots and `mod.open {"name": "bots"}` open the
   same as a dialog, or take a block with props `{bot}`, `{room}` or `{page: "home" | "automations"}`.
-  Props `{part: "side" | "head" | "page" | "tabs" | "panel"}` draw one part of it for a layout of your own.
+  `{part}` draws one part of the default layout and relies on its node ids, so
+  to arrange these otherwise, clone that layout.
   The window starts the daemon when there are bots; the switch on Automations stops that.
   Shipped mods are Nightherd's; duplicate with `mod.clone` before editing.
 

@@ -5,46 +5,53 @@
 // Props: { bot }, { room } or { page } ("home", "automations") opens one;
 // { command } names another nightherd-botd. Narrow (a sidebar), the list and
 // what it opens take turns.
-// { part } draws one part of the default layout instead: "side" is the list in
-// the sidebar, "head" the row over the page, "page" what the sidebar chose (the
-// home page, the automations, a chat), "tabs" and "panel" what is beside a chat.
-// The parts are copies of their own that show what shared("bots.at") says. In a
-// layout that has them the dialog leads there.
+// { part } draws one part of the default layout instead. That has two views,
+// and a button at the lower left of each leads to the other one. The bots:
+// "top", "side" and "foot" are their sidebar, "head" the row over the page,
+// "page" what the sidebar chose (a chat, the overview, the automations), "tabs"
+// and "panel" what is beside a chat. The terminals: "crew" is what bots have
+// under way there, "work" the row over a terminal of theirs, "over" what is in
+// its place once it is gone. The parts are copies of their own that show what
+// shared("bots.at") and shared("bots.watch") say. In a layout that has them the
+// dialog leads there.
 
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popup } from "gpui-base";
 import { exec, hc, home, terminals, agents, panes, spaces, focused, run, theme, props, settings, window, checking, openOverlay, closeOverlay, shared, setShared, notify, layout, knownAgents, pickFolder, nextCommand } from "herdr";
-import { AUTONOMY, AboutPage, PanelTabs, WORDS, autonomy } from "./about.js";
+import { AUTONOMY, AboutPage, PanelTabs, RoomPage, SetupPage, WORDS } from "./about.js";
 import { AutomationsPage } from "./automations.js";
-import { ChannelsPage, lineColor, lineWord, outgoing } from "./channels.js";
+import { ChannelsPage, lineColor, lineWord } from "./channels.js";
+import { Chat } from "./chat.js";
 import { client, places } from "./client.js";
-import { jobStrip, mainBot } from "./coding.js";
+import { mainBot } from "./coding.js";
 import { Head } from "./head.js";
 import { HomePage, needs } from "./home.js";
-import { LibraryPage, beginWith, naming, repertoire, slash } from "./library.js";
-import { avatar, brief, desk, pill, toggle } from "./look.js";
+import { LibraryPage, beginWith, chosen, insert, naming, repertoire } from "./library.js";
+import { avatar, brief, card, edge, herd, legible, line, lit, pill, plate, round, toggle, unbreak, under } from "./look.js";
 import { MemoryPage } from "./memory.js";
 import { RoutinesPage, notification } from "./routines.js";
-import { SideList } from "./side.js";
+import { SideFoot, SideList, SideTop } from "./side.js";
 import { everyone, lookout } from "./store.js";
 import { SubagentsPage, taskColor, TASK_WORDS } from "./subagents.js";
-import { clock, complete, hints, items, notices, segments, squeeze, unread } from "./transcript.js";
+import { complete, items, segments, squeeze, unread } from "./transcript.js";
+import { Crew, WorkHead, WorkOver } from "./work.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
 const PAGE = 200;
-const STATES = { queued: "Queued", delivering: "Delivering", delivered: "Delivered", failed: "Failed", cancelled: "Cancelled", blocked: "Not asked", pending: "Pending", lost: "Not queued" };
-const STEPS = { queued: "Queued", sent: "Sent", replied: "Answered", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", revoked: "Stopped while being typed in", recovered: "Queued again after a restart" };
 const UI = { div, svg, image, v_flex, h_flex, Input, InputState, Textarea, TextareaState, TextView, Popup };
 const APP = { home, terminals, agents, panes, spaces, focused, run, settings, window, openOverlay, shared, setShared, layout, knownAgents, pickFolder };
-// The default layout has the terminals and this mod's pages in one stack.
-const STACK = "center", HOME = "home";
+// The default layout has two views in one stack: the bots, and the terminals. In
+// that of the terminals, the person's own tabs and what a bot works in take turns.
+const STACK = "center", HOME = "home", WORK = "work", VIEWS = "work-view", MAIN = "main", CREW = "bot-work";
+const FACES = { top: SideTop, side: SideList, foot: SideFoot, head: Head, tabs: PanelTabs, crew: Crew, work: WorkHead, over: WorkOver };
 const START = { kind: "page", id: "home", t: 0 };
 const BLANK = { harness: "claude", members: [], host: null, folder: null, autonomy: "ask", main: false, packs: ["everyday"] };
-const PAGES = { home: ["Home", "mods/bots/home.svg"], automations: ["Automations", "mods/workspace-chrome/clock.svg"] };
+const PAGES = { home: ["Overview", "mods/bots/home.svg"], automations: ["Automations", "mods/workspace-chrome/clock.svg"] };
 const keyOf = (at) => `${at.kind}:${at.id}`;
 const SLACK = 16; // the padding under the last line, which showing it leaves out
-const WIDE = 780; // no line of a chat is longer, however wide the window is
+/** What a bot did before this window began is no news. */
+const BEGAN = Date.now();
 
 /** Whether this window has seen the daemon run, or started it. One that is gone after that was stopped on purpose. */
 let roused = false;
@@ -95,7 +102,8 @@ export default class Bots extends View {
     this.doing = new Set();
     this.open = new Set(); // unfolded tool calls and delivery steps
     this.drafts = new Map();
-    this.pending = new Map(); // what was sent without an answer yet, to send again under the same key
+    this.outbox = new Map(); // what was said in a chat and is not in its log yet, in the order it was said
+    this.lost = new Map(); // what got no answer, to be the same message when it is sent again
     this.peeking = false;
     this.screen = null;
     this.page = null; // a bot's page that is open instead of its chat
@@ -105,17 +113,24 @@ export default class Bots extends View {
     this.menus = {}; // which list of choices is open over the page
     this.read = 0; // when the open page last loaded what it shows
     this.tab = null; // beside a chat: which of its pages was asked for
-    this.composer = TextareaState.new({ placeholder: "Write a message" });
-    this.composer.set_auto_grow(2, 12);
+    this.composer = TextareaState.new({});
+    this.composer.set_auto_grow(1, 12);
     this.skills = null; // what a message to a bot can begin with: { of, at, all }
     this.composer.on("change", (_e, cx) => {
       if (this.selected) this.drafts.set(keyOf(this.selected), this.composer.value());
       this.learn(cx);
       cx.notify();
     });
-    this.composer.on("submit", (e, cx) => { if (e.secondary) this.submit(cx); });
-    this.newId = InputState.new({ placeholder: "Letters, digits, - and _" });
-    this.newName = InputState.new({ placeholder: "The id" });
+    // Enter sends, and with Shift it breaks the line. While a skill is being named it takes the one that is offered first.
+    this.composer.on("submit", (e, cx) => {
+      if (e.shift) return;
+      unbreak(this.composer);
+      const skill = chosen(this, this.selected?.kind === "bot" ? this.item(this.selected) : null);
+      if (skill) insert(this, skill, cx);
+      else this.send(cx);
+    });
+    this.newId = InputState.new({ placeholder: "From its name" });
+    this.newName = InputState.new({ placeholder: "How you call it" });
     this.newAbout = InputState.new({ placeholder: "Looks after the tests" });
     this.newModel = InputState.new({ placeholder: "The harness's default" });
     for (const input of [this.newId, this.newName, this.newAbout, this.newModel]) {
@@ -123,8 +138,9 @@ export default class Bots extends View {
       input.on("submit", (_e, cx) => this.create(cx));
     }
     this.draft = { ...BLANK };
-    const Part = { side: SideList, head: Head, tabs: PanelTabs }[this.part];
+    const Part = FACES[this.part];
     this.face = Part ? new Part(this, UI) : null;
+    this.talk = Part ? null : new Chat(this, UI);
     this.pages = !this.part || this.part === "page" ? { home: new HomePage(this, UI), automations: new AutomationsPage(this, UI) } : null;
     this.place = null; // the one of them that the person opened
     if (!this.selected) this.page = this.pages?.home ?? null;
@@ -138,20 +154,30 @@ export default class Bots extends View {
     });
     if (this.leads) return;
     let ticks = 0;
+    const listens = ["side", "head", "crew"].includes(this.part);
     cx.timer.every(1000, (cx) => {
       if (window()?.visible === false) return;
+      if (listens) {
+        this.mind();
+        this.face.twins?.(cx);
+      }
       // Another copy looked.
       if (this.store.version !== this.taken) { this.take(); cx.notify(); }
       if (++ticks % 3 === 0) this.tick(cx, this.store.due());
     });
-    // The sidebar may be hidden, and the row over the page behind the terminals.
-    if (this.part === "side" || this.part === "head") cx.spawn(async (cx) => { for (;;) this.command(await nextCommand(), cx); });
+    // A sidebar may be hidden, and each view is behind the other one at times.
+    if (listens) cx.spawn(async (cx) => { for (;;) this.command(await nextCommand(), cx); });
   }
 
   // The parts of the default layout
 
-  /** What is shown: a page, a bot or a room, and when it was chosen. The parts agree on it. */
-  at() { return (this.part ? shared("bots.at") : this.here) ?? START; }
+  /** What is shown: a page, a bot or a room, and when it was chosen. The parts agree on it. Before the first choice it is the main bot. */
+  at() {
+    const along = this.part || this.leads, at = along ? shared("bots.at") : this.here;
+    if (at || !along) return at ?? START;
+    const main = mainBot(this);
+    return main ? { kind: "bot", id: main.id, t: 1 } : START;
+  }
 
   node(id, from = layout()) {
     if (from?.id === id) return from;
@@ -162,8 +188,11 @@ export default class Bots extends View {
     return null;
   }
 
-  /** Whether the pages are what the window shows, and not the terminals. */
+  /** Whether the bots are what the window shows, and not the terminals. */
   onTop() { return this.node(STACK)?.active === HOME; }
+
+  /** Whether that view is at what a bot works in, and not at the person's own tabs. */
+  working() { return this.node(VIEWS)?.active === CREW; }
 
   /**
    * Shows a page, a bot or a room. A part shows it in place of the terminals,
@@ -187,8 +216,14 @@ export default class Bots extends View {
     }
     this.go({ kind: "bot", id }, cx);
     // The dialog has them in place of the chat.
-    const Page = { memory: MemoryPage, library: LibraryPage, jobs: SubagentsPage }[tab];
+    const Page = { memory: MemoryPage, library: LibraryPage, jobs: SubagentsPage, setup: SetupPage }[tab];
     if (!this.part && Page) this.turn(new Page(this, UI, id), cx);
+  }
+
+  /** A slash before what is written, in place of the skill that is there: the skills to choose from show. */
+  offerSkills(cx) {
+    const text = this.composer.value().replace(/^\s*\/[\w-]*(?=\s|$)/, "").trimStart();
+    this.write(`/${text && ` ${text}`}`, cx, 1);
   }
 
   /** Begins a message to a bot with one of its skills. */
@@ -198,12 +233,74 @@ export default class Bots extends View {
     this.go({ kind: "bot", id, skill }, cx);
   }
 
-  /** From the dialog to the layout's own place for what it was opened for, or for what was there last. */
+  /**
+   * From the dialog to the layout's own place for what it was opened for. Opened
+   * for nothing (its key, the palette) it is the button at the lower left: it
+   * leads from one view to the other.
+   */
   lead({ overlay, bot, room, page }) {
     closeOverlay(overlay);
     const at = bot ? { kind: "bot", id: bot } : room ? { kind: "room", id: room } : page ? { kind: "page", id: page } : null;
     if (at) setShared("bots.at", { ...at, t: Date.now() });
+    else if (this.onTop()) return this.across();
     if (!this.onTop()) run("layout.select", { stack: STACK, child: HOME });
+  }
+
+  // The terminals where the work goes on
+
+  /** What is looked at there: a bot or a job of its, and the terminal as long as that runs. */
+  watched() {
+    const at = shared("bots.watch"), bot = at && this.bots.find((one) => one.id === at.bot);
+    if (!bot) return null;
+    // Only what is under way is in the lists.
+    const task = at.task ? this.tasks.find((one) => one.id === at.task) ?? { id: at.task, bot: bot.id, title: at.title, harness: at.harness, coding: at.coding, gone: true } : null;
+    return { bot, task, terminal: task ? this.taskTerminal(task.id) : this.terminal(bot.id) };
+  }
+
+  /** Shows what a bot works in, or a job of its: in its own tab if it has one, else in the place that the layout has for it. */
+  watch(id, job = null) {
+    const task = job && (this.tasks.find((one) => one.id === job) ?? { id: job }), address = (task ? this.taskTerminal(job) : this.terminal(id))?.address;
+    const own = address && panes().some((one) => one.terminal === address);
+    if (props()?.overlay) closeOverlay(props().overlay);
+    this.looked(id);
+    if (own || !this.node(CREW)) {
+      if (address) run(own ? "agent.focus" : "terminal.peek", { terminal: address });
+      else if (!this.node(CREW)) this.notice = { text: task ? "Its terminal is gone. What came of it is in the chat." : "It is not running. It starts with the next message." };
+      return;
+    }
+    setShared("bots.watch", { bot: id, name: this.bots.find((one) => one.id === id)?.name ?? id, task: job, ...(task ? { title: task.title, harness: task.harness, coding: task.coding } : {}), t: Date.now() });
+    run("layout.select", { stack: VIEWS, child: CREW });
+    run("layout.select", { stack: "bot-work-body", child: address ? "bot-terminal" : "bot-work-over" });
+    if (this.onTop()) run("layout.select", { stack: STACK, child: WORK });
+    // Last: it is about a terminal that shows.
+    if (address) run("agent.focus", { terminal: address });
+  }
+
+  /** What a bot did until now was seen where it did it. */
+  looked(id) {
+    const at = Date.parse(this.bots.find((one) => one.id === id)?.last?.at ?? ""), seen = shared("bots.watched") ?? {};
+    if (at > (seen[id] ?? BEGAN)) setShared("bots.watched", { ...seen, [id]: Math.max(at, Date.now()) });
+  }
+
+  /** The work that the button shows: that of the bot whose chat is open, while it has some or since it did some that was not looked at. */
+  next() {
+    const at = this.at(), bot = at.kind === "bot" ? this.bots.find((one) => one.id === at.id) : null;
+    if (!bot) return null;
+    const [job] = this.jobs(bot.id), word = this.status(bot.id);
+    if (word === "blocked") return { bot, word };
+    // What it handed over is where the work goes on, also while it says so.
+    if (job) return { bot, job, word: job.state === "blocked" ? "blocked" : "working" };
+    if (word === "working") return { bot, word };
+    return this.terminal(bot.id) && Date.parse(bot.last?.at ?? "") > (shared("bots.watched")?.[bot.id] ?? BEGAN) ? { bot, word: "done" } : null;
+  }
+
+  /** To the terminals: to that work, or else to what was there last. */
+  across() {
+    const next = this.next();
+    if (next) this.watch(next.bot.id, next.job?.id);
+    // Without a bot whose work it was, that place has nothing to show.
+    if (this.working() && !shared("bots.watch")) run("layout.select", { stack: VIEWS, child: MAIN });
+    if (this.onTop()) run("layout.select", { stack: STACK, child: WORK });
   }
 
   /** `bots.home`, `bots.automations` and `bots.new`, for keys. */
@@ -216,7 +313,7 @@ export default class Bots extends View {
   /** Shows what was chosen, as far as it is for this copy. */
   arrive(at, cx) {
     this.following = at.t;
-    if (this.part === "panel" && at.kind === "bot") this.beside(cx);
+    if (this.part === "panel" && at.kind !== "page") this.beside(cx);
     if (this.pages) {
       if (at.kind !== "page") {
         this.show({ kind: at.kind, id: at.id }, cx);
@@ -235,18 +332,21 @@ export default class Bots extends View {
     cx.notify();
   }
 
-  /** What is beside a chat: the bot, what it knows, its skills, or its jobs. */
+  /** What is beside a chat: the bot, its skills, what it knows, its jobs or its settings; of a room, who is in it. */
   beside(cx) {
-    const at = this.at(), tab = shared("bots.tab") ?? "about";
-    const key = `${at.id}:${tab}`;
+    const at = this.at(), tab = at.kind === "room" ? "room" : shared("bots.tab") ?? "about";
+    const key = `${keyOf(at)}:${tab}`;
     if (this.besideOf === key) return;
     this.besideOf = key;
-    this.selected = { kind: "bot", id: at.id };
-    const Page = { memory: MemoryPage, library: LibraryPage, jobs: SubagentsPage }[tab] ?? AboutPage;
+    this.selected = { kind: at.kind, id: at.id };
+    const Page = { library: LibraryPage, memory: MemoryPage, jobs: SubagentsPage, setup: SetupPage, room: RoomPage }[tab] ?? AboutPage;
     this.turn(new Page(this, UI, at.id), cx);
   }
 
   // Reading
+
+  /** Whether the lists are what the daemon said, and not empty because nobody asked yet. */
+  known() { return ["online", "offline"].includes(this.daemon.state); }
 
   tick(cx, all) {
     if (this.ticking) return;
@@ -257,8 +357,9 @@ export default class Bots extends View {
           await this.overview();
           this.rouse(cx);
         }
-        // The lists are all that these draw, and what is behind the terminals is read when it shows again.
-        if (this.face || (this.part && !this.onTop())) return;
+        // The lists are nearly all that these draw, and what is behind the terminals is read when it shows again.
+        if (this.face) return void await this.face.load?.();
+        if (this.part && !this.onTop()) return;
         if (this.part !== "panel") await this.converse();
         if (this.seen()) this.noteSeen();
         // Not under the person's hands. Another copy may have been the one that looked.
@@ -303,7 +404,7 @@ export default class Bots extends View {
     // Everywhere the one the person talks to first comes first.
     const bots = [...this.store.bots].sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)));
     Object.assign(this, { daemon, bots, rooms, routines, tasks, waiting, problems, settings, autostart, agents, library: library ?? [], channels: { connections, waiting: outgoing } });
-    if (!["online", "offline"].includes(daemon.state)) return;
+    if (!this.known()) return;
     if (this.selected && !this.item(this.selected)) this.part === "page" ? setShared("bots.at", { ...START, t: Date.now() }) : this.select(null);
     if (!this.selected) this.besideOf = null;
     this.noteSeen({ looked: true });
@@ -312,7 +413,7 @@ export default class Bots extends View {
   async converse() {
     const at = this.selected;
     if (!at || at.kind === "channels" || this.daemon.state === "missing") return;
-    const mine = ++this.asked;
+    const mine = ++this.asked, key = keyOf(at), told = (this.outbox.get(key) ?? []).filter((one) => one.told);
     const limit = String(this.limit);
     let log = null, error = null;
     try {
@@ -331,7 +432,9 @@ export default class Bots extends View {
     this.logError = error;
     if (log) {
       this.log = log;
-      follow(this.scroll, log.items.length);
+      // What had arrived when this look began is in it.
+      if (told.length) this.outbox.set(key, this.outbox.get(key).filter((one) => !told.includes(one)));
+      follow(this.scroll, log.items.length + this.leaving().length);
     }
     await this.peek(at, mine);
   }
@@ -402,6 +505,18 @@ export default class Bots extends View {
     return Date.now() - silent.get(bot) < SILENT ? "starting" : "blocked";
   }
 
+  /** The jobs that a bot has under way, those that wait for the person first. */
+  jobs(bot) {
+    const waits = (task) => Number(task.state === "blocked");
+    return this.tasks.filter((task) => task.bot === bot).sort((a, b) => waits(b) - waits(a));
+  }
+
+  /** How much goes on in the terminals, and how much there waits for the person. */
+  going() {
+    const words = [...this.bots.map((bot) => this.status(bot.id)), ...this.tasks.map((task) => (task.state === "blocked" ? "blocked" : "working")), ...this.others().map((one) => one.status)];
+    return { n: words.filter((word) => word === "working").length, asks: words.filter((word) => word === "blocked").length };
+  }
+
   /** The agents in the person's own tabs. Bots and their subagents are told of as such. */
   others() {
     const known = new Set(terminals().filter(({ labels }) => labels?.["herdr.bot"] || labels?.["herdr.task"]).map((one) => one.address));
@@ -411,6 +526,12 @@ export default class Bots extends View {
   /** What only the person can decide, here and in the terminals of all agents. */
   needs() {
     return needs({ waiting: this.waiting, bots: this.bots, agents: this.others(), status: (id) => this.status(id) });
+  }
+
+  /** The button that leads back to the bots is another mod's, and says how many things wait there. */
+  mind() {
+    const needs = this.needs().length;
+    if (this.daemon.state !== "loading" && (shared("bots.needs") ?? 0) !== needs) setShared("bots.needs", needs);
   }
 
   // Doing
@@ -431,8 +552,21 @@ export default class Bots extends View {
     });
   }
 
+  /** More of what was said, from before what is shown. */
+  older(cx) {
+    this.limit += PAGE;
+    cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
+  }
+
+  /** To the last message, and to stay there. */
+  latest() {
+    toEnd(this.scroll);
+    if (this.log) this.scroll.handle.scroll_to_item(this.log.items.length + this.leaving().length);
+  }
+
   select(at) {
     this.selected = at;
+    if (this.talk) this.talk.away = false;
     this.form = null;
     this.asked++;
     this.log = null;
@@ -466,38 +600,67 @@ export default class Bots extends View {
     cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
   }
 
-  /** Ctrl/Cmd+Enter also put a line break at the cursor: take it out again. */
-  submit(cx) {
-    const text = this.composer.value(), at = this.composer.selected_range().start;
-    if (text[at - 1] === "\n") {
-      this.composer.set_value(text.slice(0, at - 1) + text.slice(at));
-      this.composer.set_selected_range({ start: at - 1, end: at - 1 });
-    }
-    this.send(cx);
-  }
-
   send(cx) {
     const at = this.selected, text = this.composer.value().trim();
     if (!at || !text) return;
-    const key = keyOf(at);
-    this.act(cx, `send:${key}`, async () => {
-      // The same text again after a lost answer is the same message.
-      let sending = this.pending.get(key);
-      if (sending?.text !== text) {
-        sending = { text, id: `app-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}` };
-        this.pending.set(key, sending);
-      }
-      const command = at.kind === "bot" ? ["send"] : ["room", "send"];
-      // A lone "-" would mean standard input.
-      await this.botd([...command, at.id, "--client-id", sending.id, "--", text === "-" ? "- " : text]);
-      this.pending.delete(key);
-      if (this.drafts.get(key)?.trim() === text) this.drafts.delete(key);
-      if (this.selected === at) {
-        if (this.composer.value().trim() === text) this.composer.set_value("");
-        toEnd(this.scroll);
-        await this.converse();
+    this.composer.set_value("");
+    this.drafts.delete(keyOf(at));
+    this.post(at, text, cx);
+    this.latest();
+  }
+
+  /** Says something in a chat. It is there at once, and goes out after what was said before it. */
+  post(at, text, cx) {
+    const key = keyOf(at), out = this.outbox.get(key) ?? [], lost = this.lost.get(key);
+    // The same text again after a lost answer is the same message.
+    const id = lost?.text === text ? lost.id : `app-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    out.push({ id, text, at: new Date().toISOString(), told: false });
+    this.outbox.set(key, out);
+    this.lost.delete(key);
+    cx.notify();
+    this.act(cx, `send:${key}`, async (cx) => {
+      for (let one; (one = this.outbox.get(key).find((each) => !each.told));) {
+        try {
+          // A lone "-" would mean standard input.
+          await this.botd([...(at.kind === "bot" ? ["send"] : ["room", "send"]), at.id, "--client-id", one.id, "--", one.text === "-" ? "- " : one.text]);
+        } catch (e) {
+          // It can be there all the same, when only the answer did not come.
+          if (!(await this.arrived(at, one.id))) {
+            this.takeBack(key);
+            throw this.shows(key) ? e : new Error(`Not sent to ${this.item(at)?.name ?? at.id}: ${e.message}`);
+          }
+        }
+        one.told = true;
+        if (this.shows(key)) await this.converse();
+        cx.notify();
       }
     });
+  }
+
+  shows(key) { return Boolean(this.selected) && keyOf(this.selected) === key; }
+
+  /** Whether a message is in the log of a bot or a room. */
+  async arrived(at, id) {
+    const { entries = [], messages = [] } = await this.botd([...(at.kind === "bot" ? [] : ["room"]), "history", at.id, "--limit", "50"]).catch(() => ({}));
+    return [...entries.map((one) => one.message), ...messages].some((one) => one?.client_id === id);
+  }
+
+  /** What was said in the open chat and is not in its log yet. */
+  leaving() {
+    const logged = new Set((this.log?.items ?? []).map((one) => one.key ?? one.client_id));
+    return (this.outbox.get(keyOf(this.selected)) ?? []).filter((one) => !logged.has(one.id));
+  }
+
+  /** What did not get out is again where it was written, before what was written since. */
+  takeBack(key) {
+    const out = this.outbox.get(key), left = out.filter((one) => !one.told), since = this.shows(key) ? this.composer.value() : this.drafts.get(key) ?? "";
+    const text = [...left.map((one) => one.text), since].filter((each) => each.trim()).join("\n\n");
+    this.outbox.set(key, out.filter((one) => one.told));
+    this.lost.set(key, left[0]);
+    this.drafts.set(key, text);
+    if (!this.shows(key)) return;
+    this.composer.set_value(text);
+    this.composer.set_selected_range({ start: text.length, end: text.length });
   }
 
   mention(name, cx) {
@@ -510,6 +673,7 @@ export default class Bots extends View {
     this.composer.set_value(text);
     this.composer.set_selected_range({ start: cursor, end: cursor });
     this.drafts.set(keyOf(this.selected), text);
+    this.learn(cx);
     this.composer.focus();
     cx.notify();
   }
@@ -541,27 +705,47 @@ export default class Bots extends View {
     this.act(cx, `start:${id}`, () => this.botd(["bot", "start", id], { timeout: 60000 }));
   }
 
-  /** To its pane, or over the window when it has none. */
+  /** To a terminal: that of a bot or of a job as watch() does, another one to its pane, or over the window when it has none. */
   openTerminal(address) {
+    const { labels } = terminals().find((one) => one.address === address) ?? {}, task = this.tasks.find((one) => one.id === labels?.["herdr.task"]), bot = task?.bot ?? labels?.["herdr.bot"];
+    if (this.bots.some((one) => one.id === bot)) return this.watch(bot, task?.id);
     if (props()?.overlay) closeOverlay(props().overlay);
     run(panes().some((p) => p.terminal === address) ? "agent.focus" : "terminal.peek", { terminal: address });
   }
 
-  /** Esc ends an agent's turn. Only a terminal shown in this window takes keys from here. */
-  interrupt(address) {
-    if (panes().some((p) => p.terminal === address)) {
-      run("terminal.send_key", { keys: "escape", terminal: address });
-      return "Pressed Esc in its terminal.";
-    }
-    run("terminal.peek", { terminal: address });
-    return "Press Esc in its terminal to end the turn under way.";
+  /** Ends a job, or the turn that a bot is at. What waits for the bot comes after that all the same. */
+  stop(bot, task, cx) {
+    this.act(cx, `stop:${task?.id ?? bot.id}`, async (cx) => {
+      if (task) {
+        await this.botd(["task", "stop", task.id], { timeout: 60000 });
+        return void await this.overview();
+      }
+      const address = this.terminal(bot.id)?.address;
+      if (address) this.say(await this.interrupt(address), cx);
+    });
+  }
+
+  /** Presses the key that ends an agent's turn, and says what came of it. */
+  async interrupt(address) {
+    const { code, stdout, stderr } = await hc(["--json", "interrupt", address]);
+    if (code !== 0) throw new Error(`Couldn't stop it: ${(stderr || stdout).trim()}`);
+    let outcome = null;
+    try { ({ outcome } = JSON.parse(stdout)); } catch {}
+    return outcome === "still_working" ? "It was told to stop, and still goes on. Look at its terminal." : "Its turn has ended.";
+  }
+
+  /** Something the person should know for a moment. */
+  say(text, cx) {
+    const notice = this.notice = { text };
+    cx.notify();
+    cx.timer.after(8000, (cx) => { if (this.notice === notice) { this.notice = null; cx.notify(); } });
   }
 
   stopMember(room, bot, cx) {
     this.act(cx, `stop:${bot}`, async () => {
       const { cancelled = [] } = await this.botd(["room", "stop", room, bot], { timeout: 60000 });
       const said = [`@${bot}: ${cancelled.length} waiting ${cancelled.length === 1 ? "message" : "messages"} taken back.`];
-      if (this.status(bot) === "working") said.push(this.interrupt(this.terminal(bot).address));
+      if (this.status(bot) === "working") said.push(await this.interrupt(this.terminal(bot).address));
       this.notice = { text: said.join(" ") };
       await this.converse();
     });
@@ -590,13 +774,13 @@ export default class Bots extends View {
     for (const input of [this.newId, this.newName, this.newAbout, this.newModel]) input.set_value("");
     this.draft = { ...BLANK, main: kind === "bot" && Boolean(main) };
     if (this.draft.main && !this.bots.some((bot) => bot.id === "assistant")) this.newId.set_value("assistant");
-    this.newId.focus();
+    this.newName.focus();
     cx.notify();
   }
 
   create(cx) {
-    const kind = this.form, id = this.newId.value().trim(), { harness, members, host, folder, autonomy, main, packs } = this.draft;
-    if (!kind || !ID.test(id)) return;
+    const kind = this.form, id = this.idOf(), { harness, members, host, folder, autonomy, main, packs } = this.draft;
+    if (!kind || !this.ready()) return;
     const [name, about, model] = [this.newName, this.newAbout, this.newModel].map((input) => input.value().trim());
     this.act(cx, "create", async (cx) => {
       // Words of the person's own may begin with a dash.
@@ -629,18 +813,24 @@ export default class Bots extends View {
   // Drawing
 
   button(t, id, label, onClick, { primary = false, off = false } = {}) {
-    return h_flex().id(id).flex_none().h(26).px(10).items_center().rounded(7).border_1()
-      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
-      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12).font_medium().role("button")
+    return h_flex().id(id).flex_none().h(28).px(13).items_center().rounded(14).bg(primary ? t.solid : lit(t))
+      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().role("button")
       .when(off, (el) => el.opacity(0.45))
       .when(!off, (el) => el.cursor_pointer().hover((s) => s.opacity(0.85)).on_click(onClick))
       .child(label);
   }
 
   chip(t, id, label, onClick, on = false) {
-    return div().id(id).flex_none().px(8).py(3).rounded(6).border_1().border_color(on ? t.accent : t.border)
-      .bg(on ? t.selected : t.raised).text_size(11.5).text_color(on ? t.foreground : t.muted)
-      .cursor_pointer().role("button").hover((s) => s.text_color(t.foreground)).on_click(onClick).child(label);
+    return h_flex().id(id).flex_none().h(26).px(11).items_center().rounded(13).bg(on ? lit(t) : card(t)).border_1().border_color(on ? t.input : edge(t))
+      .text_size(12).text_color(on ? t.foreground : t.muted).when(on, (el) => el.font_medium())
+      .cursor_pointer().role("button").hover((s) => s.bg(lit(t)).text_color(t.foreground)).on_click(onClick).child(label);
+  }
+
+  /** Where a list goes out of sight at an edge of the page. */
+  fade(t, side, size) {
+    const all = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+    return div().absolute().left(0).w_full().h(size).when(side === "top", (el) => el.top(0)).when(side === "bottom", (el) => el.bottom(0))
+      .child(globalThis.window.paint_path(all, Background.linear_gradient(side === "top" ? 0 : 180, `${t.background.slice(0, 7)}00`, t.background)).absolute().top(0).left(0).size_full());
   }
 
   dot(t, word) {
@@ -649,11 +839,11 @@ export default class Bots extends View {
   }
 
   badge(t, text, color = t.dim) {
-    return div().flex_none().px(5).rounded(4).bg(t.raised).text_size(10.5).text_color(color).child(text);
+    return div().flex_none().px(6).rounded(7).bg(t.raised).text_size(10.5).text_color(color).child(text);
   }
 
   count(t, n) {
-    return div().flex_none().px(6).rounded(8).bg(t.accent).text_color(t.accent_foreground).text_size(10.5).font_semibold().child(n > 99 ? "99+" : String(n));
+    return h_flex().flex_none().h(18).min_w(18).px(5).justify_center().items_center().rounded(9).bg(t.accent).text_color(t.accent_foreground).text_size(11).font_semibold().child(n > 99 ? "99+" : String(n));
   }
 
   /** What keeps bots from working, small, and what gets them going again. */
@@ -665,7 +855,7 @@ export default class Bots extends View {
       missing: `nightherd-botd is not installed. Install it with ${install}.`, outdated: `nightherd-botd is older than Nightherd. Install it again with ${install}.`,
     }[state];
     if (!text || (state === "offline" && !this.bots.length)) return null;
-    return h_flex().id(id).flex_none().p(8).pl(11).gap(8).items_center().rounded(9).bg(t.raised)
+    return h_flex().id(id).flex_none().p(9).pl(13).gap(8).items_center().rounded(13).bg(card(t))
       .child(div().flex_1().min_w(0).text_size(11.5).text_color(this.notice?.bad ? t.blocked : t.muted).child(this.notice?.bad ? this.notice.text : text))
       .when(["offline", "old", "error"].includes(state), (el) => el.child(this.chip(t, `${id}-start`, busy ? "Starting…" : "Start", (_e, cx) => this.startDaemon(cx))));
   }
@@ -681,7 +871,7 @@ export default class Bots extends View {
     }[state];
     if (!says) return null;
     const starting = this.doing.has("daemon");
-    return v_flex().id("bots-banner").flex_none().m(8).p(10).gap(6).rounded(8).bg(t.raised).border_1().border_color(t.blocked)
+    return v_flex().id("bots-banner").flex_none().m(8).p(12).gap(6).rounded(13).bg(card(t))
       .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(says[0]))
       .child(div().text_size(12).text_color(t.muted).child(says[1]))
       .when(state !== "missing" && state !== "outdated", (el) => el.child(h_flex().child(
@@ -691,7 +881,7 @@ export default class Bots extends View {
   row(t, at, name, extra, right) {
     const on = this.selected && keyOf(this.selected) === keyOf(at);
     const fresh = on ? 0 : unread(this.item(at)?.message_count, this.seen()?.[keyOf(at)]);
-    return h_flex().id(`bots-${keyOf(at)}`).flex_none().mx(6).px(8).py(6).gap(8).items_center().rounded(7).cursor_pointer()
+    return h_flex().id(`bots-${keyOf(at)}`).flex_none().mx(6).px(8).py(6).gap(9).items_center().rounded(10).cursor_pointer()
       .when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.show(at, cx))
       .child(extra)
       .child(v_flex().flex_1().min_w(0).gap(2)
@@ -703,7 +893,7 @@ export default class Bots extends View {
   channelRow(t, connection) {
     const { id, links = [] } = connection, waiting = this.channels.waiting.filter((out) => out.connection === id).length;
     const word = connection.state === "connected" ? (links.length ? links.map((link) => link.name).join(", ") : "no channel linked") : lineWord(connection);
-    return h_flex().id(`bots-channel-${id}`).flex_none().mx(6).px(8).py(6).gap(8).items_center().rounded(7).cursor_pointer()
+    return h_flex().id(`bots-channel-${id}`).flex_none().mx(6).px(8).py(6).gap(9).items_center().rounded(10).cursor_pointer()
       .when(this.selected?.kind === "channels", (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.showChannels(cx))
       .child(this.dot(t, lineColor(connection)))
       .child(v_flex().flex_1().min_w(0).gap(2)
@@ -727,7 +917,7 @@ export default class Bots extends View {
   /** Its subagents under way, below it. */
   taskRow(t, task) {
     const color = taskColor(task.state);
-    return h_flex().id(`bots-sub-${task.id}`).flex_none().mr(6).ml(26).px(8).py(4).gap(7).items_center().rounded(7).cursor_pointer()
+    return h_flex().id(`bots-sub-${task.id}`).flex_none().mr(6).ml(26).px(8).py(4).gap(7).items_center().rounded(9).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
         this.show({ kind: "bot", id: task.bot }, cx);
         this.turn(new SubagentsPage(this, UI, task.bot), cx);
@@ -754,7 +944,7 @@ export default class Bots extends View {
     const empty = (text) => div().px(14).py(4).text_size(12).text_color(t.dim).child(text);
     const loading = this.daemon.state === "loading";
     const banner = this.banner(t), waiting = this.needs().length;
-    const page = ([id, [name, icon]]) => h_flex().id(`bots-page-${id}`).flex_none().mx(6).px(8).h(32).gap(8).items_center().rounded(7).cursor_pointer()
+    const page = ([id, [name, icon]]) => h_flex().id(`bots-page-${id}`).flex_none().mx(6).px(8).h(34).gap(9).items_center().rounded(10).cursor_pointer()
       .when(!this.narrow() && this.page === this.pages[id], (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.go({ kind: "page", id }, cx))
       .child(svg(icon).size(14).flex_none().text_color(t.muted)).child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
       .when(id === "home" && waiting > 0, (el) => el.child(this.count(t, waiting)));
@@ -771,17 +961,19 @@ export default class Bots extends View {
       .children(this.problems.map((p, i) => div().id(`bots-problem-${i}`).px(14).py(4).text_size(11.5).text_color(t.blocked).child(`${p.id}: ${p.error}`)));
   }
 
+  /** A text with its Markdown, and the calls of tools in it folded. */
   body(t, id, text) {
     return segments(text).map((part, i) => {
       const key = `${id}-${i}`;
-      if (part.tool === null) return div().min_w(0).text_size(13).text_color(t.foreground)
+      if (part.tool === null) return div().min_w(0).text_size(14).line_height("21px").text_color(t.foreground)
         .child(TextView.markdown(`bots-text-${key}`, part.text).raw_html(false).selectable(true));
       const open = this.open.has(key);
-      return v_flex().rounded(7).border_1().border_color(t.border).bg(t.background)
-        .child(h_flex().id(`bots-tool-${key}`).px(8).py(5).gap(6).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+      return v_flex().min_w(0).rounded(11).bg(t.hover)
+        .child(h_flex().id(`bots-tool-${key}`).h(30).px(10).gap(7).items_center().rounded(11).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.toggle(key, cx))
-          .child(svg(I(open ? "chevron-down" : "chevron-right")).size(12).flex_none().text_color(t.dim))
-          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(`Tool: ${part.tool}`)))
+          .child(svg(I("terminal")).size(13).flex_none().text_color(t.muted))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(`Tool: ${part.tool}`))
+          .child(svg(I(open ? "chevron-down" : "chevron-right")).size(12).flex_none().text_color(t.dim)))
         .when(open, (el) => el.child(this.lines(t, part.text)));
     });
   }
@@ -794,65 +986,12 @@ export default class Bots extends View {
       .children(text.split("\n").map((line) => div().flex_none().min_h(15).child(line)));
   }
 
-  bubble(t, id, { from, who, note, at, text, foot }) {
-    const mine = from === "user", bot = this.bots.find((one) => one.id === from);
-    const card = v_flex().id(`bots-msg-${id}`).flex_1().min_w(0).px(13).py(10).gap(6).rounded(14).bg(mine ? t.raised : t.surface).border_1().border_color(t.border)
-      .child(h_flex().gap(7).items_center()
-        .child(div().flex_none().text_size(12).font_semibold().text_color(t.foreground).child(mine ? "You" : who ?? `@${from}`))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(note ?? ""))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(clock(at))))
-      .children(this.body(t, id, text))
-      .children(foot);
-    return h_flex().flex_none().w_full().max_w(WIDE).gap(9).items_start().when(mine, (el) => el.pl(72)).when(!mine, (el) => el.pr(36))
-      .when(Boolean(bot), (el) => el.child(avatar(UI, t, bot, "idle", 26).mt(4)))
-      .child(card);
-  }
-
-  stateColor(t, state) {
-    return { queued: t.dim, delivering: t.working, delivered: t.done, failed: t.blocked, blocked: t.blocked, lost: t.blocked }[state] ?? t.dim;
-  }
-
-  botMessage(t, m) {
-    // What the daemon asks by itself is no part of the conversation.
-    if (m.kind === "reflection") {
-      return h_flex().id(`bots-msg-${m.id}`).flex_none().w_full().max_w(WIDE).justify_center().text_size(11).text_color(t.dim)
-        .child(`Asked what is worth remembering · ${(STATES[m.state] ?? m.state).toLowerCase()} · ${clock(m.at)}`);
-    }
-    const steps = `steps-${m.id}`, open = this.open.has(steps);
-    const state = h_flex().id(`bots-${steps}`).gap(5).items_center().cursor_pointer().on_click((_e, cx) => this.toggle(steps, cx))
-      .child(svg(I(open ? "chevron-down" : "chevron-right")).size(11).flex_none().text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(this.stateColor(t, m.state))
-        .child(`${STATES[m.state] ?? m.state}${m.error && m.state !== "delivered" ? `: ${m.error}` : ""}`));
-    const detail = m.steps.map((s) => div().pl(16).text_size(11).text_color(t.dim)
-      .child(`${clock(s.at)}  ${STEPS[s.event] ?? s.event}${s.error ? `: ${s.error}` : ""}`));
-    const between = { question: m.outgoing ? `asks @${m.to}` : "asks", answer: `answers: ${m.title}` }[m.kind];
-    return this.bubble(t, m.id, {
-      from: m.from, who: { task: m.coding ? "Coding agent" : "Subagent", routine: "Routine", channel: m.from }[m.kind], at: m.at, text: m.text,
-      note: between ?? (m.outgoing ? (m.to === "user" ? "" : `to @${m.to}`) : m.room ? `in room ${m.room}` : m.kind === "channel" ? `from outside, in ${m.title}` : m.title ?? ""),
-      // What became of a message it wrote is in the other bot's log.
-      foot: m.outgoing ? [] : [state, ...(open ? detail : [])],
-    });
-  }
-
-  roomMessage(t, m, room) {
-    const targets = (m.targets ?? []).filter((x) => x.state !== "blocked");
-    const foot = targets.length ? [h_flex().flex_wrap().gap(5).children(targets.map((x) =>
-      this.badge(t, `@${x.bot} ${(STATES[x.state] ?? x.state).toLowerCase()}${x.last_error && x.state !== "delivered" ? `: ${x.last_error}` : ""}`, this.stateColor(t, x.state))))] : [];
-    foot.push(...notices(m, room).map((line) => div().text_size(11.5).text_color(t.blocked).child(line)));
-    const note = [m.hop > 0 ? `hop ${m.hop}` : "", m.to_default_host ? "to the default host" : "", m.mentions?.user ? "for you" : ""];
-    // Somebody outside wrote it, and not the person whose room it is.
-    if (m.via) note.unshift(`from outside, in ${m.via.link} on ${m.via.messenger}`);
-    return this.bubble(t, m.message_id, { from: m.via ? m.via.from : m.from, who: m.via?.from, at: m.created_at, text: m.text, note: note.filter(Boolean).join(" · "), foot });
-  }
-
   header(t, name, note, buttons) {
-    return h_flex().flex_none().px(12).py(8).gap(8).items_center().border_b(1).border_color(t.border)
-      .when(this.narrow(), (el) => el.child(div().id("bots-back").p(4).rounded(5).cursor_pointer().role("button").accessibility_label("Back to the list")
-        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.select(null); cx.notify(); })
-        .child(svg(I("chevron-left")).size(14).text_color(t.muted))))
+    return h_flex().flex_none().h(56).px(14).gap(10).items_center()
+      .when(this.narrow(), (el) => el.child(round(UI, t, "bots-back", I("chevron-left"), "Back to the list", (_e, cx) => { this.select(null); cx.notify(); }, { size: 28 })))
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(14).font_semibold().text_color(t.foreground).child(name))
-        .child(div().truncate().text_size(11.5).text_color(t.dim).child(note)))
+        .child(div().truncate().text_size(12).text_color(t.muted).child(note)))
       .children(buttons);
   }
 
@@ -860,7 +999,7 @@ export default class Bots extends View {
     const word = this.status(bot.id), terminal = this.terminal(bot.id);
     const starting = this.doing.has(`start:${bot.id}`);
     const buttons = terminal ? [
-      ...(word === "working" ? [this.button(t, "bots-stop", "Stop", (_e, cx) => { this.notice = { text: this.interrupt(terminal.address) }; cx.notify(); })] : []),
+      ...(word === "working" ? [this.button(t, "bots-stop", this.doing.has(`stop:${bot.id}`) ? "Stopping…" : "Stop", (_e, cx) => this.stop(bot, null, cx))] : []),
       this.button(t, "bots-peek", this.peeking ? "Hide screen" : "Peek", (_e, cx) => {
         this.peeking = !this.peeking;
         this.screen = null;
@@ -873,182 +1012,121 @@ export default class Bots extends View {
     const waiting = bot.pending_changes ?? 0, tasks = this.tasks.filter((task) => task.bot === bot.id);
     const tab = (name, label, Page) => this.chip(t, `bots-tab-${name}`, label,
       (_e, cx) => { if (!(this.page instanceof Page)) this.turn(new Page(this, UI, bot.id), cx); }, this.page instanceof Page);
-    const tabs = h_flex().flex_none().px(12).py(6).gap(6).border_b(1).border_color(t.border)
+    const tabs = h_flex().flex_none().flex_wrap().px(14).pb(9).gap(6).border_b(1).border_color(t.hover)
       .child(this.chip(t, "bots-tab-chat", "Chat", (_e, cx) => this.turn(null, cx), !this.page))
-      .child(tab("memory", waiting ? `Memory · ${waiting} waiting` : "Memory", MemoryPage))
       .child(tab("library", "Library", LibraryPage))
+      .child(tab("memory", waiting ? `Memory · ${waiting} waiting` : "Memory", MemoryPage))
       .child(tab("routines", bot.proposed_routines ? `Routines · ${bot.proposed_routines} suggested` : "Routines", RoutinesPage))
-      .child(tab("tasks", tasks.length ? `Subagents · ${tasks.length}` : "Subagents", SubagentsPage));
+      .child(tab("tasks", tasks.length ? `Subagents · ${tasks.length}` : "Subagents", SubagentsPage))
+      .child(tab("setup", "Set up", SetupPage));
     return v_flex().flex_none().child(this.header(t, bot.name, `@${bot.id} · ${[bot.harness, bot.model].filter(Boolean).join(" · ")} · ${WORDS[word]}`, buttons)).child(tabs);
-  }
-
-  approval(t, bot) {
-    const terminal = this.terminal(bot.id);
-    return v_flex().id("bots-approval").flex_none().mx(12).mb(8).p(10).gap(8).rounded(9).bg(t.raised).border_1().border_color(t.blocked)
-      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(`${bot.name} needs you`))
-      .child(div().text_size(12).text_color(t.muted).child("It waits for an answer or an approval in its terminal. Messages stay queued until then."))
-      .child(h_flex().child(this.button(t, "bots-respond", "Respond in terminal", () => this.openTerminal(terminal.address), { primary: true })));
   }
 
   roomHead(t, room) {
     const others = this.bots.filter((bot) => !room.members.includes(bot.id));
     const member = (id) => {
       const word = this.status(id);
-      return h_flex().id(`bots-member-${id}`).flex_none().h(26).pl(8).pr(4).gap(6).items_center().rounded(7).bg(t.raised)
+      return h_flex().id(`bots-member-${id}`).flex_none().h(28).pl(10).pr(4).gap(7).items_center().rounded(14).bg(card(t))
         .child(this.dot(t, word))
         .child(div().text_size(12).text_color(t.foreground).child(`@${id}${room.default_host === id ? " (host)" : ""}`))
-        .child(div().text_size(11).text_color(word === "blocked" ? t.blocked : t.dim).child(WORDS[word]))
-        .child(div().id(`bots-stop-${id}`).px(5).rounded(4).text_size(11).text_color(t.muted).cursor_pointer().role("button").accessibility_label(`Stop ${id}`)
-          .tooltip("Take back what this room has queued for it and end its turn").hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => this.stopMember(room.id, id, cx)).child(this.doing.has(`stop:${id}`) ? "Stopping…" : "Stop"))
-        .child(div().id(`bots-leave-${id}`).p(3).rounded(4).cursor_pointer().role("button").accessibility_label(`Remove ${id} from the room`)
-          .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.member(room.id, id, false, cx))
-          .child(svg(I("x")).size(11).text_color(t.dim)));
+        .child(div().text_size(11.5).text_color(word === "blocked" ? t.blocked : t.muted).child(this.doing.has(`stop:${id}`) ? "stopping…" : WORDS[word]))
+        .child(round(UI, t, `bots-stop-${id}`, "mods/bots/stop.svg", "Take back what this room has queued for it and end its turn", (_e, cx) => this.stopMember(room.id, id, cx), { size: 20, glyph: 9, bare: true }))
+        .child(round(UI, t, `bots-leave-${id}`, I("x"), `Remove ${id} from the room`, (_e, cx) => this.member(room.id, id, false, cx), { size: 20, glyph: 11, bare: true }));
     };
     return v_flex().flex_none()
-      .when(!this.part, (el) => el.child(this.header(t, room.name, `${room.members.length} ${room.members.length === 1 ? "member" : "members"} · up to ${room.max_hops} hops and ${room.max_replies_per_turn} replies a turn`, [])))
-      .child(h_flex().flex_wrap().px(12).py(8).gap(6).border_b(1).border_color(t.border)
+      .child(this.header(t, room.name, `${room.members.length} ${room.members.length === 1 ? "member" : "members"} · up to ${room.max_hops} hops and ${room.max_replies_per_turn} replies a turn`, []))
+      .child(h_flex().flex_wrap().px(14).pb(9).gap(6).border_b(1).border_color(t.hover)
         .children(room.members.map(member))
         .children(others.map((bot) => this.chip(t, `bots-join-${bot.id}`, `+ @${bot.id}`, (_e, cx) => this.member(room.id, bot.id, true, cx)))));
   }
 
-  composerView(t, room) {
-    const names = room ? [...room.members, "everyone", "user"] : [];
-    const offered = room ? hints(names, this.composer.value(), this.composer.selected_range().start) : [];
-    const sending = this.doing.has(`send:${keyOf(this.selected)}`);
-    const off = sending || !this.composer.value().trim(), bot = room ? null : this.item(this.selected);
-    return v_flex().flex_none().items_center().px(12).pb(12).pt(4).gap(6)
-      .when(offered.length > 0, (el) => el.child(h_flex().flex_wrap().gap(5)
-        .children(offered.map((name) => this.chip(t, `bots-hint-${name}`, `@${name}`, (_e, cx) => this.mention(name, cx))))))
-      .children(slash(this, UI, t, bot))
-      .child(desk(UI, t, {
-        id: "bots-send", state: this.composer, off, busy: sending ? "Sending…" : "", hint: `${this.sendKey()} sends${this.library.length && bot ? ", / begins with a skill" : ""}. Delivered when the bot is idle.`,
-        label: "Send", onSend: (_e, cx) => this.send(cx), left: bot ? [autonomy(this, UI, t, bot, "composer")] : [],
-      }));
-  }
-
-  sendKey() { return `${window()?.platform === "macos" ? "Cmd" : "Ctrl"}+Enter`; }
 
   /** The bot's screen, under its chat or its page. */
   peeked(t) {
     if (!this.peeking) return [];
-    return [this.lines(t, this.screen ?? "Reading its screen…").id("bots-screen").flex_none().mx(12).mb(8).max_h(260)
-      .overflow_y_scroll().track_scroll(this.screenScroll.handle).rounded(8).border_1().bg(t.background)];
+    return [this.lines(t, this.screen ?? "Reading its screen…").id("bots-screen").flex_none().max_h(260)
+      .overflow_y_scroll().track_scroll(this.screenScroll.handle).rounded(16).border_1().border_color(edge(t)).bg(t.canvas)];
   }
 
+  /** What was chosen in the list: a chat, or a page of a bot in its place. */
   chat(t) {
-    if (this.selected.kind === "channels") {
+    const at = this.selected, item = this.item(at);
+    if (at.kind === "channels") {
       return v_flex().size_full().min_h(0).when(!this.part, (el) => el.child(this.header(t, "Channels", "Bots and rooms in a messenger", []))).child(this.page.view(t)).child(this.noticeView(t));
     }
-    const at = this.selected, isRoom = at.kind === "room";
-    const item = this.item(at);
-    if (!item) return this.nothing(t, this.daemon.state === "loading" ? "Looking…" : `There is no ${at.kind} ${at.id}.`);
-    const room = isRoom ? this.log?.room ?? item : null;
-    const messages = this.log?.items ?? [];
-    const hint = this.logError ? null : !this.log ? "Loading…" : messages.length ? null
-      : isRoom ? "Mention a member to ask them something: @<bot>, or @everyone." : "Nothing said yet.";
-    if (this.page) return v_flex().size_full().min_h(0).child(this.botHead(t, item)).child(this.page.view(t)).children(this.peeked(t)).child(this.noticeView(t));
-    // What it wants to tell people outside, where the person sees what led to it.
-    const waiting = this.channels.waiting.filter((out) => isRoom ? room.members.includes(out.bot) && this.linkOf(out)?.reader.room === at.id : out.bot === at.id);
-    return v_flex().size_full().min_h(0)
-      // In the default layout the row over the page says whose chat it is.
-      .children(isRoom ? [this.roomHead(t, room)] : this.part ? [] : [this.botHead(t, item)])
-      .when(Boolean(this.log?.more), (el) => el.child(h_flex().flex_none().pt(8).justify_center()
-        .child(this.chip(t, "bots-older", "Show older", (_e, cx) => {
-          this.limit += PAGE;
-          cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
-        }))))
-      .child(v_flex().id(`bots-log-${keyOf(at)}`).flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll.handle).items_center().pt(12).px(12).gap(10)
-        .children(messages.map((m) => isRoom ? this.roomMessage(t, m, room) : this.botMessage(t, m)))
-        .when(Boolean(hint), (el) => el.child(this.part && !isRoom && this.log ? this.greeting(t, item) : div().w_full().max_w(WIDE).text_size(12.5).text_color(t.dim).child(hint)))
-        // What following scrolls to: a last message taller than the chat has no one place of its own.
-        .child(div().flex_none().h(4)))
-      .when(Boolean(this.logError), (el) => el.child(div().flex_none().px(12).py(6).text_size(12).text_color(t.blocked).child(`Couldn't load the messages: ${this.logError}`)))
-      .children(isRoom ? [] : this.peeked(t))
-      .when(waiting.length > 0, (el) => el.child(v_flex().id("bots-outgoing").flex_none().max_h(260).overflow_y_scroll().px(12).pb(8).gap(8).children(waiting.map((out) => outgoing(this, UI, t, out)))))
-      .when(!isRoom && this.status(at.id) === "blocked", (el) => el.child(this.approval(t, item)))
-      // The dialog has them below their bot in its list.
-      .children(isRoom || !this.part ? [] : jobStrip(this, UI, t, item, taskColor, TASK_WORDS))
-      .child(this.noticeView(t))
-      .child(this.composerView(t, room));
-  }
-
-  /** What an empty chat says of its bot. */
-  greeting(t, bot) {
-    return v_flex().flex_none().w_full().max_w(420).items_center().gap(10).pt(80)
-      .child(avatar(UI, t, bot, this.status(bot.id), 72, t.background))
-      .child(div().text_size(17).font_semibold().text_color(t.foreground).child(bot.name))
-      .child(div().text_center().text_size(12.5).text_color(t.dim).child(bot.about || (bot.primary ? "Your main bot. It answers what it can, asks your other bots, and hands coding work to the agent you chose."
-        : "Write to it below. It works in a terminal of its own, also while this window is closed.")));
+    if (!item) return this.talk.view(t);
+    if (this.page) return v_flex().size_full().min_h(0).child(this.botHead(t, item)).child(this.page.view(t)).children(this.peeked(t).map((el) => el.mx(14).mb(10))).child(this.noticeView(t));
+    // In the default layout the row over the page says whose chat it is, and what is beside it the rest.
+    if (this.part) return this.talk.view(t);
+    return v_flex().size_full().min_h(0).child(at.kind === "room" ? this.roomHead(t, this.log?.room ?? item) : this.botHead(t, item)).child(div().flex_1().min_h(0).w_full().child(this.talk.view(t)));
   }
 
   noticeView(t) {
     if (!this.notice) return div();
-    return div().flex_none().px(12).py(4).text_size(12).text_color(this.notice.bad ? t.blocked : t.muted).child(this.notice.text);
+    return div().flex_none().px(12).py(4).text_size(12).line_height("17px").text_color(this.notice.bad ? t.blocked : t.muted).child(this.notice.text);
   }
 
   nothing(t, text) {
     return v_flex().size_full().items_center().justify_center().p(20).text_size(13).text_color(t.dim).child(text);
   }
 
+  /** What a new one is called where it is mentioned: what the person typed, else its name in letters that can be, else the next free number. */
+  idOf(kind = this.form) {
+    const typed = this.newId.value().trim();
+    if (typed) return typed;
+    const named = this.newName.value().normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40), taken = new Set((kind === "bot" ? this.bots : this.rooms).map((one) => one.id));
+    if (named && !taken.has(named)) return named;
+    for (let n = named ? 2 : 1; ; n++) if (!taken.has(`${named || kind}-${n}`)) return `${named || kind}-${n}`;
+  }
+
+  /** Whether there is enough to make one: a name or an id. */
+  ready() {
+    return ID.test(this.idOf()) && Boolean(this.newId.value().trim() || this.newName.value().trim()) && !(this.form === "bot" && this.draft.autonomy !== "ask" && !this.draft.folder);
+  }
+
   formView(t) {
-    const bot = this.form === "bot", id = this.newId.value().trim(), draft = this.draft, user = home();
-    const label = (text) => div().pt(8).text_size(11.5).text_color(t.dim).child(text);
+    const bot = this.form === "bot", id = this.idOf(), draft = this.draft, user = home(), wrong = !ID.test(id), creating = this.doing.has("create");
+    const field = (state) => Input.new(state).w_full().h(28).text_size(13.5).text_color(t.foreground);
+    const row = (name, ...values) => line(UI, t, name, ...values), says = (text, bad) => under(UI, t, text, bad);
     const other = (kind, name) => this.chip(t, `bots-make-${kind}`, name, (_e, cx) => this.openForm(kind, cx), this.form === kind);
-    const alone = draft.autonomy !== "ask" && !draft.folder;
-    const field = (state) => Input.new(state).h(34).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground);
     const choose = (change) => (_e, cx) => { change(); cx.notify(); };
-    const member = (one) => this.chip(t, `bots-pick-${one.id}`, `@${one.id}`, choose(() => {
+    const member = (one) => this.chip(t, `bots-pick-${one.id}`, one.name, choose(() => {
       draft.members = draft.members.includes(one.id) ? draft.members.filter((m) => m !== one.id) : [...draft.members, one.id];
       if (!draft.members.includes(draft.host)) draft.host = null;
     }), draft.members.includes(one.id));
-    const host = (one) => this.chip(t, `bots-host-${one ?? ""}`, one ? `@${one}` : "Nobody", choose(() => { draft.host = one; }), draft.host === one);
-    const creating = this.doing.has("create");
-    return v_flex().size_full().min_h(0).when(Boolean(this.part), (el) => el.items_center())
+    const host = (one) => this.chip(t, `bots-host-${one ?? ""}`, one ? this.bots.find((bot) => bot.id === one)?.name ?? `@${one}` : "Nobody", choose(() => { draft.host = one; }), draft.host === one);
+    const alone = draft.autonomy !== "ask" && !draft.folder, main = mainBot(this);
+    const folder = pill(UI, t, "bots-new-folder", { icon: I("folder"), label: draft.folder ? brief(draft.folder, user) : "A folder of its own", tip: "Choose a folder", onClick: (_e, cx) => cx.spawn(async (cx) => {
+      draft.folder = await pickFolder({ prompt: "Work here" }) ?? draft.folder;
+      cx.notify();
+    }) });
+    const who = plate(UI, t).child(row("Name", field(this.newName))).when(bot, (el) => el.child(row("What it does", field(this.newAbout)))).child(row("Id", field(this.newId)))
+      .child(wrong ? says("Use 1 to 64 letters, digits, - or _.", true) : says(`${bot ? "It is" : "The room is"} @${id} where it is mentioned. That stays.`));
+    const how = plate(UI, t)
+      .child(row("Runs", ...["claude", "codex"].map((name) => this.chip(t, `bots-harness-${name}`, name, choose(() => { draft.harness = name; }), draft.harness === name))))
+      .child(row("Model", field(this.newModel)))
+      .child(row("Works in", folder))
+      .child(row("Asks", ...Object.entries(AUTONOMY).map(([key, [name]]) => this.chip(t, `bots-new-${key}`, name, choose(() => { draft.autonomy = key; }), draft.autonomy === key))))
+      .child(says(alone ? "Choose where it works first: that is what it may change." : `${AUTONOMY[draft.autonomy][1]}.`, alone))
+      .when(this.library.length > 0, (el) => el.child(row("Skills", ...this.library.map(({ id, title, about }) => this.chip(t, `bots-new-pack-${id}`, title, choose(() => {
+        draft.packs = draft.packs.includes(id) ? draft.packs.filter((one) => one !== id) : [...draft.packs, id];
+      }), draft.packs.includes(id)).tooltip(about))))
+        .children(this.library.filter((pack) => pack.cost && draft.packs.includes(pack.id)).map((pack) => says(`${pack.title}: ${pack.cost}`))))
+      .child(row("Main bot", v_flex().flex_1().min_w(0).child(div().text_size(12).line_height("17px").text_color(t.muted).child(`The one you talk to first. It knows the others and passes work on.${draft.main && main ? ` Now that is ${main.name}.` : ""}`)),
+        toggle(UI, t, "bots-new-main", draft.main, "Main bot", choose(() => { draft.main = !draft.main; }))));
+    const members = plate(UI, t).child(row("Members", ...(this.bots.length ? this.bots.map(member) : [div().text_size(12.5).text_color(t.muted).child("Make a bot first, or add them later.")])))
+      .when(draft.members.length > 0, (el) => el.child(row("Host", ...[null, ...draft.members].map(host))).child(says("Who gets your messages that mention nobody.")));
+    return v_flex().size_full().min_h(0)
       .when(!this.part, (el) => el.child(this.header(t, bot ? "New bot" : "New room", bot ? "An agent with its own terminal, queue and transcript" : "Several bots and you in one conversation", [])))
-      .child(v_flex().id("bots-form").flex_1().min_h(0).when(Boolean(this.part), (el) => el.w_full().pt(24)).overflow_y_scroll().p(16).gap(6).max_w(520)
-        .when(Boolean(this.part), (el) => el.child(h_flex().gap(6).pb(4).child(other("bot", "A bot")).child(other("room", "A room of bots")).child(other("channel", "A messenger"))))
-        .child(label("Id"))
-        .child(field(this.newId))
-        .when(Boolean(id) && !ID.test(id), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child("Use 1 to 64 letters, digits, - or _.")))
-        .child(label("Name (optional)"))
-        .child(field(this.newName))
-        .when(bot, (el) => el
-          .child(label("What it is for (optional)"))
-          .child(field(this.newAbout))
-          .child(label("Harness"))
-          .child(h_flex().gap(6).children(["claude", "codex"].map((name) =>
-            this.chip(t, `bots-harness-${name}`, name, choose(() => { draft.harness = name; }), draft.harness === name))))
-          .child(label("Model (optional)"))
-          .child(field(this.newModel))
-          .child(label("Where it works"))
-          .child(h_flex().child(pill(UI, t, "bots-new-folder", { icon: "mods/workspace-chrome/folder.svg", label: draft.folder ? brief(draft.folder, user) : "A folder of its own", tip: "Choose a folder", onClick: (_e, cx) => cx.spawn(async (cx) => {
-            draft.folder = await pickFolder({ prompt: "Work here" }) ?? draft.folder;
-            cx.notify();
-          }) })))
-          .child(label("How far it goes before it asks you"))
-          .child(h_flex().flex_wrap().gap(6).children(Object.entries(AUTONOMY).map(([key, [name]]) => this.chip(t, `bots-new-${key}`, name, choose(() => { draft.autonomy = key; }), draft.autonomy === key))))
-          .child(div().text_size(11.5).text_color(alone ? t.blocked : t.dim).child(alone ? "Choose where it works first: that is what it may change." : AUTONOMY[draft.autonomy][1]))
-          .when(this.library.length > 0, (row) => row
-            .child(label("Skills it can use"))
-            .child(h_flex().flex_wrap().gap(6).children(this.library.map(({ id, title, about }) => this.chip(t, `bots-new-pack-${id}`, title, choose(() => {
-              draft.packs = draft.packs.includes(id) ? draft.packs.filter((one) => one !== id) : [...draft.packs, id];
-            }), draft.packs.includes(id)).tooltip(about))))
-            .children(this.library.filter((pack) => pack.cost && draft.packs.includes(pack.id)).map((pack) => div().text_size(11.5).text_color(t.dim).child(`${pack.title}: ${pack.cost}`))))
-          .child(h_flex().pt(10).gap(10).items_center()
-            .child(toggle(UI, t, "bots-new-main", draft.main, "Main bot", choose(() => { draft.main = !draft.main; })))
-            .child(v_flex().flex_1().min_w(0).child(div().text_size(12.5).text_color(t.foreground).child("Main bot"))
-              .child(div().text_size(11.5).text_color(t.dim).child(`The one you talk to first. It knows the others and passes work on.${draft.main && mainBot(this) ? ` Now that is ${mainBot(this).name}.` : ""}`)))))
-        .when(!bot, (el) => el
-          .child(label(this.bots.length ? "Members" : "Members: make a bot first, or add them later"))
-          .child(h_flex().flex_wrap().gap(6).children(this.bots.map(member)))
-          .when(draft.members.length > 0, (row) => row
-            .child(label("Who gets your messages that mention nobody"))
-            .child(h_flex().flex_wrap().gap(6).children([null, ...draft.members].map(host)))))
-        .child(this.noticeView(t))
-        .child(h_flex().pt(12).gap(8)
-          .child(this.button(t, "bots-create", creating ? "Creating…" : "Create", (_e, cx) => this.create(cx), { primary: true, off: creating || !ID.test(id) || (bot && alone) }))
-          .child(this.button(t, "bots-cancel", "Cancel", (_e, cx) => this.go({ kind: "page", id: "home" }, cx)))));
+      .child(v_flex().id("bots-form").flex_1().min_h(0).w_full().overflow_y_scroll().items_center().px(20).pt(14).pb(40)
+        .child(v_flex().flex_none().w_full().max_w(520).gap(14)
+          .when(Boolean(this.part), (el) => el.child(h_flex().gap(6).justify_center().child(other("bot", "A bot")).child(other("room", "A room of bots")).child(other("channel", "A messenger"))))
+          .child(h_flex().justify_center().pt(8).pb(4).child(bot ? avatar(UI, t, { id }, "idle", 62, t.background) : herd(UI, t, this.bots.filter((one) => draft.members.includes(one.id)), 62, t.background)))
+          .child(who).child(bot ? how : members)
+          .child(this.noticeView(t))
+          .child(h_flex().gap(8).justify_end()
+            .child(this.button(t, "bots-cancel", "Cancel", (_e, cx) => this.go({ kind: "page", id: "home" }, cx)))
+            .child(this.button(t, "bots-create", creating ? "Creating…" : "Create", (_e, cx) => this.create(cx), { primary: true, off: creating || !this.ready() })))));
   }
 
   narrow() {
@@ -1087,7 +1165,7 @@ export default class Bots extends View {
 
   render(cx) {
     this.drawn = !this.page; // not in a tab that isn't shown, nor behind a bot's page
-    const t = theme();
+    const t = legible(theme());
     if (this.leads) return div();
     if (this.part) return this.partView(t, cx);
     const narrow = this.narrow(), inside = Boolean(this.selected || this.form || this.place);

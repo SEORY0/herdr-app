@@ -1246,7 +1246,8 @@ fn materialize_text_view(
         crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
         crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
     }
-    .style(TextViewStyle::from_theme(&Theme::global(cx)));
+    // HERDR: code lies in round boxes, as in cards and bubbles.
+    .style(TextViewStyle::from_theme(&Theme::global(cx)).with_code_block(StyleRefinement::default().rounded(gpui::px(10.0))));
     if let Some(selectable) = behavior.selectable {
         view = view.selectable(selectable);
     }

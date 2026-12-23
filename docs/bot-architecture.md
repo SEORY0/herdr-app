@@ -307,14 +307,15 @@ nightherd-botd room stop design bob
 
 | File | What it does |
 | --- | --- |
-| `mod.json` | a dialog and two palette entries; the default layout names the mod itself (Phase 9) |
-| `main.js` | the view: list, forms, chats, rooms; and which part of the default layout a copy draws |
+| `mod.json` | a dialog, and two palette entries; the default layout places its parts itself (Phase 9) |
+| `main.js` | the view, whole or one part of it, and what all its pages share |
 | `client.js`, `store.js` | runs `nightherd-botd --json …` with `exec` and turns failures into errors with a code; the one look all copies share |
-| `side.js`, `head.js`, `home.js`, `automations.js`, `about.js` | the parts and pages of the default layout (Phase 9) |
-| `coding.js` | who does the coding work and where, and the jobs over the composer (Phase 11) |
+| `side.js`, `head.js`, `home.js`, `automations.js`, `channels.js` | the list of bots with the button to the terminals, the row over the page, the overview, and the pages that belong to no single bot |
+| `chat.js`, `about.js` | a chat or a room, and what is beside it |
+| `memory.js`, `subagents.js`, `routines.js`, `coding.js` | a bot's pages for its memory (Phase 3), subagents (Phase 4) and routines (Phase 5), and who does coding work and where (Phase 11) |
 | `library.js` | the skills a bot can use, its own and those of the app, and the list after a `/` (Phase 12) |
-| `memory.js`, `subagents.js`, `routines.js`, `channels.js` | a bot's pages for its memory (Phase 3), subagents (Phase 4) and routines (Phase 5), and the messengers (Phase 6) |
-| `look.js` | what the pages draw alike: the sheep, switches, lists of choices, the composer |
+| `work.js` | in the view of the terminals: what bots have under way, the row over a terminal of theirs, and what came of a job whose terminal is gone |
+| `look.js` | the shapes they are all made of: the sheep, switches, lists of choices, the place to write |
 | `transcript.js`, `diff.js` | what is shown for a log, and for a change; pure functions |
 
 Mods cannot open sockets, so the mod runs the CLI. It looks for `nightherd-botd` on PATH, then in
@@ -327,12 +328,14 @@ The default layout shows it (Phase 9). In others, open it with **Bots** or **Bot
 { "id": "bots", "type": "block", "content": { "mod": "bots", "props": { "room": "design" } } }
 ```
 
+#### In a chat
+
 - **Status** comes from the app's own terminals with the label `herdr.bot`, on this computer.
 - **Unread** counts are kept as the shared value `bots.seen`, per app home, so every view of the mod agrees on them.
-- **Ctrl+Enter** (Cmd+Enter on a Mac) sends. A send that got no answer keeps its text, and sending it again uses the same `client_id`.
-- **Stop** on a member runs `room stop`. It also presses Escape in the bot's terminal if that is working and has a pane in the
-  window; otherwise it opens the terminal and says so.
-- **Approvals** are answered in the terminal: a blocked bot shows a card that opens it.
+- **Enter** sends, **Shift+Enter** starts a new line. What is sent shows in the chat at once and goes out in order, while the next can be written. What got no answer
+  and is not in the log either is back where it was written, and sending it again uses the same `client_id`.
+- **Stop** ends the turn that a bot is at (`hc interrupt`). On a member of a room it runs `room stop` first, which takes back what the room has queued for it.
+- **Approvals** are answered in the terminal: a blocked bot shows a card that leads there.
 - **No daemon**: lists and history still work, because the CLI then reads the store itself. Nothing is delivered until
   "Start the daemon" (`core ensure`). A missing `nightherd-botd` and other failures are shown in place.
 
@@ -884,20 +887,34 @@ As in Phase 3, the caller is known by its terminal, which stops a bot that means
 
 ## Phase 9: terminals and bots in one window
 
-In the default layout the middle of the window is a stack, `center`, of two children: `work`, the terminals with their tabs, and
-`home`, the pages of the `bots` mod. The sidebar has a row for **Home** and one for **Automations** over the spaces, and the bots and
-rooms between spaces and agents. Everything else about the terminals stays as it was, and the other layouts are unchanged: there the
-mod is the dialog of Phase 2, now with the same two pages.
+Talking to bots and looking at terminals are two views of the default layout, and one button at the lower left of each leads to the other. They are the two
+children of the stack `center`:
+
+- `home`, **Bots**: who there is, the chat, and beside it what the bot is at, its memory and its folder. No spaces, tabs or terminals.
+- `work`, **herdr**: spaces, agents, tabs and terminals, with what bots have under way listed first.
+
+The other layouts are unchanged: there the mod is the dialog of Phase 2, now with the same pages, and opens terminals in peek.
+
+### From a bot to its work
+
+The button follows the work. From the chat of a bot that has a job under way it leads to the terminal where that job runs, or to the bot's own terminal while the bot
+itself works or did something since the person last looked. Without any of that the terminals are as they were left. **Watch** and **Respond** in a chat lead to the
+same place, and the button there leads back to the bot whose terminal shows.
+
+Bots and jobs run in terminals without a pane, and stay so: the terminal is shown in an agent block, in place of the tabs. That block takes only an agent
+that was chosen (`"agent": "chosen"`). When a job ends and its terminal closes, its report takes the place; no other terminal does, so what the person types
+never lands in one they did not choose. A terminal that the person keeps as a tab is shown in its tab.
 
 ### Pages
 
-- **Home**: a job to give, to a bot, or to a program on this computer in a tab or in a worktree of its own (the `worktree` dialog); what
+- **Overview**: a job to give, to a bot, or to a program on this computer in a tab or in a worktree of its own (the `worktree` dialog); what
   needs the person, with the answer where one click is enough; what is under way, next and done (`activity`). What waits in the terminal of an
   agent in the person's own tabs is there too. Posts to a messenger, which have to be read whole, are only linked.
 - **Automations**: whether bots work while nobody looks (Phase 8), what bots suggest, each routine with its switch, and six routines
   to begin with. One that is chosen fills in the form and starts nothing.
-- **Beside a chat** (`home-panel`): the bot with all that can be changed about it, its memory, its jobs, and the changes and files of
-  the folder it works in. It shows by itself from 860 px on, until the person says otherwise.
+- **Channels**: the messengers, and what waits to go out (Phase 6).
+- **Beside a chat** (`home-panel`): what the bot is for, its jobs and its routines; its memory; the changes and files of the folder it works in; and behind the
+  gear all that can be changed about it. Beside a room is who is in it. It shows by itself where there is room for both, until the person says otherwise.
 
 ### Parts
 
@@ -905,37 +922,42 @@ One mod draws all of it. A block's `part` prop says which part a copy is; withou
 
 | `part` | Block | Draws |
 | --- | --- | --- |
-| `side` | `bots` in the sidebar | the bots and rooms, as marks when it is narrow |
-| `head` | `home-top` | whose page it is and what can be done with it; the window's title bar there |
-| `page` | `home-page` | Home, Automations, a chat, a form |
+| `top`, `side`, `foot` | `bots-top`, `bots`, `bots-foot` | search and new; the bots and rooms, as marks when it is narrow; the button to the terminals, the overview and the settings |
+| `head` | `home-top` | whose chat it is, or which of the pages; the window's title bar there |
+| `page` | `home-page` | a page, a chat, a form |
 | `tabs`, `panel` | `home-panel-tabs`, `home-details` | what is beside a chat |
+| `crew` | `bots-work` in the sidebar of `work` | what bots have under way, over the spaces |
+| `work`, `over` | `bot-work-head`, `bot-work-over` | the row over a bot's terminal, and what came of a job whose terminal is gone |
 
 - What the person chose is the shared value `bots.at`, `{ kind, id, t }` with a `kind` of `page`, `bot` or `room`; every part draws what it says. `t` is when, so
-  that choosing the same one again counts. A page can be opened on one thing (`open`, a routine) or to make one (`make`, a bot).
+  that choosing the same one again counts. A page can be opened on one thing (`open`, a routine) or to make one (`make`, a bot). `bots.watch` is whose terminal is looked at.
 - All copies share one look at the daemon (`store.js`): `overview` every 2.5 seconds with work under way, else every 8.5, and only while
   the window can be seen. A look that began earlier than another one never takes back what that one found.
 - Other shared values: `bots.tab`, `bots.panel` and `bots.peek` (what is beside a chat, whether, and whose screen shows), `bots.who`,
-  `bots.where` and `bots.apart` (who gets a job on Home, where, and whether in a worktree), `bots.needs` (the number beside Home), `bots.folder`
-  (what `changes` and `files` beside a chat are of, through their `follow` prop), `bots.autostart`.
+  `bots.where` and `bots.apart` (who gets a job on the overview, where, and whether in a worktree), `bots.needs` (how many things wait for the person), `bots.folder`
+  (what `changes` and `files` beside a chat are of, through their `follow` prop), `bots.watched` (when each bot's work was last looked at), `bots.autostart`.
+- The sidebars of the two views, `bots-sidebar` and `sidebar`, are one for the person: what is done to the width of one, or to hide it, is done to the other.
 - The first part that finds bots and no daemon starts it (`core ensure`), once per window, unless `bots.autostart` is `false`. One that is
   gone later was stopped on purpose and stays so.
-- The commands `bots.home`, `bots.automations` and `bots.new` open those pages, from `nightherd do` and from `keys.json`; `layout.select`
-  with `{"stack": "center", "child": "home"}` shows what was there last.
+- The commands `bots.home`, `bots.automations` and `bots.new` open those pages, from `nightherd do` and from `keys.json`; `mod.open` with
+  `{"name": "bots"}` leads from either view to the other, and `layout.select` with `{"stack": "center", "child": "home"}` shows what was there last.
 
 ### In the app
 
-Two things in `src/` make a page over the terminals behave, and both hold for any mod: they look for a stack with the shown tab's
+Three things in `src/` make this behave, and they hold for any mod. The first two look for a stack with the shown tab's
 terminals in one child and not for bots.
 
 - Choosing a space, a tab, a pane or an agent brings the child with the terminals forward (`Node::covering_tab`, `uncover_tab`).
 - The keys that close a pane or tab close the page first: what they would close cannot be seen.
+- An agent block with `"agent": "chosen"` never falls back to another agent.
 
 ### Limits
 
 - A window that is covered or minimized does not look at the daemon; the daemon tells the system itself then (Phase 5).
-- The number beside Home counts agents of this computer only.
-- What a program on Home was told to do is in its tab, not in a bot's history.
+- What waits in the person's own tabs is counted for agents of this computer only.
+- What a program on the overview was told to do is in its tab, not in a bot's history.
 - The interface is in English.
+
 ## Phase 11: a main bot, and coding work
 
 Grok Bot has one bot that the person talks to and that passes work on: to the other bots, which each do one thing, and coding work to Grok Build. This
@@ -943,7 +965,7 @@ phase is that arrangement. Nothing here is needed to use bots one by one as befo
 
 ### The main bot
 
-The person names it with `nightherd-botd settings set primary <bot>`, or in the window; there it is the first and the largest, and what Home writes to. Every other bot can take its place, and
+The person names it with `nightherd-botd settings set primary <bot>`, or in the window; there it is the first and the largest, and what the overview writes to. Every other bot can take its place, and
 none is chosen without the person. When the main bot starts it is told, after its persona, what its part is (`src/service/assistant.rs`):
 
 - which other bots there are, with their `name`, `about` and folder (up to 40, `list_bots` has all), and to pass on to them what they are for;
@@ -1047,9 +1069,9 @@ for a bot, and for all coding work (Phase 11). In the form for a new bot `everyd
 ### In the window
 
 - **Library** beside a chat, and in the dialog: the bot's own skills, and each pack with its switch, whose it is, under which license, what it costs, and the text of every skill.
-- A `/` at the start of a message to a bot offers what it can use. The message is kept as it was written; what is typed to the bot says that the person started that skill and how to read it. This is only for messages of
+- A `/` at the start of a message to a bot offers what it can use, and so does the **+** beside it. Enter takes the first one while a name is being typed, and sends once it is whole. The message is kept as it was written; what is typed to the bot says that the person started that skill and how to read it. This is only for messages of
   the person to one bot, not for rooms, channels or other bots, and only for a skill the bot has: `/clear` and the like go to its program.
-- **Skills** under "Coding work" of the main bot, and "Skills it can use" in the form for a new bot.
+- **Skills** under "Coding work, for all bots" behind the gear beside a chat, and in the form for a new bot.
 
 ### IPC and command line
 
@@ -1075,7 +1097,20 @@ nightherd-botd settings set coding-packs pstack
 - A bot that is running has the new list with its next message, but `claude` may read the library unasked only from its next start on.
 - What a newer version no longer has stays in `.state/library`.
 - A skill of the bot's own that is held back (Phase 3) still hides the app's of the same name.
-- The list after a `/` is chosen from with the mouse, or by typing the name to its end.
+- In the list after a `/` the arrow keys do not choose: they move in what is written. Enter takes the first one, the mouse any other.
+
+## Phase 13: a calm look
+
+Phase 9 had put bots between the spaces and the agents. Now talking to them has a view of its own, and all that is drawn for bots was drawn anew. How it works since then is said where it belongs: the two views
+and the button between them under Phase 9, the chat under Phase 2. This is on what it is made of.
+
+- `look.js` has the shapes that all pages share: cards, rows, round buttons, switches, lists of choices, the place to write. A page only puts them together. Corners are round, and space parts things, not lines.
+- What stands out of a page is mixed from the theme's own `background` and `foreground` (`card`, `edge`, `lit`), so that every theme has it. Color is for faces, for code, and for what needs the person.
+- `night`, nearly black and without a tint, is the default where windows are dark. `graphite`, `ink`, `moss` and `paper` are as they were.
+- A theme can have dark terminals in light windows. Then the pages lie on what the windows are made of (`legible`).
+- The sidebar, the tabs and the menus around the terminals (`sheet-side`, `sheet-tabs`, `menu`) have the same shapes, so that the two views are one window.
+
+In `src/`, for every mod and layout: the gap for a Mac's window buttons is found also where the sidebar is deeper in the layout, and code blocks in a mod's Markdown have round corners.
 
 ## Roadmap
 
@@ -1090,9 +1125,10 @@ nightherd-botd settings set coding-packs pstack
 | **6** | Channels: bots and rooms answer allowed people in a messenger, Slack by Socket Mode first, with the rest waiting for the person. |
 | **7** | The fork's own name, command, home and icon: Nightherd. |
 | **8** | Working while nobody looks: levels of autonomy, starting at login, staying awake, and one look at what was done and what waits. |
-| **9** | Terminals and bots in one window: Home, Automations, bots in the sidebar, and a panel beside each chat. |
+| **9** | Terminals and bots in one window: a view for each, one button between them that follows the work, and a panel beside each chat. |
 | **11** | A main bot that knows the others and asks them, and coding work for the agent the person chose. |
 | **12** | Skills that come with the app, in packs that the person switches on for bots and for coding work: everyday ones, pstack, and two after Grok Build. |
+| **13** | A calm look: talking to bots has a view of its own, and all of it is made of the same few shapes. |
 
 `nightherd-botd` is a program of its own that has to be installed. The window starts it when there are bots (Phase 9), the system does
 at login if the person says so (Phase 8), and `nightherd-botd core ensure` does at any time.

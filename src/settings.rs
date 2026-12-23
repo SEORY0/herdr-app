@@ -1,7 +1,7 @@
 //! Live settings and the resolved layout look, including persisted app zoom.
 //!
 //! A theme is a palette plus optional color overrides: a built-in preset
-//! (graphite, ink, moss, paper) or `themes/<name>.json`. Chrome colors are
+//! (night, graphite, ink, moss, paper) or `themes/<name>.json`. Chrome colors are
 //! derived from the palette (dark or light by its background), so every
 //! theme is consistent and overrides only need what they change.
 
@@ -29,6 +29,19 @@ struct Palette {
 
 const DARK_STATUS: Option<[u32; 3]> = Some([0xe5c07b, 0xf0705f, 0x76a8ff]);
 
+/// Nearly black and without a tint, so that only faces, code and what needs
+/// somebody have a color.
+const NIGHT: Palette = Palette {
+    background: 0x131315,
+    foreground: 0xd4d4d6,
+    selection: 0x3a3f4a,
+    cursor: None,
+    status: DARK_STATUS,
+    ansi: [
+        0x434347, 0xe58a90, 0x9fc78f, 0xdcc07f, 0x8bb2ee, 0xbaa2de, 0x86c3ca, 0xd4d4d6, 0x808086, 0xf2a6ab, 0xb9dca9, 0xefd79e, 0xaccbf8,
+        0xd0baef, 0xa5dbe1, 0xf2f2f3,
+    ],
+};
 const GRAPHITE: Palette = Palette {
     background: 0x17191d,
     foreground: 0xd2d4d9,
@@ -77,14 +90,15 @@ const PAPER: Palette = Palette {
     ],
 };
 
-pub const PRESETS: &[&str] = &["graphite", "ink", "moss", "paper"];
+pub const PRESETS: &[&str] = &["night", "graphite", "ink", "moss", "paper"];
 
 /// The theme a layout without one shows, by appearance.
-pub const DEFAULT_DARK: &str = "graphite";
+pub const DEFAULT_DARK: &str = "night";
 pub const DEFAULT_LIGHT: &str = "paper";
 
 fn preset(name: &str) -> Option<&'static Palette> {
     match name {
+        "night" => Some(&NIGHT),
         "graphite" => Some(&GRAPHITE),
         "ink" => Some(&INK),
         "moss" => Some(&MOSS),
@@ -741,7 +755,7 @@ pub fn path() -> std::path::PathBuf {
 
 thread_local! {
     static CURRENT: RefCell<(Rc<Settings>, Rc<Theme>)> =
-        RefCell::new((Rc::new(Settings::default()), Rc::new(resolve(&GRAPHITE, &BTreeMap::new()))));
+        RefCell::new((Rc::new(Settings::default()), Rc::new(resolve(&NIGHT, &BTreeMap::new()))));
 }
 
 const ZOOM_MIN: f32 = 0.5;
@@ -955,7 +969,7 @@ pub fn set(s: Settings) -> bool {
     CURRENT.with(|c| {
         // Read the theme even when the settings are the same: its file may
         // have new colors under the same name.
-        let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
+        let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (NIGHT.clone(), BTreeMap::new()));
         colors.extend(s.colors.clone());
         let theme = resolve(&p, &colors);
         if *c.borrow().0 == s && *c.borrow().1 == theme {
@@ -1154,8 +1168,10 @@ mod tests {
             crate::vt::contrast(rgb("dim"), rgb("chrome"))
         };
         let light = contrast(&PAPER);
-        let dark = contrast(&GRAPHITE);
-        assert!(light >= dark, "light sidebar contrast {light:.2} is below dark {dark:.2}");
+        for palette in [&NIGHT, &GRAPHITE] {
+            let dark = contrast(palette);
+            assert!(light >= dark, "light sidebar contrast {light:.2} is below dark {dark:.2}");
+        }
 
         let overrides = BTreeMap::from([("dim".into(), "#123456".into())]);
         assert_eq!(resolve(&PAPER, &overrides)["dim"], "#123456");

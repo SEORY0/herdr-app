@@ -30,7 +30,8 @@ pub enum Content {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pane: Option<PaneFrame>,
     },
-    /// An agent's terminal, full size (`"focused"`: the selected agent).
+    /// An agent's terminal, full size (`"focused"`: the selected agent, else the
+    /// focused pane's or the first; `"chosen"`: only the selected one).
     Agent { agent: String },
 }
 
@@ -915,6 +916,15 @@ impl Node {
             Kind::Stack { children, active, .. } => active_child(children, active.as_deref()),
             _ => None,
         }
+    }
+
+    /// The nodes that share this one's top left corner, from itself down: the
+    /// first shown child of each row and column, the one a stack shows.
+    pub fn corner(&self) -> impl Iterator<Item = &Node> {
+        std::iter::successors(Some(self), |n| match &n.kind {
+            Kind::Stack { .. } => n.active_child(),
+            _ => n.children().iter().find(|c| !c.hidden),
+        })
     }
 
     /// Swaps two nodes' places in the tree (sizes stay with the places).
