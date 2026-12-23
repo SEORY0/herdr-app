@@ -110,6 +110,11 @@ fn tools(coding: bool) -> Value {
                 "description": text("What it is about, in a few words"),
                 "folder": text("The absolute folder of the project. Ask the person if you do not know it"),
                 "agent": { "type": "string", "enum": CODING_AGENTS, "description": "Only when the person asked for this one" },
+                "cloud": {
+                    "type": "boolean",
+                    "description": "In a cloud session of Claude Code, which goes on while the person's machine is off. Only if the person \
+                                    allowed it. It has only what is on GitHub, cannot ask anything, and pushes a branch",
+                },
             }),
             &["job", "description", "folder"]
         ),
@@ -221,7 +226,7 @@ fn request(tool: &str, given: &Value, bot: &str) -> Option<Request> {
             by_caller(pass(Request::new("task.start").with("bot", bot), &names))
         }
         replies::CODING => {
-            let names = [("job", "text"), ("description", "title"), ("folder", "working_directory"), ("agent", "harness")];
+            let names = [("job", "text"), ("description", "title"), ("folder", "working_directory"), ("agent", "harness"), ("cloud", "cloud")];
             by_caller(pass(Request::new("task.start").with("bot", bot).with("coding", true), &names))
         }
         "list_bots" => Request::new("bot.list"),
@@ -258,6 +263,13 @@ fn request(tool: &str, given: &Value, bot: &str) -> Option<Request> {
 
 fn said(tool: &str, body: &Value, bot: &str) -> String {
     match tool {
+        replies::CODING if body["task"]["cloud"].is_object() => format!(
+            "Handing {} to the cloud, from the branch {}.{} Its report will reach you as a message when it is over, which may take hours; \
+             tell the person that it goes on while this machine is off, and end your turn.",
+            word(&body["task"]["id"]),
+            word(&body["task"]["cloud"]["from_branch"]),
+            if body["task"]["cloud"]["uncommitted"] == true { " It does not have the changes here that are not committed: tell the person." } else { "" },
+        ),
         replies::CODING => format!(
             "Started coding agent {} ({}). Its report will reach you as a message when it is over; tell the person that it is at work, and end your turn.",
             word(&body["task"]["id"]),
@@ -379,6 +391,11 @@ mod tests {
             (&coding["bot"], &coding["coding"], &coding["text"], &coding["working_directory"], coding.get("harness")),
             (&json!("ada"), &json!(true), &json!("Fix it"), &json!("/app"), None)
         );
+        let cloud = tool("start_coding", json!({"job": "Fix it", "description": "It", "folder": "/app", "cloud": true}));
+        assert_eq!(serde_json::from_str::<Value>(&text(&cloud)).unwrap()["cloud"], true);
+        let handed = json!({"task": {"id": "s-3", "harness": "claude", "cloud": {"from_branch": "main", "uncommitted": true}}});
+        let said = said(replies::CODING, &handed, "ada");
+        assert!(said.starts_with("Handing s-3 to the cloud, from the branch main. It does not have the changes"), "{said}");
         let failed = tool("read_skill", json!({"name": "x"}));
         assert_eq!((text(&failed).as_str(), &failed["result"]["isError"]), ("no such skill", &json!(true)));
         assert_eq!(tool("rm", json!({}))["error"]["code"], -32602);

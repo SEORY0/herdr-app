@@ -20,8 +20,8 @@ async function ask(botd) {
     const waiting = all.waiting ?? [];
     // A post is decided on with all it says, and not by its first line.
     const outgoing = waiting.some((one) => one.kind === "outgoing") ? (await botd(["channel", "list"])).waiting ?? [] : [];
-    // The daemon that runs does not know yet that there are skills for coding work, or that bots ask with options to pick from.
-    const early = (all.settings && !all.settings.coding?.packs) || all.bots?.some((bot) => bot.open_choices === undefined);
+    // The daemon that runs does not know yet that there are skills for coding work, that such work can go to the cloud, or that bots ask with options to pick from.
+    const { coding } = all.settings ?? {}, early = (all.settings && !(coding?.packs && "cloud" in coding)) || all.bots?.some((bot) => bot.open_choices === undefined);
     if (daemon.state === "online" && early) daemon = { state: "old" };
     return {
       daemon, waiting, outgoing, bots: all.bots ?? [], rooms: all.rooms ?? [], routines: all.routines ?? [], tasks: all.tasks ?? [],

@@ -98,7 +98,7 @@ function open_window(options: Options = {}) {
   };
   const it: any = {
     node, terminals: options.terminals ?? [], panes: options.panes ?? [], calls: [], effects: [], area: { y: 0, height: 0, content: 0 }, // where every scroll area is
-    look: { bots: [ada, bob], rooms: [design], routines: [], tasks: [], channels: [], waiting: [], problems: [], autostart: null, settings: { coding: { agent: "claude", agents: ["claude", "codex"], autonomy: "ask", projects: [], packs: [] } }, ...options.look },
+    look: { bots: [ada, bob], rooms: [design], routines: [], tasks: [], channels: [], waiting: [], problems: [], autostart: null, settings: { coding: { agent: "claude", agents: ["claude", "codex"], autonomy: "ask", projects: [], packs: [], cloud: false } }, ...options.look },
     answers: {
       status: ok({ version: "0" }), overview: () => ok(it.look), activity: ok({ activity: [], more: false }), history: ok({ entries: [] }), "room history": ok({ room: design, messages: [] }),
       "routine list": () => ok({ routines: it.look.routines }), "routine notices": ok({ notices: [] }), "task list": ok({ tasks: [] }), "library list": ok({ packs: [] }), ...options.answers,
@@ -793,6 +793,9 @@ test("a subagent's report is in the chat in its own words", async () => {
   const other = await open({ props: { bot: "ada" }, answers: { history: ok({ entries: dm }) } });
   expect(textOf(find(other.draw(), "bots-msg-in-m1"))).toStartWith("@s-1");
   expect((transcript as any).fromTask({ kind: "task", text: "odd" })).toEqual({ title: "", text: "odd" });
+  const back = { id: "s-8", title: "Fix the login", state: "done", report: "Fixed.", error: null, cloud: { branch: "claude/login", commit: "1a2b" } };
+  const cloud = (transcript as any).fromTask({ kind: "task", text: `[herdr subagent] The coding agent in the cloud you started finished.\n\`\`\`json\n${JSON.stringify(back, null, 2)}\n\`\`\`` });
+  expect(cloud).toEqual({ title: "Fix the login", text: "Fixed.\n\nIts work is on GitHub, in the branch claude/login.", coding: true, cloud: back.cloud });
 });
 
 const morning = {
@@ -1369,7 +1372,7 @@ test("the first page shows what waits for the person, what goes on and what was 
 });
 
 test("the automations page says what goes on by itself, and begins new ones", async () => {
-  const s = await open({ look: { routines: [morning], settings: { keep_awake: "working", keep_awake_supported: true, coding: { autonomy: "ask", projects: [], packs: [], agents: [] } }, autostart: { supported: true, enabled: false } }, answers: { settings: ok({}), autostart: ok({}), routine: ok({}), "routine show": ok({ runs: [] }), "routine preview": ok({ next: [], local: [], event: true, time_zone: "UTC" }) } });
+  const s = await open({ look: { routines: [morning], settings: { keep_awake: "working", keep_awake_supported: true, coding: { autonomy: "ask", projects: [], packs: [], cloud: false, agents: [] } }, autostart: { supported: true, enabled: false } }, answers: { settings: ok({}), autostart: ok({}), routine: ok({}), "routine show": ok({ runs: [] }), "routine preview": ok({ next: [], local: [], event: true, time_zone: "UTC" }) } });
   await s.click("bots-page-automations");
   expect(s.text("bots-background")).toContain("Bots work in the background");
   await s.click("bots-background-login");
@@ -1482,7 +1485,7 @@ test("a new bot gets a folder before it works on its own", async () => {
 
 const grok = { key: "grok", name: "Grok", icon: "g.svg", run: ["grok"], installed: true };
 /** What is known with a main bot and a coding agent. */
-const withMain = (more: object = {}) => ({ bots: [ada, { ...bob, primary: true }], settings: { keep_awake: "off", keep_awake_supported: true, primary: "bob", coding: { agent: "grok", autonomy: "edits", projects: ["/home/me/app"], packs: [], agents: ["claude", "codex", "grok"], ...more } } });
+const withMain = (more: object = {}) => ({ bots: [ada, { ...bob, primary: true }], settings: { keep_awake: "off", keep_awake_supported: true, primary: "bob", coding: { agent: "grok", autonomy: "edits", projects: ["/home/me/app"], packs: [], cloud: false, agents: ["claude", "codex", "grok"], ...more } } });
 
 test("the main bot comes first, and one is asked for until there is one", async () => {
   const s = await open({ props: { part: "side" }, layout: shipped, look: withMain() });
@@ -1688,6 +1691,52 @@ test("who does coding work, how far and where is chosen beside a bot", async () 
   expect(other.text()).toContain("Coding work, for all bots Done by Grok");
 });
 
+test("coding work can go to the cloud, where Claude Code does it", async () => {
+  const look = withMain(), answers = { "task start": ok({}), settings: ok({}) };
+  const setup = await open({ props: { part: "panel" }, layout: shipped, data: at("bot", "bob", { "bots.tab": "setup" }), programs: [grok], look, answers });
+  await setup.click("bots-coding-cloud-about");
+  expect(setup.calls).toContainEqual(["settings", "set", "coding-cloud", "on"]);
+  const jobs = await open({ props: { part: "panel" }, layout: shipped, data: at("bot", "ada", { "bots.tab": "jobs" }), programs: [grok], look, answers });
+  jobs.view.page.job.type("Fix the signup");
+  await jobs.click("bots-task-coding");
+  await jobs.click("bots-task-setup");
+  expect(find(jobs.draw(), "bots-coding-who-jobs")).not.toBeNull();
+  await jobs.click("bots-task-cloud");
+  // Who does it here, and how far that goes, does not matter there.
+  expect([find(jobs.draw(), "bots-task-setup"), find(jobs.draw(), "bots-coding-who-jobs")]).toEqual([null, null]);
+  expect(jobs.text()).toContain("It has what you pushed to GitHub");
+  await jobs.click("bots-task-start");
+  expect(jobs.calls).toContainEqual(["task", "start", "--bot", "ada", "--cloud", "--cwd", "/home/me/app", "Fix the signup"]);
+});
+
+test("a job in the cloud is followed without a terminal, and leaves its branch", async () => {
+  const task = { id: "s-8", bot: "ada", title: "Fix the login", state: "running", coding: true, harness: "claude", cloud: { from_branch: "main", begun: true, handed: true } };
+  let now: any = { ...task, text: "Fix it", report: null };
+  const w = await shell({ data: chat("ada"), terminals: [ofBot("ada", "t1", "idle")], look: { tasks: [task] }, answers: { "task show": () => ok({ task: now }), "task list": () => ok({ tasks: [now] }), "task stop": ok({}) } });
+  expect(w.text("side", "bots-side-bot-ada")).toBe("Ada In the cloud · Fix the login");
+  expect(w.text("page", "bots-job-s-8")).toBe("Fix the login Claude in the cloud · working Details");
+  // The way to the terminals does not lead to it: there is none.
+  expect(w.parts.foot.view.next()).toBeNull();
+  w.terminals[0].status = "working";
+  expect(w.text("side", "bots-side-bot-ada")).toBe("Ada Working…");
+  expect(w.parts.foot.view.next()).toMatchObject({ bot: { id: "ada" }, word: "working" });
+  await w.press("page", "bots-job-open-s-8");
+  expect(w.showing()).toEqual(["work", "bot-work", "bot-work-over"]);
+  expect(w.text("over")).toContain("It goes on in the cloud. What comes of it shows here.");
+  await w.press("over", "bots-over-away");
+  expect(w.effects.at(-1)).toEqual(["open_url", "https://claude.ai/code"]);
+  // To stop it here is to wait no more.
+  expect(w.text("work", "bots-work-stop")).toBe("Stop waiting");
+  await w.press("work", "bots-work-stop");
+  expect(w.calls).toContainEqual(["task", "stop", "s-8"]);
+  now = { ...now, state: "done", report: "Fixed.", cloud: { ...task.cloud, branch: "claude/login" }, updated_at: "2026-01-01T00:00:00Z" };
+  w.look.tasks = [];
+  await w.later();
+  expect(w.text("over")).toContain("Claude in the cloud is done");
+  expect(w.text("over")).toContain("Its work is on GitHub, in the branch claude/login.");
+  expect(find(w.parts.over.draw(), "bots-over-away")).toBeNull();
+});
+
 test("the sidebar says of each bot what it is at, or else what was said last", async () => {
   const last = { from: "user", text: "Look at the\ntests", at: "2026-01-01T00:00:00Z" };
   const w = await shell({ look: { bots: [{ ...ada, last }, { ...bob, last: { ...last, from: "bob", text: "All green" } }] }, terminals: [ofBot("ada", "t1", "working")] });
@@ -1698,8 +1747,9 @@ test("the sidebar says of each bot what it is at, or else what was said last", a
   expect(w.text("side", "bots-side-bot-ada")).toBe("Ada You: Look at the tests");
 });
 
-test("a daemon that knows nothing of coding work, or of its skills, has to start again", async () => {
-  for (const more of [{}, { coding: { autonomy: "ask", projects: [], agents: [] } }]) {
+test("a daemon that knows nothing of coding work, of its skills or of the cloud has to start again", async () => {
+  const coding = { autonomy: "ask", projects: [], agents: [] };
+  for (const more of [{}, { coding }, { coding: { ...coding, packs: [] } }]) {
     const s = await open({ look: { settings: { keep_awake: "off", keep_awake_supported: true, ...more } } });
     expect(s.text()).toContain("The daemon is from before the last update");
   }

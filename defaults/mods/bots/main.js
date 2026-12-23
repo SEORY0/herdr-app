@@ -24,7 +24,7 @@ import { ChannelsPage, lineColor, lineWord } from "./channels.js";
 import { chooser } from "./characters.js";
 import { Chat } from "./chat.js";
 import { client, places } from "./client.js";
-import { mainBot } from "./coding.js";
+import { away, mainBot } from "./coding.js";
 import { Head } from "./head.js";
 import { HomePage, needs } from "./home.js";
 import { LibraryPage, beginWith, chosen, insert, naming, repertoire } from "./library.js";
@@ -254,7 +254,7 @@ export default class Bots extends View {
     const at = shared("bots.watch"), bot = at && this.bots.find((one) => one.id === at.bot);
     if (!bot) return null;
     // Only what is under way is in the lists.
-    const task = at.task ? this.tasks.find((one) => one.id === at.task) ?? { id: at.task, bot: bot.id, title: at.title, harness: at.harness, coding: at.coding, gone: true } : null;
+    const task = at.task ? this.tasks.find((one) => one.id === at.task) ?? { id: at.task, bot: bot.id, title: at.title, harness: at.harness, coding: at.coding, cloud: at.cloud, gone: true } : null;
     return { bot, task, terminal: task ? this.taskTerminal(task.id) : this.terminal(bot.id) };
   }
 
@@ -269,7 +269,7 @@ export default class Bots extends View {
       else if (!this.node(CREW)) this.notice = { text: task ? "Its terminal is gone. What came of it is in the chat." : "It is not running. It starts with the next message." };
       return;
     }
-    setShared("bots.watch", { bot: id, name: this.bots.find((one) => one.id === id)?.name ?? id, task: job, ...(task ? { title: task.title, harness: task.harness, coding: task.coding } : {}), t: Date.now() });
+    setShared("bots.watch", { bot: id, name: this.bots.find((one) => one.id === id)?.name ?? id, task: job, ...(task ? { title: task.title, harness: task.harness, coding: task.coding, cloud: task.cloud } : {}), t: Date.now() });
     run("layout.select", { stack: VIEWS, child: CREW });
     run("layout.select", { stack: "bot-work-body", child: address ? "bot-terminal" : "bot-work-over" });
     if (this.onTop()) run("layout.select", { stack: STACK, child: WORK });
@@ -287,7 +287,8 @@ export default class Bots extends View {
   next() {
     const at = this.at(), bot = at.kind === "bot" ? this.bots.find((one) => one.id === at.id) : null;
     if (!bot) return null;
-    const [job] = this.jobs(bot.id), word = this.status(bot.id);
+    // What is in the cloud is not there.
+    const job = this.jobs(bot.id).find((one) => !away(one)), word = this.status(bot.id);
     if (word === "blocked") return { bot, word };
     // What it handed over is where the work goes on, also while it says so.
     if (job) return { bot, job, word: job.state === "blocked" ? "blocked" : "working" };

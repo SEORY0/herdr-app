@@ -3,7 +3,7 @@
 // work goes on. `host` is the Bots view, `ui` is what gpui gives.
 
 import { WORDS } from "./about.js";
-import { worker } from "./coding.js";
+import { away, briefly, worker } from "./coding.js";
 import { avatar, herd, lit, round } from "./look.js";
 import { oneLine } from "./routines.js";
 import { unread } from "./transcript.js";
@@ -115,11 +115,11 @@ export class SideList {
     if (word === "blocked") return ["Needs you in its terminal", t.blocked];
     const asked = kind === "bot" ? this.host.asks(one.id) : null;
     if (asked) return [asked.text, t.blocked];
-    const [job] = kind === "bot" ? this.host.jobs(one.id) : [];
+    const jobs = kind === "bot" ? this.host.jobs(one.id) : [], [job] = jobs, here = jobs.find((one) => !away(one));
     if (job?.state === "blocked") return [`${worker(this.host, job)} needs you`, t.blocked];
-    if (word === "working") return [job ? `Working · ${job.title}` : "Working…", t.muted];
+    if (word === "working") return [here ? `Working · ${here.title}` : "Working…", t.muted];
     // It waits for what it handed over.
-    if (job) return [`${worker(this.host, job)} · ${job.title}`, t.muted];
+    if (job) return [`${briefly(this.host, job)} · ${job.title}`, t.muted];
     if (last?.text) return [`${last.from === "user" ? "You: " : kind === "room" || last.from !== one.id ? `${this.name(last.from)}: ` : ""}${oneLine(last.text)}`, t.muted];
     return [kind === "room" ? one.members.map((id) => this.name(id)).join(", ") || "Nobody yet" : one.about || WORDS[word], t.muted];
   }

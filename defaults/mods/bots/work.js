@@ -3,10 +3,10 @@
 // `ui` is what gpui gives.
 
 import { WORDS } from "./about.js";
-import { agentOf, logo, worker } from "./coding.js";
+import { SESSIONS, agentOf, away, logo, worker } from "./coding.js";
 import { avatar, card, edge, lit, pill, round } from "./look.js";
 import { TASK_WORDS, isOpen, taskColor } from "./subagents.js";
-import { clock } from "./transcript.js";
+import { clock, workedOn } from "./transcript.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const HEAD = 30, ROW = 34, EDGE = 6;
@@ -133,7 +133,7 @@ export class WorkHead {
       .child(avatar(this.ui, t, bot, "idle", 22, t.background))
       .child(h_flex().flex_initial().min_w(0).gap(2).items_center().role("tab_list").child(tab(null)).children(listed.map(tab)))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(waits ? t.blocked : t.dim).child(host.notice?.text ?? says))
-      .when(stops, (el) => el.child(pill(this.ui, t, "bots-work-stop", { icon: "mods/bots/stop.svg", label: stopping ? "Stopping…" : "Stop", tip: task ? "End this job" : "End its turn", onClick: (_e, cx) => host.stop(bot, task, cx) })))
+      .when(stops, (el) => el.child(pill(this.ui, t, "bots-work-stop", { icon: "mods/bots/stop.svg", label: stopping ? "Stopping…" : away(task) ? "Stop waiting" : "Stop", tip: away(task) ? "The session in the cloud goes on" : task ? "End this job" : "End its turn", onClick: (_e, cx) => host.stop(bot, task, cx) })))
       .when(Boolean(terminal), (el) => el.child(round(this.ui, t, "bots-work-keep", I("pin"), "Keep it as a tab of this space", () => { app.run("terminal.keep", { terminal: terminal.address }); app.setShared("bots.watch", null); }, { size: 28, bare: true })))
       .child(pill(this.ui, t, "bots-work-chat", { icon: "mods/bots/chat.svg", label: "Chat", tip: `Back to ${bot.name}`, onClick: (_e, cx) => host.go({ kind: "bot", id: bot.id }, cx) }));
   }
@@ -180,7 +180,7 @@ export class WorkOver {
         .child(div().max_w(380).text_center().text_size(12.5).line_height("19px").text_color(t.muted).child(word === "offline" ? "The daemon that starts it does not run." : "It starts by itself with the next message, and its terminal shows here."))
         .child(h_flex().gap(8).child(host.button(t, "bots-over-start", starting ? "Starting…" : "Start", (_e, cx) => word === "offline" ? host.startDaemon(cx) : host.startBot(bot.id, cx), { off: starting })).child(chat));
     }
-    const state = ended?.state ?? task.state, open = !state || isOpen({ state }), bad = state === "failed", agent = agentOf(host, (ended ?? task).harness);
+    const state = ended?.state ?? task.state, open = !state || isOpen({ state }), bad = state === "failed", agent = agentOf(host, (ended ?? task).harness), gone = away(ended ?? task), branch = workedOn(ended?.cloud);
     const words = { done: "is done", failed: "could not finish", stopped: "was stopped" }[state];
     return frame
       .child(v_flex().flex_none().w_full().max_w(760).rounded(18).bg(card(t)).border_1().border_color(edge(t))
@@ -190,11 +190,13 @@ export class WorkOver {
             .child(div().truncate().text_size(15).font_semibold().text_color(t.foreground).child(ended?.title ?? task.title ?? "A job"))
             .child(h_flex().gap(6).items_center().text_size(12).text_color(t.muted)
               .children(agent.icon ? [logo(this.ui, agent, 13).text_color(t.muted)] : [])
-              .child(div().min_w(0).truncate().child(open ? !state || state === "starting" ? "It starts, and its terminal shows here." : "Its terminal has closed. What came of it shows here." : `${worker(host, ended ?? task)} ${words ?? state} · ${clock(ended?.updated_at)}`))))
+              .child(div().min_w(0).truncate().child(open ? !state || state === "starting" ? "It starts, and its terminal shows here." : gone ? "It goes on in the cloud. What comes of it shows here." : "Its terminal has closed. What came of it shows here." : `${worker(host, ended ?? task)} ${words ?? state} · ${clock(ended?.updated_at)}`))))
           .child(open ? mark(this.ui, t, "working") : svg(I(state === "done" ? "check" : "x")).size(16).flex_none().text_color(bad ? t.blocked : state === "done" ? t.done : t.dim)))
         .when(Boolean(ended?.error), (el) => el.child(div().px(18).pb(12).text_size(12.5).text_color(bad ? t.blocked : t.muted).child(ended?.error)))
-        .when(Boolean(ended?.report), (el) => el.child(v_flex().px(18).py(14).gap(8).border_t(1).border_color(edge(t)).children(host.body(t, `over-${task.id}`, ended?.report)))))
+        .when(Boolean(ended?.report), (el) => el.child(v_flex().px(18).py(14).gap(8).border_t(1).border_color(edge(t)).children(host.body(t, `over-${task.id}`, ended?.report))))
+        .when(Boolean(branch), (el) => el.child(div().px(18).py(12).border_t(1).border_color(edge(t)).text_size(12.5).text_color(t.muted).child(branch))))
       .when(Boolean(this.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(`Couldn't load it: ${this.error}`)))
-      .child(h_flex().flex_none().gap(8).child(own).child(chat));
+      .child(h_flex().flex_none().gap(8).child(own)
+        .when(open && gone, (el) => el.child(host.button(t, "bots-over-away", "Open claude.ai/code", (_e, cx) => cx.open_url(SESSIONS)))).child(chat));
   }
 }

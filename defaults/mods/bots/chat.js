@@ -6,7 +6,7 @@
 import { autonomies, setFolder } from "./about.js";
 import { outgoing } from "./channels.js";
 import { Choices } from "./choices.js";
-import { agentOf, logo, worker } from "./coding.js";
+import { agentOf, away, logo, worker } from "./coding.js";
 import { slash } from "./library.js";
 import { WIDE, avatar, card, chevron, desk, dropdown, edge, flip, lit, round, tilde } from "./look.js";
 import { oneLine } from "./routines.js";
@@ -53,7 +53,7 @@ export class Chat {
     if (m.kind === "reflection") return { ...one, quiet: `Asked what is worth remembering · ${(STATES[m.state] ?? m.state).toLowerCase()}` };
     const from = host.bots.find((bot) => bot.id === m.from), to = host.bots.find((bot) => bot.id === m.to);
     if (m.room) return { ...one, card: { icon: I("layers"), title: `${m.from === "user" ? "You" : this.name(m.from)} in ${host.rooms.find((room) => room.id === m.room)?.name ?? m.room}`, note: "A room" } };
-    if (m.kind === "task") return { ...one, card: { icon: I("terminal"), title: m.title || "A job", note: m.coding ? "Coding agent" : "Subagent" } };
+    if (m.kind === "task") return { ...one, card: { icon: I("terminal"), title: m.title || "A job", note: m.cloud ? "Claude in the cloud" : m.coding ? "Coding agent" : "Subagent" } };
     if (m.kind === "routine") return { ...one, card: { icon: I("clock"), title: m.title || "A routine", note: "Routine" } };
     if (m.kind === "channel") return { ...one, whole: true, card: { icon: "mods/bots/chat.svg", title: `${m.from} from outside`, note: `in ${m.title}` } };
     if (m.kind === "answer") return { ...one, card: { bot: from, title: `${this.name(m.from)} answered`, note: m.title } };
@@ -171,7 +171,7 @@ export class Chat {
         .child(div().text_size(12).line_height("17px").text_color(t.muted).child(text))).child(button);
   }
 
-  /** The jobs of a bot that are under way. Each leads to the terminal where it is done. */
+  /** The jobs of a bot that are under way. Each leads to the terminal where it is done, or to what is known of it. */
   jobs(t, bot) {
     const { div, h_flex, v_flex, svg } = this.ui, { host } = this, jobs = host.jobs(bot.id);
     if (!jobs.length) return [];
@@ -181,7 +181,7 @@ export class Chat {
         .child(agent.icon ? logo(this.ui, agent, 15).text_color(t.muted) : svg(I("terminal")).size(15).flex_none().text_color(t.muted))
         .child(v_flex().flex_1().min_w(0).child(div().truncate().text_size(13).text_color(t.foreground).child(task.title))
           .child(h_flex().gap(6).items_center().child(host.dot(t, taskColor(task.state)).size(6)).child(div().min_w(0).truncate().text_size(12).text_color(waits ? t.blocked : t.muted).child(`${worker(host, task)} · ${TASK_WORDS[task.state] ?? task.state}`))))
-        .child(host.button(t, `bots-job-open-${task.id}`, waits ? "Respond" : "Watch", (_e, cx) => { cx.stop_propagation(); go(); }, { primary: waits }));
+        .child(host.button(t, `bots-job-open-${task.id}`, waits ? "Respond" : away(task) ? "Details" : "Watch", (_e, cx) => { cx.stop_propagation(); go(); }, { primary: waits }));
     };
     return [v_flex().id("bots-jobs").flex_none().w_full().max_h(JOBS * 46 + 2).overflow_y_scroll().rounded(20).bg(card(t)).border_1().border_color(edge(t)).shadow_md().children(jobs.map(row))];
   }

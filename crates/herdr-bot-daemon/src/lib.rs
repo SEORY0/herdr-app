@@ -9,6 +9,7 @@ pub mod awake;
 pub mod changes;
 pub mod channels;
 pub mod config;
+pub mod cloud;
 pub mod context;
 pub mod core;
 pub mod daemon;

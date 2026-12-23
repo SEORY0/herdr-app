@@ -69,7 +69,12 @@ impl Service {
                     continue;
                 }
                 if silent && task.at_launch() {
-                    wait = QUIET_MS;
+                    match &task.cloud {
+                        Some(cloud) if cloud.handed => continue,
+                        // `claude` asks first whether to trust the folder.
+                        Some(_) => {}
+                        None => wait = QUIET_MS,
+                    }
                 }
                 (format!("{TASK_LABEL}={}", task.id), task.bot.clone(), task.title.clone())
             } else {

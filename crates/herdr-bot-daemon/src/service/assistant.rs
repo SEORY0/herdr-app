@@ -77,6 +77,16 @@ impl Service {
                 _ => ", where it goes on without asking for every change",
             };
             text.push_str(&format!("\n\nThe person's projects{how}:\n{}", projects.collect::<Vec<_>>().join("\n")));
+            if settings.coding.cloud {
+                let cloud = if config.command.is_none() { "`cloud` set to true" } else { "--cloud added to the command" };
+                text.push_str(&format!(
+                    "\n\nWork on these projects can also go to the cloud, with {cloud}. It goes on there while this machine is off, and uses \
+                     as much of the person's plan as work here. Choose it when the person asks for it, or for long work that needs nothing \
+                     but the repository. Not for what needs this machine, such as its files, apps, simulators or logins. The cloud has only \
+                     what was pushed to GitHub. Nobody can answer it, so the job has to say all. What it did comes back as a branch, \
+                     which is not merged: tell the person its name."
+                ));
+            }
         }
         text
     }

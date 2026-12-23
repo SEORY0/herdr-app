@@ -3,7 +3,7 @@
 // view, `ui` is what gpui gives.
 
 import { AUTONOMY } from "./about.js";
-import { brief, dropdown, flip, folderName, pill, tilde } from "./look.js";
+import { brief, dropdown, flip, folderName, pill, tilde, toggle } from "./look.js";
 
 const FOLDER = "mods/workspace-chrome/folder.svg";
 
@@ -14,7 +14,16 @@ export const logo = (ui, agent, size = 14) => (agent.tint ? ui.svg(agent.icon) :
 export const agentOf = (host, key) => host.agents.find((one) => one.key === key) ?? { key, name: key };
 
 /** Whose work a job is, for a line about it. */
-export const worker = (host, task) => (task.coding ? agentOf(host, task.harness).name : "Subagent");
+export const worker = (host, task) => (task.cloud ? "Claude in the cloud" : task.coding ? agentOf(host, task.harness).name : "Subagent");
+
+/** The same where there is little room for it. */
+export const briefly = (host, task) => (task.cloud ? "In the cloud" : worker(host, task));
+
+/** Where the person finds every session in the cloud. Nobody tells which of them has a job. */
+export const SESSIONS = "https://claude.ai/code";
+
+/** Whether a job goes on in the cloud by now: nothing here is left to watch or to stop. */
+export const away = (task) => Boolean(task?.cloud?.handed);
 
 /** The bot the person talks to first. */
 export const mainBot = (host) => host.bots.find((bot) => bot.primary) ?? null;
@@ -33,7 +42,7 @@ function set(host, cx, name, ...values) {
     await host.botd(["settings", "set", name, ...(values.length ? values : ["none"])]);
     // claude learns at its start that it need not ask before it hands something over.
     const main = mainBot(host);
-    if (name === "coding-agent" && main?.harness === "claude") host.store.changed.add(main.id);
+    if (["coding-agent", "coding-cloud"].includes(name) && main?.harness === "claude") host.store.changed.add(main.id);
     await host.overview();
   });
 }
@@ -58,7 +67,7 @@ export function codingLines(host, ui, t, where, line) {
   }), Object.entries(AUTONOMY).map(([key, [label, note]]) => ({ key, label, note: key === "ask" ? "Except where the bot itself need not" : `${note}. Only in your projects`, on: coding.autonomy === key, pick: (cx) => set(host, cx, "coding-autonomy", key) })), { width: 290 });
   const packs = host.library.filter((pack) => pack.coding), on = coding.packs ?? [];
   const skills = dropdown(ui, t, host.menus, ids.skills, pill(ui, t, ids.skills, {
-    icon: "mods/workspace-chrome/layers.svg", label: packs.filter((pack) => on.includes(pack.id)).map((pack) => pack.title).join(", ") || "None", more: true, tip: "What every coding job is told to work by", onClick: (_e, cx) => flip(host.menus, ids.skills, cx),
+    icon: "mods/workspace-chrome/layers.svg", label: packs.filter((pack) => on.includes(pack.id)).map((pack) => pack.title).join(", ") || "None", more: true, tip: "What every coding job on this computer is told to work by", onClick: (_e, cx) => flip(host.menus, ids.skills, cx),
   }), packs.map(({ id, title, about, cost }) => ({ key: id, label: title, note: [about, cost].filter(Boolean).join(" "), on: on.includes(id), pick: (cx) => set(host, cx, "coding-packs", ...(on.includes(id) ? on.filter((one) => one !== id) : [...on, id])) })), { width: 310 });
   const add = pill(ui, t, `bots-coding-add-${where}`, { icon: "mods/workspace-chrome/folder-plus.svg", label: "Add a project", tip: "A folder where the coding agent works", onClick: (_e, cx) => cx.spawn(async (cx) => {
     const path = await app.pickFolder({ prompt: "Add this project" });
@@ -72,6 +81,10 @@ export function codingLines(host, ui, t, where, line) {
     line("Done by", who),
     line("Asks", far),
     ...(packs.length ? [line("Skills", skills)] : []),
+    // A daemon from before does not know it.
+    ...("cloud" in coding ? [line("Cloud", h_flex().flex_1().min_w(0).gap(9).items_center()
+      .child(div().id(`bots-coding-away-${where}`).flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip("Claude Code goes on there while this computer is off. Only for your projects, and it counts toward your Claude plan").child("Bots may use it"))
+      .child(toggle(ui, t, `bots-coding-cloud-${where}`, coding.cloud, "Bots may send work to the cloud", (_e, cx) => set(host, cx, "coding-cloud", coding.cloud ? "off" : "on"), { off: host.doing.has("coding") })))] : []),
     line("Projects", v_flex().flex_1().min_w(0).gap(5).items_start().children(projects.map(project)).child(add)),
   ];
 }

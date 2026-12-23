@@ -826,7 +826,7 @@ fn enter_takes_the_skill_that_is_offered_first(cx: &mut TestAppContext) {
         let everyday = json!({"id":"everyday","title":"Everyday","about":"Day by day.","by":"Nightherd","license":"Apache-2.0","coding":false,
             "skills":[{"name":"decide","description":"Settle a question"},{"name":"triage","description":"Sort what came in"}]});
         let answer = json!({"ok":true, "bots":[{"id":"ada","name":"Ada","harness":"claude","packs":["everyday"]}], "entries":[], "skills":[], "packs":[everyday],
-            "settings":{"coding":{"agent":"claude","agents":["claude"],"autonomy":"ask","projects":[],"packs":[]}}});
+            "settings":{"coding":{"agent":"claude","agents":["claude"],"autonomy":"ask","projects":[],"packs":[],"cloud":false}}});
         Ok(std::future::ready(Ok(to_host(&json!({"code":0,"stdout":answer.to_string(),"stderr":""})))))
     });
     herdr_shell::policy::set_default(Policy::new().with_host_module(host).unwrap());
@@ -1959,14 +1959,15 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
             {"id":"r-1","bot":"noa","name":"Morning","prompt":"Sum up","when":"weekdays 09:00","time_zone":"UTC","state":"active","retries":1,"cooldown_s":0,"max_per_day":9,"runs_today":1,"next_at":"2099-01-01T09:00:00Z","last_run":{"id":"u-1","state":"failed","error":"gone","count":1,"due_at":"2026-01-01T00:00:00Z"}},
             {"id":"r-2","bot":"mori","name":"Watch CI","prompt":"Look at it","when":"every 1h","time_zone":"UTC","state":"proposed","check":"gh run list","retries":1,"cooldown_s":0,"max_per_day":9,"runs_today":0}
         ],
-        "tasks": [{"id":"s-1","bot":"noa","title":"Read the logs","state":"running"},{"id":"s-2","bot":"noa","title":"Fix the login","state":"running","coding":true,"harness":"grok"}],
+        "tasks": [{"id":"s-1","bot":"noa","title":"Read the logs","state":"running"},{"id":"s-2","bot":"noa","title":"Fix the login","state":"running","coding":true,"harness":"grok"},
+            {"id":"s-3","bot":"noa","title":"Sort the tests","state":"running","coding":true,"harness":"claude","cloud":{"from_branch":"main","begun":true,"handed":true}}],
         "agents": [{"key":"grok","name":"Grok Build","icon":"mods/workspace-chrome/terminal.svg","tint":true,"run":["grok"],"installed":true}],
         "connections": [{"id":"slack","messenger":"slack","state":"connected","error":null,"turned_away":[],"links":[{"name":"eng","channel":"C1","reader":{"bot":"noa"},"allow":["U1"],"mention_only":true,"notices":false,"per_hour":30}]}],
         "waiting": [
             {"kind":"change","id":"c-1","bot":"noa","title":"memory","text":"Uses just","at":"2026-01-01T00:00:00Z"},{"kind":"routine","id":"r-2","bot":"mori","title":"Watch CI","when":"every 1h","text":"Look at it"},
             {"kind":"outgoing","id":"x1","bot":"noa","title":"eng","text":"Hello","state":"waiting"},{"kind":"task","id":"s-1","bot":"noa","title":"Read the logs"}
         ],
-        "settings": {"keep_awake":"working","keep_awake_supported":true,"primary":"noa","coding":{"agent":"grok","autonomy":"ask","projects":["/fixture/project"],"packs":["pstack"],"agents":["claude","codex","grok"]}}, "autostart": {"supported":true,"enabled":true},
+        "settings": {"keep_awake":"working","keep_awake_supported":true,"primary":"noa","coding":{"agent":"grok","autonomy":"ask","projects":["/fixture/project"],"packs":["pstack"],"cloud":true,"agents":["claude","codex","grok"]}}, "autostart": {"supported":true,"enabled":true},
         "library": [
             {"id":"everyday","title":"Everyday","about":"What a bot does day by day.","by":"Nightherd","license":"Apache-2.0","coding":false,"skills":[{"name":"decide","description":"Settle a question"}]},
             {"id":"pstack","title":"pstack","about":"A rigorous way of doing development work.","by":"Lauren Tan (poteto)","license":"MIT","source":"https://github.com/cursor/plugins/tree/main/pstack","coding":true,
@@ -1999,6 +2000,7 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
         pending: [{ id: 'c-1', from: 'noa', subject: 'memory', before: 'a', after: 'b', summary: 'Uses just', findings: [{ line: 1, rule: 'new_identity' }] }], past: [{ id: 'c-0', from: '[user]', subject: 'soul', state: 'applied', updated_at: '2026-01-01T00:00:00Z' }] };";
     let library = "this.page.own = { skills: [{ name: 'deploy', description: 'Ship it' }], held: ['odd'], problems: [] }; for (const key of ['own/deploy', 'pstack', 'pstack/more', 'pstack/how']) this.page.open.add(key); \
         this.page.texts.set('own/deploy', 'First.\\n\\n# Steps\\n\\nPush it.').set('pstack/how', 'Look.');";
+    let back = "this.page.coding = this.page.cloud = true; const job = this.tasks[2]; this.page.tasks = [{ ...job, state: 'done', cloud: { ...job.cloud, branch: 'claude/sort' } }]; this.page.open.set('s-3', { ...job, text: 'Sort them', report: 'Sorted.' });";
     let watch = |task: &str| format!("this.app.setShared('bots.watch', {{ bot: 'noa', task: {task} }});");
     let cases: Vec<(&str, &Value, String, &[&str])> = vec![
         ("top", &bot, String::new(), &["Search or run", "New bot, room or messenger"]),
@@ -2030,17 +2032,21 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
         ("tabs", &bot, "this.menus.open = 'bots-look-noa'; this.notice = { text: 'unknown option --shape', bad: true };".into(), &["Change how Noa looks", "Surprise me", "unknown option --shape"]),
         ("tabs", &room, String::new(), &["Design", "2 bots and you"]),
         ("panel", &bot, beside("about", ""), &["Looks after the tests", "Coding and jobs", "Read the logs", "Grok Build · working", "Routines", "weekdays 09:00", "Suggestions", "Not running", "~/project"]),
-        ("panel", &bot, beside("setup", "this.store.changed.add('noa');"), &["Who it is", "Change how Noa looks", "Edits freely", "opus", "Coding work, for all bots", "Done by", "Grok Build", "Skills", "pstack", "Add a project", "notes in"]),
+        ("panel", &bot, beside("setup", "this.store.changed.add('noa');"), &["Who it is", "Change how Noa looks", "Edits freely", "opus", "Coding work, for all bots", "Done by", "Grok Build", "Skills", "pstack", "Cloud", "Bots may use it", "Add a project", "notes in"]),
         ("panel", &bot, beside("library", library), &["Its own skills", "Ship it", "Push it.", "Edit", "odd is held back", "From the app", "What a bot does day by day.", "Lauren Tan (poteto)", "MIT", "it begins with poteto-mode", "3 skills", "1 more that these lead to", "No patches", "Look."]),
         ("panel", &bot, beside("memory", memory), &["Waiting for you · 1", "gives it another identity", "Accept", "Persona", "Calm.", "deploy", "odd is held back", "History", "Undo"]),
-        ("panel", &bot, beside("jobs", "this.page.tasks = this.tasks; this.page.coding = this.page.setup = true;"), &["Hand over a job", "Coding work", "Start coding", "Asks", "Fix the login"]),
+        ("panel", &bot, beside("jobs", "this.page.tasks = this.tasks; this.page.coding = this.page.setup = true;"), &["Hand over a job", "Coding work", "Start coding", "Asks", "Fix the login", "In the cloud · working"]),
+        ("panel", &bot, beside("jobs", back), &["Send it to the cloud", "what you pushed to GitHub", "Sorted.", "in the branch claude/sort."]),
         ("panel", &room, "this.beside(cx);".into(), &["In this room", "host", "What mentions nobody goes to @noa."]),
         ("crew", &bot, String::new(), &["Bots", "Read the logs", "Fix the login"]),
         ("work", &bot, watch("'s-2'"), &["Fix the login", "Grok Build · working", "Stop", "Chat"]),
+        ("work", &bot, watch("'s-3'"), &["Sort the tests", "Claude in the cloud · working", "Stop waiting"]),
         ("over", &bot, format!("{} this.face.task = {{ id: 's-2', title: 'Fix the login', state: 'done', coding: true, harness: 'grok', report: 'Fixed **both**.', updated_at: '2026-01-01T00:00:00Z' }};", watch("'s-2'")), &["Grok Build is done", "Fixed", "Look at Noa", "Open the chat"]),
+        ("over", &bot, watch("'s-3'"), &["Sort the tests", "It goes on in the cloud.", "Open claude.ai/code"]),
+        ("over", &bot, format!("{} this.face.task = {{ ...this.tasks[2], state: 'done', report: 'Sorted.', cloud: {{ handed: true, branch: 'claude/sort' }}, updated_at: '2026-01-01T00:00:00Z' }};", watch("'s-3'")), &["Claude in the cloud is done", "Sorted.", "in the branch claude/sort."]),
         ("over", &bot, watch("null"), &["Noa is not running", "Start", "Open the chat"]),
         ("", &home, String::new(), &["Overview", "Automations", "Rooms", "Channels", "slack", "odd: no such harness"]),
-        ("", &bot, "this.selected = { kind: 'bot', id: 'noa' }; this.page = null; this.log = { items: [], more: false };".into(), &["@noa · claude · opus", "Library", "Memory · 1 waiting", "Routines · 1 suggested", "Subagents · 2", "Set up", "Write to Noa"]),
+        ("", &bot, "this.selected = { kind: 'bot', id: 'noa' }; this.page = null; this.log = { items: [], more: false };".into(), &["@noa · claude · opus", "Library", "Memory · 1 waiting", "Routines · 1 suggested", "Subagents · 3", "Set up", "Write to Noa"]),
         ("", &bot, "this.botd = async () => ({ entries: [] }); this.see('noa', 'setup', cx); this.menus.open = 'bots-look-noa';".into(), &["Who it is", "Change how Noa looks", "Surprise me"]),
     ];
     for (part, at, setup, expected) in cases {

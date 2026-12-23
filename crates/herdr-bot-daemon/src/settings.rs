@@ -41,6 +41,9 @@ pub struct Coding {
     /// The skills it is told to work with: ids of packs in `library`.
     #[serde(default)]
     pub packs: Vec<String>,
+    /// Whether bots may send work on `projects` to the cloud of Claude Code.
+    #[serde(default)]
+    pub cloud: bool,
 }
 
 impl Coding {
@@ -63,8 +66,12 @@ impl Coding {
 
     /// How far a coding agent goes in `dir` without asking.
     pub fn autonomy_in(&self, dir: &Path) -> Autonomy {
-        let project = self.projects.iter().any(|project| project.is_dir() && real(dir).starts_with(real(project)));
-        if project { self.autonomy } else { Autonomy::Ask }
+        if self.is_project(dir) { self.autonomy } else { Autonomy::Ask }
+    }
+
+    /// Whether `dir` is one of the projects, or in one.
+    pub fn is_project(&self, dir: &Path) -> bool {
+        self.projects.iter().any(|project| project.is_dir() && real(dir).starts_with(real(project)))
     }
 }
 

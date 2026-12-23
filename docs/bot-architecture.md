@@ -523,7 +523,7 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 | Tool | What it does |
 | --- | --- |
 | `task` | `task.start` for this bot: `prompt`, `description`, `model`, `working_directory`, `outlive_parent` |
-| `start_coding` | `task.start` with `coding` (Phase 11): `job`, `description`, `folder`, `agent` |
+| `start_coding` | `task.start` with `coding` (Phase 11): `job`, `description`, `folder`, `agent`, `cloud` (Phase 14) |
 | `check_subagent` | one job by `id`, or all under way |
 | `stop_subagent` | `task.stop` |
 | `list_bots`, `ask_bot` | `bot.list`, and `dm` with `ask` (Phase 11) |
@@ -542,7 +542,7 @@ A rule of the person's own that denies one still holds.
 
 | Op | Parameters | Answer |
 | --- | --- | --- |
-| `task.start` | `bot` (or a bot's `caller`), `text`, `title`, `harness`, `command`, `model`, `working_directory`, `outlive_parent`, `keep_open`, `coding` (Phase 11), `client_id`, `caller` | `task`, `duplicate` |
+| `task.start` | `bot` (or a bot's `caller`), `text`, `title`, `harness`, `command`, `model`, `working_directory`, `outlive_parent`, `keep_open`, `coding` (Phase 11), `cloud` (Phase 14), `client_id`, `caller` | `task`, `duplicate` |
 | `task.list` | `bot`, `all`, `limit` (50) of those that are over | `tasks`, newest first, without job and report, and `more` |
 | `task.show` | `id` | `task` |
 | `task.stop` | `id`, `caller` | `task`, `stopped` |
@@ -1126,7 +1126,7 @@ for a bot, and for all coding work (Phase 11). In the form for a new bot `everyd
 
 - **A bot** gets the names and descriptions after those of its own skills (`src/context.rs`), and reads a skill or a file beside it with `read_skill`, or `skill show`. A skill of its own takes the
   place of one of the app's with the same name. `claude` may read the library's folder without asking.
-- **Coding work** is told the same of the packs in `coding-packs`, in its job.
+- **Coding work** is told the same of the packs in `coding-packs`, in its job. In the cloud (Phase 14) it is not: they are files on this machine.
 - `disable-model-invocation: true` in the head of a skill is its author's word that only the person begins it, or another skill. Such skills are named and not described. All of pstack's are:
   the pack says which one to begin with, `poteto-mode` for development work that is not trivial, and that one leads to the others.
 - A skill says how to do something, not what may be done without asking. `autonomy` holds as before, and `nightherd.md` takes back what pstack says about going ahead unasked.
@@ -1182,6 +1182,66 @@ and the button between them under Phase 9, the chat under Phase 2. This is on wh
 - The sidebar, the tabs and the menus around the terminals (`sheet-side`, `sheet-tabs`, `menu`) have the same shapes, so that the two views are one window.
 
 In `src/`, for every mod and layout: the gap for a Mac's window buttons is found also where the sidebar is deeper in the layout, and code blocks in a mod's Markdown have round corners.
+
+## Phase 14: coding work in the cloud
+
+A job can go to a cloud session of Claude Code, which goes on while this machine is off. The bot that handed it over gets the report like any
+other; when the machine was off meanwhile, it gets it soon after the daemon is back. Off until the person allows it.
+
+```sh
+nightherd-botd settings set coding-cloud on
+nightherd-botd task start "Fix the login; the tests are in tests/auth" --bot ada --cloud --cwd ~/work/app
+```
+
+What it needs: the command `claude`, signed in with a claude.ai account whose plan has cloud sessions; a repository whose `origin` is on github.com, and
+Claude's access to it (the Claude GitHub App, or `/web-setup` in `claude`). It uses the plan as work here does.
+
+### There and back
+
+1. **Before** (`prepare` in `src/cloud.rs`): the session gets what is on GitHub. So the job is refused (`invalid`) when the branch is not there, or not at the
+   commit that is checked out here. The daemon never pushes by itself. Changes that are not committed do not hold it up, but the bot is told that the session lacks them.
+2. **There**: the job's terminal runs `nightherd-botd task hand-over <id>`, and that runs `claude --cloud <job>` where the person can see it. `claude` refuses
+   to do this without a terminal, and asks there first whether to trust a folder that is new to it; the person is told after 45 seconds. The daemon does not answer
+   that. If `claude` fails, so does the job. It is run once: a second time would be a second session.
+3. **Back**: `claude` has no documented way for a program to learn how a session goes. So the session is told to push a branch `claude/…` whose last commit is empty and
+   has the report as its message, with the line `Nightherd-Job: <id>`. Once a minute the daemon asks `git ls-remote` for these branches, fetches those that
+   changed, and looks for that line. This costs no tokens, and touches neither the files nor the branches here, only `refs/remotes/origin/claude/…`.
+4. The bot's message has the report and the branch. Nothing is merged.
+
+A job without a report is `failed` after a day, but only once GitHub could be asked: neither a machine that was off nor one that is offline loses a report.
+
+### Who may
+
+The person may send any repository. A bot may only when `coding-cloud` is on, only for one of the person's `projects`, and not in a turn that began with a message from outside,
+since nobody is asked anything there. `coding-agent` and `coding-autonomy` do not matter: it is always Claude Code, with the permissions and the model that the person's cloud sessions have.
+
+### IPC and command line
+
+| Command | Op | Parameters |
+| --- | --- | --- |
+| `task start <job> --bot <bot> --cloud --cwd <folder>` | `task.start` | `cloud`; not with `harness` other than `claude`, `model` or `command` |
+| `settings set coding-cloud <on\|off>` | `settings.update` | `coding_cloud`; only the person |
+| `task hand-over <id>` | `task.hand_over`, `task.handed_over` | `id`, `failed`; for the job's own terminal |
+
+A job has `cloud` with `from_branch`, `from_commit`, `uncommitted`, `begun`, `handed`, and at the end `branch` and `commit`.
+
+### In the window
+
+- **Cloud** under "Coding work, for all bots", behind the gear beside a chat, is `coding-cloud`.
+- **In the cloud** beside a chat, under its jobs, is for one that the person hands over. That needs no `coding-cloud`, which is about bots.
+- Once it is there, a job has no terminal. It stands among the others that are under way, and a press on it says that it goes on and leads to claude.ai/code. The button between the two views (Phase 9) goes to
+  what can be watched here instead.
+- Its report has the name of the branch below it.
+
+### Limits
+
+- It was not tried with a real session, only with a stand-in for GitHub: what a session does with the instructions about its report is up to the model.
+- `task stop` only stops waiting for the report. A session is ended at claude.ai/code.
+- It knows nothing of the skills in `coding-packs` (Phase 12). What the repository itself has for Claude Code, it has there too.
+- Everybody who can read the repository can read the report, and who can push to it could write one. The bot reads it as information, not as instructions.
+- The job is on the command line of `claude` while that starts the session, so other programs of this machine can see it.
+- A branch that was merged and deleted before the daemon looked is not found.
+- Work that needs this machine, such as its files, logins or simulators, cannot go there.
 
 ## Phase 15: questions with answers to pick from
 
@@ -1256,6 +1316,7 @@ A question has 2 to 6 answers to pick from, and a bot at most 8 open questions; 
 | **11** | A main bot that knows the others and asks them, and coding work for the agent the person chose. |
 | **12** | Skills that come with the app, in packs that the person switches on for bots and for coding work: everyday ones, pstack, and two after Grok Build. |
 | **13** | A calm look: talking to bots has a view of its own, and all of it is made of the same few shapes. |
+| **14** | Coding work in cloud sessions of Claude Code, which go on while the machine is off. |
 | **15** | Questions with answers to pick from: a card in the chat instead of a dialog in a terminal, and the answer as a message. |
 
 `nightherd-botd` is a program of its own that has to be installed. The window starts it when there are bots (Phase 9), the system does

@@ -1221,6 +1221,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   One bot can be the main one, on top: it knows the others, asks them, and hands coding work to
   Claude Code, Codex or Grok Build in the folders the person chose
   (`nightherd-botd settings set primary|coding-agent|projects|coding-autonomy`, or behind that gear).
+  Once the person allows it (`settings set coding-cloud on`), bots can also send such work to a cloud session of
+  Claude Code, which goes on while the machine is off (`nightherd-botd task start <job> --bot <bot> --cloud --cwd <folder>`).
   Skills come with the app in packs (`everyday`, `grok-build`, `pstack`; `nightherd-botd library list`): the person
   switches them on for a bot in the Library beside its chat (`bot update <bot> --packs`), and for coding work with
   `settings set coding-packs`. A message to a bot that begins with `/<skill>` has it use that one.

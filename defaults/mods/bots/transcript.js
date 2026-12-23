@@ -52,6 +52,9 @@ export function fromRoom(message) {
   return { room, text };
 }
 
+/** Where the work of a job from the cloud is, once that is over; null before, and for other jobs. */
+export const workedOn = (cloud) => (cloud?.branch ? `Its work is on GitHub, in the branch ${cloud.branch}.` : null);
+
 /** A subagent's end as the bot was told it: what it is about and what came of it; null for other messages. */
 export function fromTask(message) {
   if (message.kind !== "task") return null;
@@ -59,7 +62,7 @@ export function fromTask(message) {
   try {
     const end = JSON.parse(text.slice(text.indexOf("```json\n") + 8, text.lastIndexOf("\n```")));
     const how = end.state === "done" ? "" : `**${end.state === "stopped" ? "Stopped" : "Failed"}**${end.error ? `: ${end.error}` : ""}`;
-    return { title: end.title ?? "", text: [how, end.report].filter(Boolean).join("\n\n") || text, coding: text.startsWith("[herdr subagent] The coding agent") };
+    return { title: end.title ?? "", text: [how, end.report, workedOn(end.cloud)].filter(Boolean).join("\n\n") || text, coding: text.startsWith("[herdr subagent] The coding agent"), cloud: end.cloud };
   } catch {
     return { title: "", text };
   }
@@ -134,7 +137,7 @@ export function items(entries) {
         else item = asked(message, outgoing, at);
       } else {
         const room = fromRoom(message), task = outgoing ? null : fromTask(message) ?? fromAnswer(message) ?? fromRoutine(message) ?? fromChannel(message);
-        item = { id, key: message.client_id ?? null, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, coding: Boolean(task?.coding), at, outgoing, steps: [] };
+        item = { id, key: message.client_id ?? null, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, coding: Boolean(task?.coding), cloud: task?.cloud, at, outgoing, steps: [] };
         // As the daemon has it: whatever the person writes next is the answer to what was asked before.
         if (message.kind === "message") for (const one of all.values()) if (waits(one)) one.choice.over = true;
       }

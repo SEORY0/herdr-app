@@ -145,9 +145,9 @@ fn the_library_from_the_command_line_and_over_mcp() {
     assert_eq!(text(home, &["skill", "list", "ada"]), "no skills\n");
     text(home, &["bot", "update", "ada", "--packs=pstack"]);
 
-    assert!(text(home, &["settings", "set", "coding-packs", "pstack", "grok-build"]).ends_with("coding-packs: pstack, grok-build\n"));
+    assert!(text(home, &["settings", "set", "coding-packs", "pstack", "grok-build"]).contains("\ncoding-packs: pstack, grok-build\n"));
     assert_eq!(json(home, &["settings", "set", "coding-packs", "everyday"])["code"], "invalid");
-    assert!(text(home, &["settings", "set", "coding-packs", "none"]).ends_with("coding-packs: none\n"));
+    assert!(text(home, &["settings", "set", "coding-packs", "none"]).contains("\ncoding-packs: none\n"));
 
     let instructions = "# Notes\n\nOne line for each change.\n---\nNo names.";
     let said = tools(home, "ada", &[
@@ -516,7 +516,9 @@ fn how_far_a_bot_goes_and_the_look_at_everything_from_the_command_line() {
     text(home, &["settings", "set", "coding-agent", "grok"]);
     text(home, &["settings", "set", "coding-autonomy", "edits"]);
     let shown = text(home, &["settings", "set", "projects", dir, "/nowhere"]);
-    assert!(shown.ends_with(&format!("primary: ada\ncoding-agent: grok\nprojects: {dir}\n          /nowhere\ncoding-autonomy: edits\ncoding-packs: none\n")), "{shown}");
+    assert!(shown.ends_with(&format!("primary: ada\ncoding-agent: grok\nprojects: {dir}\n          /nowhere\ncoding-autonomy: edits\ncoding-packs: none\ncoding-cloud: off\n")), "{shown}");
+    assert!(text(home, &["settings", "set", "coding-cloud", "on"]).ends_with("coding-cloud: on\n"));
+    assert_eq!(json(home, &["settings", "set", "coding-cloud", "perhaps"])["code"], "usage");
     assert!(text(home, &["bot", "list"]).contains("the main bot"));
     assert_eq!(json(home, &["settings", "set", "projects", home.to_str().unwrap()])["code"], "invalid");
     assert_eq!(json(home, &["settings", "set", "primary", "nobody"])["code"], "not_found");
@@ -678,4 +680,48 @@ esac
         thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(std::fs::read_to_string(tmp.path().join("got")).unwrap(), "do it\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_for_the_cloud_is_handed_over_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, bin) = (tmp.path().join("home"), tmp.path().join("bin"));
+    for dir in [&home, &bin] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    text(&home, &["bot", "create", "ada"]);
+    // Recorded as if its branch was on GitHub.
+    let start = || {
+        let id = json(&home, &["task", "start", "Fix the login", "--bot", "ada"])["task"]["id"].as_str().unwrap().to_owned();
+        let log = home.join(".state/tasks/ada.jsonl");
+        let lines = std::fs::read_to_string(&log).unwrap();
+        let mut line: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+        line["seq"] = json!(line["seq"].as_u64().unwrap() + 1);
+        line["task"]["argv"] = json!(["claude", "--cloud"]);
+        line["task"]["cloud"] = json!({"from_branch": "main", "from_commit": "0"});
+        std::fs::write(&log, format!("{lines}{line}\n")).unwrap();
+        id
+    };
+    let hand_over = |id: &str, script: &str| {
+        let claude = bin.join("claude");
+        std::fs::write(&claude, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_nightherd-botd"));
+        command.args(["--home", home.to_str().unwrap(), "task", "hand-over", id]).env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        command.output().unwrap()
+    };
+    let id = start();
+    let out = hand_over(&id, "printf '%s|' \"$@\"");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success() && said.starts_with("--cloud|You do one job") && said.contains("Fix the login"), "{said}");
+    assert_eq!(json(&home, &["task", "show", &id])["task"]["cloud"]["handed"], true);
+    assert!(!hand_over(&id, "echo again").status.success());
+
+    let id = start();
+    let out = hand_over(&id, "exit 1");
+    assert!(!out.status.success());
+    let task = json(&home, &["task", "show", &id])["task"].clone();
+    assert!(task["state"] == "failed" && task["error"].as_str().unwrap().contains("did not start a session"), "{task}");
 }

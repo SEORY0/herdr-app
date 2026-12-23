@@ -40,6 +40,7 @@ use crate::time;
 mod assistant;
 mod channels;
 mod choices;
+mod cloud;
 mod knowledge;
 mod overview;
 mod questions;
@@ -115,6 +116,8 @@ pub struct ServiceOptions {
     pub adapter: MakeAdapter,
     /// Keeps the machine from falling asleep, or no longer.
     pub awake: Option<Hold>,
+    /// Whether work for a repository with this remote can go to the cloud.
+    pub cloud_remote: Box<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 /// Told the same thing again and again.
@@ -134,6 +137,7 @@ impl Default for ServiceOptions {
             notify: None,
             adapter: Box::new(Messenger::adapter),
             awake: None,
+            cloud_remote: Box::new(crate::cloud::on_github),
         }
     }
 }
@@ -241,6 +245,8 @@ pub struct Service {
     tending: Slots,
     /// Subagents and routines that seem over without a report: how, and since when.
     since: Mutex<HashMap<String, (&'static str, u64)>>,
+    /// When it last looked on GitHub for the report of a job.
+    cloud_looks: Mutex<HashMap<String, u64>>,
     /// The last word on core, for `status`, which must answer at once.
     core_health: Mutex<Value>,
     /// What core's events said of the terminals.
@@ -293,6 +299,7 @@ impl Service {
             launching: Mutex::default(),
             tending: Slots::default(),
             since: Mutex::default(),
+            cloud_looks: Mutex::default(),
             core_health: Mutex::new(json!({ "state": "unknown" })),
             terminals: Mutex::default(),
             asking: Mutex::default(),
@@ -384,6 +391,8 @@ impl Service {
             "task.show" => self.task_show(params),
             "task.stop" => self.task_stop(params),
             "task.report" => self.task_report(params),
+            "task.hand_over" => self.task_hand_over(params),
+            "task.handed_over" => self.task_handed_over(params),
             "routine.create" => self.routine_create(params),
             "routine.propose" => self.routine_propose(params),
             "routine.list" => self.routine_list(params),
@@ -458,7 +467,7 @@ impl Service {
 
     /// Fields left out stay; null clears `primary` and `coding_agent`.
     fn settings_update(&self, params: Params) -> Reply {
-        params.only(&["keep_awake", "primary", "coding_agent", "coding_autonomy", "projects", "coding_packs", "caller"])?;
+        params.only(&["keep_awake", "primary", "coding_agent", "coding_autonomy", "projects", "coding_packs", "coding_cloud", "caller"])?;
         self.person_only(&params)?;
         let _store = self.store();
         let mut settings = Settings::load(&self.home)?;
@@ -477,6 +486,9 @@ impl Service {
         }
         if let Some(autonomy) = params.optional("coding_autonomy")? {
             settings.coding.autonomy = autonomy;
+        }
+        if params.has("coding_cloud") {
+            settings.coding.cloud = params.flag("coding_cloud")?;
         }
         if let Some(projects) = params.optional("projects")? {
             settings.coding.projects = projects;

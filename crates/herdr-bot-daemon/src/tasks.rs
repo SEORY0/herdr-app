@@ -13,6 +13,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+use crate::cloud::Cloud;
 use crate::files::{append_line, read_lines, write_atomic};
 use crate::paths::validate_bot_id;
 use crate::replies::GROK;
@@ -65,6 +66,9 @@ pub struct Task {
     /// Coding work, for the coding agent the person chose.
     #[serde(default)]
     pub coding: bool,
+    /// It is done in the cloud, and only handed over here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<Cloud>,
     pub working_directory: PathBuf,
     /// Goes on when the bot's terminal ends.
     pub outlive_parent: bool,
@@ -109,9 +113,10 @@ pub struct Task {
 
 impl Task {
     /// Whether it gets its job on the command line: Grok Build does not say
-    /// what it is at, so nobody could tell when it is ready for one.
+    /// what it is at, so nobody could tell when it is ready for one. Nor does
+    /// what hands a job to the cloud.
     pub fn at_launch(&self) -> bool {
-        self.harness == GROK && self.argv.first().is_some_and(|program| program == GROK)
+        self.cloud.is_some() || self.harness == GROK && self.argv.first().is_some_and(|program| program == GROK)
     }
 }
 
