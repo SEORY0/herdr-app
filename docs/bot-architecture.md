@@ -1013,6 +1013,14 @@ The shapes are `circle`, `square`, `pill`, `egg`, `triangle`, `diamond`, `drop`,
 
 `bun test scripts/bot-characters.test.ts` tests it.
 
+### The app's icon
+
+It is drawn like the characters, in black and white: a crescent moon with two eyes that looks up at a star. The drawing is `assets/icons/nightherd.svg`, and three files are made from it:
+
+- `assets/icons/nightherd.png`, 1024 px, for the page that asks for the core, and for the Dock when macOS does not see the app's bundle: started as `nightherd` in a terminal, which is a link to it, or from `target` (`src/badge.rs`).
+- `assets/icons/Nightherd.icns`, 64 to 1024 px. Pictures of 16 and 32 px are left out on purpose: macOS 26 puts a grey frame around those, and without them it makes small ones from the larger.
+- `defaults/frame/welcome/herdr.png`, 64 px, for the app's other pages: the tile without the margin around it. They show it at 16 to 24, and a much larger picture would get rough edges there.
+
 ### Limits
 
 - In the window a look can be changed but not given back to the id; an empty `--shape` and `--color` do that.
@@ -1186,7 +1194,7 @@ In `src/`, for every mod and layout: the gap for a Mac's window buttons is found
 | **7** | The fork's own name, command, home and icon: Nightherd. |
 | **8** | Working while nobody looks: levels of autonomy, starting at login, staying awake, and one look at what was done and what waits. |
 | **9** | Terminals and bots in one window: a view for each, one button between them that follows the work, and a panel beside each chat. |
-| **10** | Characters: a shape, a color and eyes for each bot that show what it is at, react, and can be chosen. |
+| **10** | Characters: a shape, a color and eyes for each bot that show what it is at, react, and can be chosen. The app's icon is drawn like them. |
 | **11** | A main bot that knows the others and asks them, and coding work for the agent the person chose. |
 | **12** | Skills that come with the app, in packs that the person switches on for bots and for coding work: everyday ones, pstack, and two after Grok Build. |
 | **13** | A calm look: talking to bots has a view of its own, and all of it is made of the same few shapes. |
