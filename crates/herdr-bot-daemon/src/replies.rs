@@ -134,6 +134,9 @@ pub fn parse(harness: &str, input: &str) -> Result<Option<Report>, String> {
         CODEX => (&input["last-assistant-message"], input["turn-id"].as_str()),
         _ => return Err(format!("unknown harness {harness:?}")),
     };
+    if harness == CODEX && input["input-messages"][0].as_str().is_some_and(names_the_conversation) {
+        return Ok(None);
+    }
     let omitted = harness == CODEX && input["messages-omitted"] == true;
     let text = clipped(text.as_str().unwrap_or(if omitted { OMITTED } else { "" }));
     let id = id.map(|id| format!("{harness}-{id}"));
@@ -145,6 +148,14 @@ pub fn parse(harness: &str, input: &str) -> Result<Option<Report>, String> {
         Turn { mixed: first.is_some() && ids.next().is_some(), message_id: first }
     });
     Ok((!text.is_empty()).then_some(Report::Reply(Reply { text, id, failed, turn })))
+}
+
+/// codex has its model name each new conversation, and tells of that turn like
+/// of any other. What was typed is quoted at the end of it, our mark included,
+/// so the name would pass for the answer.
+fn names_the_conversation(prompt: &str) -> bool {
+    let instructions = prompt.split_once("\n\nUser prompt:\n").map(|(before, _)| before);
+    instructions.is_some_and(|text| text.starts_with("Generate a ") && text.contains(" title "))
 }
 
 fn clipped(text: &str) -> String {
@@ -231,6 +242,20 @@ mod tests {
         assert_eq!(codex(json!([mine, "and this"])), Some(Turn { message_id: Some("m-1".into()), mixed: true }));
         assert_eq!(codex(json!(["hi"])), Some(Turn::default()));
         assert_eq!(codex(json!([])), None);
+    }
+
+    #[test]
+    fn a_name_for_the_conversation_is_no_answer() {
+        let told = |prompt: &str| {
+            let input = json!({ "type": "agent-turn-complete", "thread-id": "2", "turn-id": "3", "client": "codex-tui", "input-messages": [prompt], "last-assistant-message": "Sum up the week" });
+            parse(CODEX, &input.to_string()).unwrap()
+        };
+        // As codex 0.179.0 has it.
+        let asked = "Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Do not answer the request.\n\nUser prompt:\n";
+        assert_eq!(told(&format!("{asked}Sum up the week\n\n[herdr message m-1]")), None);
+        for own in ["Generate a title for this page", "What is this?\n\nUser prompt:\nGenerate a short title "] {
+            assert!(told(own).is_some(), "{own}");
+        }
     }
 
     #[test]
