@@ -15,6 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::channels::for_the_person;
+use super::questions::QUESTION;
 use super::subagents::{GONE_MS, IDLE_MS, SILENT_MS};
 use super::{Flushing, Params, Reply, Service, ServiceError, to_json};
 use crate::config::{BotConfig, is_known_harness};
@@ -55,8 +56,8 @@ const STILL_GOING: &str = "the last run is still going";
 /// What is known of a terminal from core's events.
 #[derive(Clone, Debug)]
 pub(super) struct Known {
-    status: Option<Status>,
-    labels: BTreeMap<String, String>,
+    pub(super) status: Option<Status>,
+    pub(super) labels: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -324,6 +325,7 @@ impl Service {
                 Some("failed") => (format!("{} failed (@{})", word("name"), word("bot")), word("text")),
                 Some("outgoing") if notice["state"] == "waiting" => (format!("A message to {} waits for you", word("name")), word("text")),
                 Some("outgoing") => (format!("A message to {} was not sent", word("name")), word("text")),
+                Some("asks") => (format!("{} needs you (@{})", word("name"), word("bot")), word("text")),
                 _ => (format!("{} (@{})", word("name"), word("bot")), word("text")),
             };
             // First: the person may settle it while it is shown, and what comes of that is news again.
@@ -346,7 +348,7 @@ impl Service {
         Ok(())
     }
 
-    /// Not told yet, oldest first, each with the id of its routine, run or message to a channel.
+    /// Not told yet, oldest first, each with the id of its routine, run, message to a channel or question.
     fn notices(&self, store: &mut Store) -> Result<Vec<(String, Value)>, ServiceError> {
         let now = self.now();
         let mut notices = Vec::new();
@@ -378,11 +380,14 @@ impl Service {
             });
             notices.push((out.id.clone(), notice));
         }
+        notices.extend(self.questions(store));
         Ok(notices)
     }
 
     fn told(&self, store: &mut Store, id: &str) -> Result<(), ServiceError> {
-        if store.routines.find(id).is_some() {
+        if let Some(key) = id.strip_prefix(QUESTION) {
+            self.question_told(key);
+        } else if store.routines.find(id).is_some() {
             store.routines.change(id, self.now(), |r| r.told = true)?;
         } else if store.channels.out(id).is_ok() {
             store.channels.change(id, self.now(), |out| out.told = true)?;
@@ -525,12 +530,10 @@ impl Service {
         }
     }
 
-    /// Follows core's events while some routine waits for one.
+    /// Follows core's events while there are bots: some routine may wait for one,
+    /// and a bot for the person.
     fn watch(self: &Arc<Self>, stop: &Arc<AtomicBool>) {
-        let wanted = |service: &Service| {
-            let store = service.store();
-            store.routines.all().any(|r| r.state == RoutineState::Active && r.when.to_lowercase().starts_with("on "))
-        };
+        let wanted = |service: &Service| registry::list(&service.home).is_ok_and(|(bots, _)| !bots.is_empty());
         {
             let mut watching = self.watching.lock().unwrap();
             if watching.under_way || self.now() < watching.again_ms || !wanted(self) {
@@ -561,6 +564,7 @@ impl Service {
             routines.all().any(|r| r.state == RoutineState::Proposed && !r.told)
                 || routines.all_runs().any(|run| run.tell)
                 || store.channels.outgoing().any(|o| for_the_person(o) && !o.told)
+                || !self.questions(&store).is_empty()
         };
         if untold && !self.tending.taken(NOTIFYING) {
             let service = Arc::clone(self);

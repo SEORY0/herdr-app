@@ -39,10 +39,12 @@ use crate::time;
 mod channels;
 mod knowledge;
 mod overview;
+mod questions;
 mod routines;
 mod subagents;
 
 use channels::{Lines, Turned};
+use questions::Asking;
 use routines::{Known, Watching};
 
 pub use channels::MakeAdapter;
@@ -238,8 +240,10 @@ pub struct Service {
     since: Mutex<HashMap<String, (&'static str, u64)>>,
     /// The last word on core, for `status`, which must answer at once.
     core_health: Mutex<Value>,
-    /// What routines that follow events know of the terminals.
+    /// What core's events said of the terminals.
     terminals: Mutex<HashMap<String, Known>>,
+    /// Bots and subagents that ask the person something. Never held while waiting for the store.
+    asking: Mutex<Asking>,
     /// Since when nobody follows them, or that somebody does.
     watching: Mutex<Watching>,
     /// Until when a window of the app says what there is to say.
@@ -288,6 +292,7 @@ impl Service {
             since: Mutex::default(),
             core_health: Mutex::new(json!({ "state": "unknown" })),
             terminals: Mutex::default(),
+            asking: Mutex::default(),
             watching: Mutex::default(),
             window_until_ms: AtomicU64::new(0),
             look_awake_ms: AtomicU64::new(0),

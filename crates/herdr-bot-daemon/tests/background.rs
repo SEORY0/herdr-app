@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::Rig;
-use herdr_bot_daemon::core::Status;
+use herdr_bot_daemon::core::{CoreEvent, Seen, Status};
 use herdr_bot_daemon::Service;
 use serde_json::{Value, json};
 
@@ -273,6 +273,126 @@ fn activity_tells_what_was_done_the_latest_first() {
     assert_eq!(all(json!({"bot": "a", "since": since}))["activity"].as_array().unwrap().len(), 2);
     assert_eq!(rig.ask("activity", json!({"bot": "nobody"})), Err("not_found".into()));
     assert_eq!(rig.ask("activity", json!({"since": "yesterday"})), Err("invalid".into()));
+}
+
+/// What a window is told when it asks: of whom, and in what words.
+fn told(rig: &Rig) -> Vec<(String, String)> {
+    let notices = rig.ok("routine.notices", json!({}))["notices"].as_array().unwrap().clone();
+    let asks = notices.iter().filter(|n| n["kind"] == "asks");
+    asks.map(|n| (n["name"].as_str().unwrap().to_owned(), n["text"].as_str().unwrap().split('.').next().unwrap().to_owned())).collect()
+}
+
+/// Core says how a terminal of a bot (`herdr.bot`) or subagent (`herdr.task`) is.
+fn say(rig: &Rig, address: &str, label: &str, id: &str, status: Status) {
+    rig.service().on_event(CoreEvent::Started(Seen { address: address.into(), status, labels: [(label.to_owned(), id.to_owned())].into() }));
+}
+
+#[test]
+fn a_question_in_a_terminal_is_told_once_each_time() {
+    let rig = Rig::new();
+    let a = rig.bot("a", json!({"name": "Ada"}));
+    let asks = ("Ada".to_owned(), "It asks something in its terminal, and waits for you".to_owned());
+    let blocked = |status| say(&rig, &a, "herdr.bot", "a", status);
+    blocked(Status::Blocked);
+    assert_eq!(told(&rig), [], "its harness may answer by itself");
+    rig.advance(10_000);
+    assert_eq!(told(&rig), std::slice::from_ref(&asks));
+    rig.advance(HOUR);
+    assert_eq!(told(&rig), [], "said once");
+    // Core goes away and comes back: the same question still.
+    rig.service().on_event(CoreEvent::Snapshot(vec![]));
+    assert_eq!(told(&rig), []);
+    blocked(Status::Blocked);
+    rig.advance(HOUR);
+    assert_eq!(told(&rig), []);
+    // Answered, and another one later.
+    blocked(Status::Working);
+    assert_eq!(told(&rig), []);
+    blocked(Status::Error);
+    assert_eq!(told(&rig), []);
+    rig.advance(10_000);
+    assert_eq!(told(&rig), [asks]);
+
+    // Not of a terminal on another machine, nor of somebody else's bot.
+    say(&rig, "mbp/t1", "herdr.bot", "a", Status::Blocked);
+    say(&rig, "t80", "herdr.bot", "zoe", Status::Blocked);
+    say(&rig, "t81", "job", "a", Status::Blocked);
+    assert_eq!(told(&rig), []);
+    rig.advance(HOUR);
+    assert_eq!(told(&rig), []);
+}
+
+#[test]
+fn a_program_that_says_nothing_while_messages_wait_is_told_too() {
+    let rig = Rig::new();
+    let a = rig.bot("a", json!({"name": "Ada"}));
+    rig.bot("own", json!({"harness": "mine", "command": ["my-agent"]}));
+    let silent = || say(&rig, &a, "herdr.bot", "a", Status::Unknown);
+    silent();
+    say(&rig, "t82", "herdr.bot", "own", Status::Unknown);
+    rig.ok("message.send", json!({"bot": "own", "text": "Hello"}));
+    rig.advance(HOUR);
+    assert_eq!(told(&rig), [], "nothing waits for it, and the other never says what it is at");
+    rig.ok("message.send", json!({"bot": "a", "text": "Hello"}));
+    assert_eq!(told(&rig), []);
+    rig.advance(44_000);
+    assert_eq!(told(&rig), [], "it may be starting");
+    rig.advance(1_000);
+    assert_eq!(told(&rig), [("Ada".to_owned(), "It has not begun".to_owned())]);
+    // What it asked was how to go on, and it says so now: no news.
+    say(&rig, &a, "herdr.bot", "a", Status::Blocked);
+    rig.advance(HOUR);
+    assert_eq!(told(&rig), []);
+
+    // A subagent asks the same way.
+    let task = rig.ok("task.start", json!({"bot": "a", "text": "Read the logs", "title": "Logs"}))["task"]["id"].as_str().unwrap().to_owned();
+    say(&rig, "t83", "herdr.task", &task, Status::Unknown);
+    assert_eq!(told(&rig), []);
+    rig.advance(45_000);
+    assert_eq!(told(&rig), [("Logs".to_owned(), "It has not begun".to_owned())]);
+    // Over is over.
+    rig.ok("task.stop", json!({"id": task}));
+    say(&rig, "t83", "herdr.task", &task, Status::Blocked);
+    rig.advance(HOUR);
+    assert_eq!(told(&rig), []);
+}
+
+#[test]
+fn a_question_is_told_by_the_system_while_no_window_asks() {
+    let shown: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let mut rig = Rig::new();
+    rig.service = None;
+    let mut options = rig.options();
+    let to = shown.clone();
+    options.notify = Some(Box::new(move |title, _| {
+        to.lock().unwrap().push(title.to_owned());
+        Ok(())
+    }));
+    rig.service = Some(Arc::new(Service::open(&rig.home(), rig.core.clone(), options).unwrap()));
+    let a = rig.bot("a", json!({"name": "Ada"}));
+    // The loop follows core because there is a bot; no routine waits for an event.
+    let stop = Arc::new(AtomicBool::new(false));
+    let flusher = {
+        let (service, stop) = (rig.service().clone(), stop.clone());
+        thread::spawn(move || service.run_flusher(&stop))
+    };
+    let start = Instant::now();
+    let until = |done: &dyn Fn() -> bool| {
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let labels = [("herdr.bot".to_owned(), "a".to_owned())].into();
+    rig.core.state().events = vec![CoreEvent::Snapshot(vec![Seen { address: a, status: Status::Blocked, labels }])];
+    until(&|| {
+        rig.advance(1_000);
+        !shown.lock().unwrap().is_empty()
+    });
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(*shown.lock().unwrap(), ["Ada needs you (@a)"]);
+    stop.store(true, Ordering::Relaxed);
+    flusher.join().unwrap();
 }
 
 #[test]

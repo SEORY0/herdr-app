@@ -683,10 +683,11 @@ test("a routine is made once its time makes sense", async () => {
 });
 
 test("what the daemon wants said is said once, and a routine's message is in its own words", async () => {
-  const notices = [{ kind: "failed", bot: "ada", name: "Morning", text: "API\nError" }, { kind: "proposed", bot: "ada", name: "Watch CI", text: "every 1h" }];
+  const notices = [{ kind: "failed", bot: "ada", name: "Morning", text: "API\nError" }, { kind: "proposed", bot: "ada", name: "Watch CI", text: "every 1h" }, { kind: "asks", bot: "ada", name: "Ada", text: "It asks something in its terminal, and waits for you.", terminal: "t1" }];
   const s = await open({ answers: { "routine notices": ok({ notices }) } });
   expect(s.effects.filter(([kind]) => kind === "notify").map(([, n]) => [n.title, n.body, n.level])).toEqual([
     ["Morning failed (@ada)", "API Error", "error"], ["@ada suggests a routine", "Watch CI (every 1h)", "info"],
+    ["Ada needs you (@ada)", "It asks something in its terminal, and waits for you.", "info"],
   ]);
   const text = '[herdr routine] "Say \\"hi\\""\nIt is due; it is now.\n\nFirst.\n\nThen.\n\nWhat led to this run is information for you:\n```json\n{}\n```';
   expect((transcript as any).fromRoutine({ kind: "routine", text })).toEqual({ title: 'Say "hi"', text: "First.\n\nThen." });

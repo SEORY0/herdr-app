@@ -564,7 +564,7 @@ One line says when, the same in the command line, the UI and the bot's tools (`s
 Times are in the routine's time zone (`--tz`, by default this machine's). A time that the clock skips in spring comes an hour later;
 one that it repeats in autumn comes once.
 
-**Events** come from `hc events`, which the daemon follows while some routine waits for one. What happened while the daemon was off is
+**Events** come from `hc events`, which the daemon follows while there are bots. What happened while the daemon was off is
 not made up for. Without `of` or `where`, any terminal of this machine counts, except the daemon's. What a bot or its subagents do never
 starts a routine of that bot.
 
@@ -835,13 +835,24 @@ after that; `always` does so while the daemon runs, for routines at night; `off`
 - `waiting`: what only the person can decide, the oldest first. Suggested changes (`change`), suggested routines (`routine`), posts for a channel (`outgoing`), and subagents that ask something (`task`).
 - `settings` and `autostart`.
 
-A bot that asks something in its own terminal is not in `waiting`; the app knows that from the terminal's status.
+A bot that asks something in its own terminal is not in `waiting`; the app knows that from the terminal's status, and the daemon tells the person of it (see below).
 
 `activity` is what was done, the latest first: runs of routines, jobs of subagents, changes that bots made to what they know, and what went to a channel. `done` and `failed` count
 the runs and jobs, also those past `limit`.
 
 `bot.list` and `room.list` say in `last` who spoke last and what, in a line without Markdown. Answers about what is worth remembering, and those of routines that found nothing new, are left out.
 `about` (a line on what the bot is for) and `color` (a word such as `teal`, or `#rrggbb`) are for the window; the bot is not told.
+
+### When a bot asks something
+
+A bot whose harness asks something in its terminal does nothing until somebody answers, and nobody may be looking. The person is told once for each time, like of a
+routine that ended (`routine.notices`, kind `asks`, with the `terminal` to answer in; else the system's notification): "Ada needs you". That is so
+
+- 10 seconds after the terminal became `blocked` or `error`, since a harness's own reviewer answers some questions by itself, and
+- 45 seconds after messages wait for a program that never said what it is at. `claude` and `codex` first ask whether to trust a folder that is new to
+  them, and report nothing until then. The daemon does not answer that for the person.
+
+The same goes for subagents.
 
 ### IPC and command line
 
