@@ -307,17 +307,19 @@ nightherd-botd room stop design bob
 
 | File | What it does |
 | --- | --- |
-| `mod.json` | in no layout by default; a dialog, and two palette entries |
-| `main.js` | the view: list, forms, chats, rooms |
-| `client.js` | runs `nightherd-botd --json …` with `exec` and turns failures into errors with a code |
-| `memory.js`, `subagents.js`, `routines.js` | a bot's pages for its memory (Phase 3), subagents (Phase 4) and routines (Phase 5) |
+| `mod.json` | a dialog and two palette entries; the default layout names the mod itself (Phase 9) |
+| `main.js` | the view: list, forms, chats, rooms; and which part of the default layout a copy draws |
+| `client.js`, `store.js` | runs `nightherd-botd --json …` with `exec` and turns failures into errors with a code; the one look all copies share |
+| `side.js`, `head.js`, `home.js`, `automations.js`, `about.js` | the parts and pages of the default layout (Phase 9) |
+| `memory.js`, `subagents.js`, `routines.js`, `channels.js` | a bot's pages for its memory (Phase 3), subagents (Phase 4) and routines (Phase 5), and the messengers (Phase 6) |
+| `look.js` | what the pages draw alike: the sheep, switches, lists of choices, the composer |
 | `transcript.js`, `diff.js` | what is shown for a log, and for a change; pure functions |
 
 Mods cannot open sockets, so the mod runs the CLI. It looks for `nightherd-botd` on PATH, then in
 `~/.local/bin` and `~/.cargo/bin`; a `command` prop names another. The app does not install it: `cargo install --locked --path crates/herdr-bot-daemon` does.
 The app and the daemon must agree on `HERDR_BOT_HOME`, or neither set it.
 
-Open it with **Bots** or **Bots in a tab** in the palette, or put it in a layout:
+The default layout shows it (Phase 9). In others, open it with **Bots** or **Bots in a tab** in the palette, or put it in one:
 
 ```json
 { "id": "bots", "type": "block", "content": { "mod": "bots", "props": { "room": "design" } } }
@@ -875,6 +877,61 @@ As in Phase 3, the caller is known by its terminal, which stops a bot that means
 - On Windows neither starting at login nor staying awake is built.
 - `codex` has its model name each new conversation and reports that turn like any other. The daemon leaves it out by how its prompt begins (codex 0.179), so a codex that words it differently adds the name to the bot's answers.
 
+## Phase 9: terminals and bots in one window
+
+In the default layout the middle of the window is a stack, `center`, of two children: `work`, the terminals with their tabs, and
+`home`, the pages of the `bots` mod. The sidebar has a row for **Home** and one for **Automations** over the spaces, and the bots and
+rooms between spaces and agents. Everything else about the terminals stays as it was, and the other layouts are unchanged: there the
+mod is the dialog of Phase 2, now with the same two pages.
+
+### Pages
+
+- **Home**: a job to give, to a bot, or to a program on this computer in a tab or in a worktree of its own (the `worktree` dialog); what
+  needs the person, with the answer where one click is enough; what is under way, next and done (`activity`). What waits in the terminal of an
+  agent in the person's own tabs is there too. Posts to a messenger, which have to be read whole, are only linked.
+- **Automations**: whether bots work while nobody looks (Phase 8), what bots suggest, each routine with its switch, and six routines
+  to begin with. One that is chosen fills in the form and starts nothing.
+- **Beside a chat** (`home-panel`): the bot with all that can be changed about it, its memory, its jobs, and the changes and files of
+  the folder it works in. It shows by itself from 860 px on, until the person says otherwise.
+
+### Parts
+
+One mod draws all of it. A block's `part` prop says which part a copy is; without one it is the whole mod, as in the dialog.
+
+| `part` | Block | Draws |
+| --- | --- | --- |
+| `side` | `bots` in the sidebar | the bots and rooms, as marks when it is narrow |
+| `head` | `home-top` | whose page it is and what can be done with it; the window's title bar there |
+| `page` | `home-page` | Home, Automations, a chat, a form |
+| `tabs`, `panel` | `home-panel-tabs`, `home-details` | what is beside a chat |
+
+- What the person chose is the shared value `bots.at`, `{ kind, id, t }` with a `kind` of `page`, `bot` or `room`; every part draws what it says. `t` is when, so
+  that choosing the same one again counts. A page can be opened on one thing (`open`, a routine) or to make one (`make`, a bot).
+- All copies share one look at the daemon (`store.js`): `overview` every 2.5 seconds with work under way, else every 8.5, and only while
+  the window can be seen. A look that began earlier than another one never takes back what that one found.
+- Other shared values: `bots.tab`, `bots.panel` and `bots.peek` (what is beside a chat, whether, and whose screen shows), `bots.who`,
+  `bots.where` and `bots.apart` (who gets a job on Home, where, and whether in a worktree), `bots.needs` (the number beside Home), `bots.folder`
+  (what `changes` and `files` beside a chat are of, through their `follow` prop), `bots.autostart`.
+- The first part that finds bots and no daemon starts it (`core ensure`), once per window, unless `bots.autostart` is `false`. One that is
+  gone later was stopped on purpose and stays so.
+- The commands `bots.home`, `bots.automations` and `bots.new` open those pages, from `nightherd do` and from `keys.json`; `layout.select`
+  with `{"stack": "center", "child": "home"}` shows what was there last.
+
+### In the app
+
+Two things in `src/` make a page over the terminals behave, and both hold for any mod: they look for a stack with the shown tab's
+terminals in one child and not for bots.
+
+- Choosing a space, a tab, a pane or an agent brings the child with the terminals forward (`Node::covering_tab`, `uncover_tab`).
+- The keys that close a pane or tab close the page first: what they would close cannot be seen.
+
+### Limits
+
+- A window that is covered or minimized does not look at the daemon; the daemon tells the system itself then (Phase 5).
+- The number beside Home counts agents of this computer only.
+- What a program on Home was told to do is in its tab, not in a bot's history.
+- The interface is in English.
+
 ## Roadmap
 
 | Phase | Goal |
@@ -888,5 +945,7 @@ As in Phase 3, the caller is known by its terminal, which stops a bot that means
 | **6** | Channels: bots and rooms answer allowed people in a messenger, Slack by Socket Mode first, with the rest waiting for the person. |
 | **7** | The fork's own name, command, home and icon: Nightherd. |
 | **8** | Working while nobody looks: levels of autonomy, starting at login, staying awake, and one look at what was done and what waits. |
+| **9** | Terminals and bots in one window: Home, Automations, bots in the sidebar, and a panel beside each chat. |
 
-The desktop app does not start `nightherd-botd` by itself; `nightherd-botd core ensure` does, also from the `bots` mod.
+`nightherd-botd` is a program of its own that has to be installed. The window starts it when there are bots (Phase 9), the system does
+at login if the person says so (Phase 8), and `nightherd-botd core ensure` does at any time.
