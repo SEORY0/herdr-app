@@ -171,7 +171,7 @@ failure `{"ok":false,"error":"…","code":"not_found"}`. Unknown parameters are 
 | `history.list` | `bot`, `limit` (100), `before` (a `seq`) | `bot`, `entries` |
 | `core.status` | | `core` |
 
-Bots in answers also have `message_count`, `pending_changes` and their `queue` counts, and in `bot.list` `last` (Phase 8). Room ops are under Phase 2.
+Bots in answers also have `message_count`, `pending_changes`, `open_choices` (Phase 15) and their `queue` counts, and in `bot.list` `last` (Phase 8). Room ops are under Phase 2.
 
 A dm is typed as `[dm from <id>] <text>` and is in both bots' transcripts. In history, only
 the first entry of a message (`queued` or `sent`) carries its text. A message has at most 24,000 bytes, since hc takes
@@ -312,6 +312,7 @@ nightherd-botd room stop design bob
 | `client.js`, `store.js` | runs `nightherd-botd --json …` with `exec` and turns failures into errors with a code; the one look all copies share |
 | `side.js`, `head.js`, `home.js`, `automations.js`, `channels.js` | the list of bots with the button to the terminals, the row over the page, the overview, and the pages that belong to no single bot |
 | `chat.js`, `about.js` | a chat or a room, and what is beside it |
+| `choices.js` | a question with answers to pick from, as a card in the chat (Phase 15) |
 | `memory.js`, `subagents.js`, `routines.js`, `coding.js` | a bot's pages for its memory (Phase 3), subagents (Phase 4) and routines (Phase 5), and who does coding work and where (Phase 11) |
 | `library.js` | the skills a bot can use, its own and those of the app, and the list after a `/` (Phase 12) |
 | `work.js` | in the view of the terminals: what bots have under way, the row over a terminal of theirs, and what came of a job whose terminal is gone |
@@ -335,7 +336,7 @@ The default layout shows it (Phase 9). In others, open it with **Bots** or **Bot
 - **Enter** sends, **Shift+Enter** starts a new line. What is sent shows in the chat at once and goes out in order, while the next can be written. What got no answer
   and is not in the log either is back where it was written, and sending it again uses the same `client_id`.
 - **Stop** ends the turn that a bot is at (`hc interrupt`). On a member of a room it runs `room stop` first, which takes back what the room has queued for it.
-- **Approvals** are answered in the terminal: a blocked bot shows a card that leads there.
+- **Approvals** are answered in the terminal: a blocked bot shows a card that leads there. What a bot asks with answers to pick from is answered in the chat (Phase 15).
 - **No daemon**: lists and history still work, because the CLI then reads the store itself. Nothing is delivered until
   "Start the daemon" (`core ensure`). A missing `nightherd-botd` and other failures are shown in place.
 
@@ -346,11 +347,11 @@ the daemon adds that to the bot's transcript as a `replied` entry. Nothing reads
 
 | Harness | Started with | What it runs |
 | --- | --- | --- |
-| `claude` | `--settings .state/harness/<id>.json`, with a `Stop`, a `StopFailure` and a `UserPromptSubmit` hook beside the person's own | `nightherd-botd hook claude <id>`, JSON on standard input |
+| `claude` | `--settings .state/harness/<id>.json`, with a `Stop`, a `StopFailure` and a `UserPromptSubmit` hook, and for a bot a `PreToolUse` one (Phase 15), beside the person's own | `nightherd-botd hook claude <id>`, JSON on standard input |
 | `codex` | `-c notify=[…]`, in place of a `notify` in the person's own config | `nightherd-botd hook codex <id> <json>` |
 | a custom `command` | unchanged | nothing; it can run `nightherd-botd reply <id> <text>` itself |
 
-`hook` never fails or prints for the harness; what goes wrong is on its standard error. In IPC both are
+`hook` never fails for the harness, and prints only what takes a question of `claude`'s to the chat (Phase 15); what goes wrong is on its standard error. In IPC both are
 `bot.reply` with `bot`, `text`, `message_id`, `failed` (the turn ended in an error) and `answers` (the message it is for; see Phase 5), answered with `message_id` and `duplicate`. Limits:
 
 - Only the last message of a turn is reported, not what came before it or the tools it used. Peek shows the rest.
@@ -525,14 +526,16 @@ only records the job; the daemon looks every 2 seconds at each job that is not o
 | `check_subagent` | one job by `id`, or all under way |
 | `stop_subagent` | `task.stop` |
 | `list_bots`, `ask_bot` | `bot.list`, and `dm` with `ask` (Phase 11) |
+| `ask_person` | `choice.ask` with one question (Phase 15): `question`, `options`, `several` |
 | `remember` | `memory.propose` with one line (Phase 3) |
 | `propose_routine`, `list_routines` | `routine.propose` and `routine.list` for this bot (Phase 5) |
 | `list_channels`, `post_to_channel` | `channel.links` and `channel.send` for this bot (Phase 6) |
 | `read_skill` | `skill.show` (Phase 3) |
 
-`claude` asks before it uses a tool. Those that only look, or only suggest what the person then decides about, are allowed in the bot's settings
-file, so that a bot does not stand still there while nobody is at the machine: all but `task` and `stop_subagent`. `start_coding` is among them once the person
-chose who does coding work. A rule of the person's own that denies one still holds.
+A harness asks before it uses a tool. Those that only look, or only suggest what the person then decides about, need no question, so that a bot does not stand still
+there while nobody is at the machine: all but `task` and `stop_subagent`. `start_coding` is among them once the person chose who does coding work. `claude` has them
+allowed in the bot's settings file. `codex` goes by what a tool says of itself, so they say that they destroy nothing and do not reach out of this app (`annotations`).
+A rule of the person's own that denies one still holds.
 
 ### IPC and command line
 
@@ -842,7 +845,7 @@ after that; `always` does so while the daemon runs, for routines at night; `off`
 
 `overview` has everything a window shows, in one answer that hangs together: the lists that also have an op of their own, and
 
-- `waiting`: what only the person can decide, the oldest first. Suggested changes (`change`), suggested routines (`routine`), posts for a channel (`outgoing`), and subagents that ask something (`task`).
+- `waiting`: what only the person can decide, the oldest first. Suggested changes (`change`), suggested routines (`routine`), posts for a channel (`outgoing`), subagents that ask something (`task`), and bots' questions with answers to pick from (`choice`, Phase 15).
 - `settings` and `autostart`.
 
 A bot that asks something in its own terminal is not in `waiting`; the app knows that from the terminal's status, and the daemon tells the person of it (see below).
@@ -862,7 +865,7 @@ routine that ended (`routine.notices`, kind `asks`, with the `terminal` to answe
 - 45 seconds after messages wait for a program that never said what it is at. `claude` and `codex` first ask whether to trust a folder that is new to
   them, and report nothing until then. The daemon does not answer that for the person.
 
-The same goes for subagents.
+The same goes for subagents. What a bot asks with answers to pick from stands in no terminal (Phase 15).
 
 ### IPC and command line
 
@@ -1112,6 +1115,61 @@ and the button between them under Phase 9, the chat under Phase 2. This is on wh
 
 In `src/`, for every mod and layout: the gap for a Mac's window buttons is found also where the sidebar is deeper in the layout, and code blocks in a mod's Markdown have round corners.
 
+## Phase 15: questions with answers to pick from
+
+A bot that needed a decision could ask in its answer, and the person had to write back. Or its program asked with a dialog of its own, in a terminal where nobody may be looking, and the bot stood
+still until somebody did. Now a question is a card in the bot's chat, with each answer under a letter. One click answers it, and what was picked stays in the card.
+
+### From the question to the answer
+
+1. **The bot asks** with the tool `ask_person` (Phase 4). `claude` may also use its own `AskUserQuestion`: a `PreToolUse` hook puts the question in the chat, keeps the dialog out of the terminal
+   and tells claude so. If that cannot be done, such as with a single answer to pick from, claude asks in its terminal as before.
+2. **It ends its turn.** Nothing stands still: other messages and routines go on. The same question asked twice is one question.
+3. **The person is told**, once and right away (kind `asks`, with the `choice`). The window leaves that out for the chat they are looking at.
+4. **The answer** goes through the queue like a message, to a bot that is idle. It says what was asked, since the bot may be in another conversation by then:
+   `[herdr] The person answered your question "Which name?": C. Nightherd`.
+
+- What the person writes to the bot instead is the answer to all it had asked. The cards then say so.
+- **Skip** tells the bot that this was no answer and allows nothing.
+- What was answered stays so. The same answer again is a `duplicate`, another one a `conflict`.
+- A question that came up in a turn which somebody outside began (Phase 11) says so in its card. The answer hands that on, so coding work after it still asks.
+- Only the person answers: `choice answer` and `choice skip` turn a bot's terminal away.
+- An answer of the person's is not an approval in the sense of the harness. What needs one asks in the terminal, as `autonomy` has it (Phase 8).
+
+In the transcript the question is a `replied` entry and the answer a `queued` one, both of the kind `choice`. In `choice` both have the `options` and whether `several` may be picked, and the answer also the
+`question` and what was `picked`, by place from 0, or nothing where it was passed over. The `client_id` of the answer is the question's `message_id`.
+
+### In the window
+
+- The question steps back once it is answered, and the answers that were not picked go. Where several may be picked, **Send** ends it.
+- A bot whose question waits has it in its line in the list, in the color of what needs the person. The overview has it under **Needs you**, and **Answer** leads to the card.
+- When a question is out of sight, a card over the place to write leads back to it.
+
+### IPC and command line
+
+| Command | Op | Parameters | Answer |
+| --- | --- | --- | --- |
+| `choice ask <bot> <question> --option <answer>... [--several]` | `choice.ask` | `bot`, `questions`, each with `question`, `options` (texts, or `label` and `description`) and `several`; `message_id` | `bot`, `choices` (their ids), `duplicate` |
+| `choice list [--bot <id>]` | `choice.list` | `bot` | `choices`: `id`, `bot`, `question`, `options`, `several`, `outside`, `at` |
+| `choice answer <id> <letter>...` | `choice.answer` | `id`, `picked`, `bot`; only the person | `message`, `duplicate` |
+| `choice skip <id>` | `choice.skip` | `id`, `bot`; only the person | `message`, `duplicate` |
+
+```sh
+nightherd-botd choice ask ada "Which of them first?" --option "The failing test" --option "The new page"
+nightherd-botd choice list
+nightherd-botd choice answer <id> B
+```
+
+A question has 2 to 6 answers to pick from, and a bot at most 8 open questions; after that it is told to go on without asking more.
+
+### Limits
+
+- Subagents, coding agents and routines in a fresh session have no chat. They ask in their terminals, as before.
+- What a bot asks in a turn that began in a room, a channel or with another bot is in the bot's own chat, and not there.
+- A bot that was running before needs `bot start <id> --restart`.
+- A question that is still open is told once more after the daemon was started again.
+- The real `claude` (2.1.357) and `codex` (0.179.0) were tried with a stand-in for their model. When a real model chooses to ask was not.
+
 ## Roadmap
 
 | Phase | Goal |
@@ -1129,6 +1187,7 @@ In `src/`, for every mod and layout: the gap for a Mac's window buttons is found
 | **11** | A main bot that knows the others and asks them, and coding work for the agent the person chose. |
 | **12** | Skills that come with the app, in packs that the person switches on for bots and for coding work: everyday ones, pstack, and two after Grok Build. |
 | **13** | A calm look: talking to bots has a view of its own, and all of it is made of the same few shapes. |
+| **15** | Questions with answers to pick from: a card in the chat instead of a dialog in a terminal, and the answer as a message. |
 
 `nightherd-botd` is a program of its own that has to be installed. The window starts it when there are bots (Phase 9), the system does
 at login if the person says so (Phase 8), and `nightherd-botd core ensure` does at any time.
