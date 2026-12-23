@@ -72,7 +72,7 @@ export function codingLines(host, ui, t, where, line) {
 }
 
 /** Where a coding job can go: the person's projects, then what is open in the window. */
-export function places(host, bot) {
+export function jobFolders(host, bot) {
   const open = host.app.spaces().filter((space) => !space.machine && space.folder).map((space) => space.folder);
   return [...new Set([...(host.settings?.coding?.projects ?? []), ...(bot?.working_directory ? [bot.working_directory] : []), ...open])];
 }

@@ -1,7 +1,7 @@
 // A bot's subagents: the jobs it handed to programs of their own. `host` is the
 // Bots view, `ui` is what gpui gives, as for the memory page.
 
-import { agentOf, codingLines, places, worker } from "./coding.js";
+import { agentOf, codingLines, jobFolders, worker } from "./coding.js";
 import { dropdown, flip, folderName, pill, tilde } from "./look.js";
 import { clock } from "./transcript.js";
 
@@ -64,7 +64,7 @@ export class SubagentsPage {
 
   /** Where a coding job goes: what was chosen last, as long as it is there. */
   where() {
-    const all = places(this.host, this.bot());
+    const all = jobFolders(this.host, this.bot());
     return this.folder ?? all[0] ?? null;
   }
 
@@ -84,7 +84,7 @@ export class SubagentsPage {
     const does = coding.agent ? agentOf(host, coding.agent).name : "its own program";
     const kind = pill(ui, t, "bots-task-coding", { icon: "mods/workspace-chrome/git-compare.svg", label: "Coding work", on: this.coding, tip: `For ${does}, in the folder of a project`, onClick: (_e, cx) => { this.coding = !this.coding; cx.notify(); } });
     if (!this.coding) return [kind];
-    const folder = this.where(), choices = places(host, this.bot());
+    const folder = this.where(), choices = jobFolders(host, this.bot());
     const place = dropdown(ui, t, host.menus, "bots-task-where", pill(ui, t, "bots-task-where", {
       icon: "mods/workspace-chrome/folder.svg", label: folder ? folderName(folder, user) : "Choose a folder", more: true, tip: folder ? tilde(folder, user) : "Where it works", onClick: (_e, cx) => flip(host.menus, "bots-task-where", cx),
     }), [

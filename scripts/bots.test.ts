@@ -1,17 +1,28 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
-import * as transcript from "../defaults/mods/bots/transcript.js";
-import * as channelsModule from "../defaults/mods/bots/channels.js";
+import * as about from "../defaults/mods/bots/about.js";
+import * as automations from "../defaults/mods/bots/automations.js";
+import * as channels from "../defaults/mods/bots/channels.js";
 import * as clientModule from "../defaults/mods/bots/client.js";
 import * as diffModule from "../defaults/mods/bots/diff.js";
-import * as memoryModule from "../defaults/mods/bots/memory.js";
-import * as routinesModule from "../defaults/mods/bots/routines.js";
-import * as subagentsModule from "../defaults/mods/bots/subagents.js";
+import * as head from "../defaults/mods/bots/head.js";
+import * as homeModule from "../defaults/mods/bots/home.js";
+import * as look from "../defaults/mods/bots/look.js";
+import * as memory from "../defaults/mods/bots/memory.js";
+import * as routines from "../defaults/mods/bots/routines.js";
+import * as side from "../defaults/mods/bots/side.js";
+import * as store from "../defaults/mods/bots/store.js";
+import * as subagents from "../defaults/mods/bots/subagents.js";
+import * as transcript from "../defaults/mods/bots/transcript.js";
 
 const { clock, complete, fromChannel, fromRoom, hints, items, notices, segments, squeeze, typing, unread } = transcript as any;
 const { client, places } = clientModule as any;
-const source = (await readFile(new URL("../defaults/mods/bots/main.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\r?\n/gm, "").replace("export default class Bots", "class Bots");
+const files: Record<string, any> = { about, automations, channels, client: clientModule, head, home: homeModule, look, memory, routines, side, store, subagents, transcript };
+const main = await readFile(new URL("../defaults/mods/bots/main.js", import.meta.url), "utf8");
+// What the view takes from the mod's other files. What the app gives it is stood in for below.
+const own = Object.fromEntries([...main.matchAll(/^import \{ (.*) \} from "\.\/(.*)\.js";$/gm)]
+  .flatMap(([, names, file]) => names.split(", ").map((name) => [name, files[file][name]])));
+const source = main.replace(/^import .*;\r?\n/gm, "").replace("export default class Bots", "class Bots");
 const manifest = JSON.parse(await readFile(new URL("../defaults/mods/bots/mod.json", import.meta.url), "utf8"));
 
 // Element descriptions: they run conditional builders and keep text and clicks,
@@ -24,7 +35,7 @@ function element(first?: any): any {
       if (method === "id") node.id = args[0];
       if (method === "on_click") node.click = args[0];
       if (method === "on_size_change") node.resize = args[0];
-      if (method === "child") node.children.push(args[0]?.node ?? args[0]);
+      if (method === "child" || method === "content") node.children.push(args[0]?.node ?? args[0]);
       if (method === "children") node.children.push(...args[0].map((child: any) => child?.node ?? child));
       if (method === "when" && args[0]) args[1](el);
       return el;
@@ -47,7 +58,7 @@ function field() {
   let value = "", at = 0;
   const cx = { notify() {}, spawn() {} };
   return {
-    value: () => value, focus() {}, blur() {},
+    value: () => value, focus() {}, blur() {}, set_auto_grow() {},
     set_value(next: string) { value = next; at = next.length; on.change?.({}, cx); },
     selected_range: () => ({ start: at, end: at }),
     set_selected_range(range: { start: number }) { at = range.start; },
@@ -62,13 +73,31 @@ const ada = { id: "ada", name: "Ada", harness: "claude", model: "opus", message_
 const bob = { id: "bob", name: "Bob", harness: "codex", message_count: 0, queue: { queued: 0, delivering: 0 } };
 const design = { id: "design", name: "Design", members: ["ada", "bob"], default_host: "ada", max_hops: 3, max_replies_per_turn: 5, message_count: 1 };
 
+type Options = {
+  answers?: Record<string, any>; props?: object; terminals?: any[]; agents?: any[]; panes?: any[]; seen?: object; data?: Map<string, any>; checking?: boolean;
+  layout?: any; spaces?: any[]; programs?: any[]; folder?: string | null; store?: any;
+};
+
 /** The mod with a nightherd-botd that answers from `answers`, by the command's first words. */
-async function open(options: { answers?: Record<string, any>; props?: object; terminals?: any[]; panes?: any[]; seen?: object; data?: Map<string, any>; checking?: boolean } = {}) {
+async function open(options: Options = {}) {
   const answers: Record<string, any> = {
-    status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }), "routine notices": ok({ notices: [] }), "channel list": ok({ connections: [], waiting: [] }),
-    history: ok({ entries: [] }), "room history": ok({ room: design, messages: [] }), ...options.answers,
+    status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }), "routine list": ok({ routines: [] }), "routine notices": ok({ notices: [] }),
+    "channel list": ok({ connections: [], waiting: [] }), history: ok({ entries: [] }), "room history": ok({ room: design, messages: [] }), activity: ok({ activity: [], more: false }), ...options.answers,
   };
   const calls: string[][] = [], effects: any[] = [], tasks: Promise<unknown>[] = [], timers: Function[] = [];
+  // The one look, made of the lists, so that a test names only what it is about.
+  answers.overview ??= async () => {
+    const said: any = { settings: { keep_awake: "working", keep_awake_supported: true }, autostart: { supported: true, enabled: false }, problems: [], waiting: [], ...options.answers?.looked };
+    for (const [list, key, name] of [["bot list", "bots", "bots"], ["room list", "rooms", "rooms"], ["routine list", "routines", "routines"], ["task list", "tasks", "tasks"], ["channel list", "connections", "channels"]]) {
+      const answer = typeof answers[list] === "function" ? await answers[list](list.split(" ")) : answers[list];
+      if (answer.code) return answer;
+      const body = JSON.parse(answer.stdout);
+      said[name] = body[key];
+      said.problems.push(...body.problems ?? []);
+      said.waiting.push(...(body.waiting ?? []).map((out: any) => ({ kind: "outgoing", id: out.id, bot: out.bot, title: out.link, text: out.text, state: out.state })));
+    }
+    return ok(said);
+  };
   const area = { y: 0, height: 0, content: 0 }; // where every scroll area is
   const data = options.data ?? new Map<string, any>(options.seen ? [["bots.seen", options.seen]] : []);
   const exec = async (command: string, args: string[]) => {
@@ -78,18 +107,21 @@ async function open(options: { answers?: Record<string, any>; props?: object; te
     if (!answer) throw new Error(`unexpected ${args.join(" ")}`);
     return answer;
   };
+  let listens = false; // whether what was just begun waits for the next command, and so never ends
   const cx: any = {
     notify() {},
-    spawn(work: Function) { const task = Promise.resolve(work(cx)); tasks.push(task); return task; },
+    spawn(work: Function) { listens = false; const task = Promise.resolve(work(cx)); if (!listens) tasks.push(task); return task; },
     timer: { after: (_ms: number, f: Function) => { timers.push(f); }, every() {} },
   };
   const globals: Record<string, any> = {
-    ...transcript, ...clientModule, ...memoryModule, ...routinesModule, ...subagentsModule, ...channelsModule, View: class {}, div: element, svg: element, h_flex: element, v_flex: element,
-    InputState: { new: field }, TextareaState: { new: field }, Input: { new: element }, Textarea: { new: element },
+    ...own, everyone: options.store ?? (store as any).lookout(), View: class {}, div: element, svg: element, image: element, h_flex: element, v_flex: element,
+    InputState: { new: field }, TextareaState: { new: field }, Input: { new: element }, Textarea: { new: element }, Popup: { new: (_id: string, trigger: any) => element().child(trigger) },
     TextView: { markdown: (_id: string, text: string) => element().child(text) },
     ScrollHandle: { new: () => ({ offset: () => ({ y: area.y }), viewport_size: () => ({ height: area.height }), content_size: () => ({ height: area.content }), scroll_to_item: (i: number) => effects.push(["scroll", i]) }) },
     exec, hc: async (args: string[]) => { effects.push(["hc", ...args]); return { code: 0, stdout: "$ screen\n", stderr: "" }; },
-    home: () => "/home/me", terminals: () => options.terminals ?? [], agents: () => [], panes: () => options.panes ?? [],
+    home: () => "/home/me", terminals: () => options.terminals ?? [], agents: () => options.agents ?? [], panes: () => options.panes ?? [], spaces: () => options.spaces ?? [], focused: () => null,
+    layout: () => options.layout ?? null, knownAgents: async () => options.programs ?? [], pickFolder: async () => options.folder ?? null, nextCommand: () => { listens = true; return new Promise(() => {}); },
+    openOverlay: (what: object) => effects.push(["openOverlay", what]),
     run: (...args: any[]) => { effects.push(args); }, theme: () => ({}), props: () => options.props ?? {}, settings: () => ({ zoom: 1, font_family: "Mono" }),
     notify: (n: object) => effects.push(["notify", n]),
     window: () => ({ platform: "linux", visible: true }), checking: () => Boolean(options.checking), closeOverlay: (id: string) => effects.push(["closeOverlay", id]),
@@ -776,4 +808,296 @@ test("without a messenger the page says how to connect one, and asks for no toke
   await s.view.overview();
   expect(textOf(find(s.draw(), "bots-connection-slack"))).toContain("slack · cannot connect");
   expect(s.text()).toContain("Slack says invalid_auth");
+});
+
+test("paths, times and branches are said in few letters", () => {
+  const { ago, brief, colorOf, folderName, tilde, until, COLOR_NAMES, fill } = look as any;
+  const { branchFor } = homeModule as any;
+  const now = Date.parse("2026-01-10T00:00:00Z"), at = (s: number) => new Date(now + s * 1000).toISOString();
+  expect([-5, -90, -7200, -86400 * 3, -86400 * 90].map((s) => ago(at(s), now))).toEqual(["now", "1m", "2h", "3d", "3mo"]);
+  expect([5, 90, 7200, 86400 * 3].map((s) => until(at(s), now))).toEqual(["now", "in 2m", "in 2h", "in 3d"]);
+  expect([ago(null), until("odd")]).toEqual(["", ""]);
+  expect([folderName("/home/me/", "/home/me"), folderName("/home/me/app", "/home/me"), folderName("C:\\work\\app", "C:\\work")]).toEqual(["~", "app", "app"]);
+  expect([tilde("/home/me/app", "/home/me"), tilde("/home/mean", "/home/me")]).toEqual(["~/app", "/home/mean"]);
+  expect(brief("/home/me/app", "/home/me")).toBe("~/app");
+  expect(brief("/home/me/one/quite/long/path/to/some/app", "/home/me", 20)).toBe("…/path/to/some/app");
+  expect(branchFor("Fix the  login, please! And more words", "ab12")).toBe("fix-the-login-please-and-ab12");
+  expect(branchFor("로그인 고치기", "ab12")).toBe("로그인-고치기-ab12");
+  expect(branchFor("!!!", "ab12")).toBe("job-ab12");
+  // A bot without a color of its own always gets the same one.
+  expect(colorOf({ id: "ada" })).toBe(colorOf({ id: "ada", color: "no such" }));
+  expect(COLOR_NAMES.map(fill)).toContain(colorOf({ id: "ada" }));
+  expect(colorOf({ id: "ada", color: "pink" })).toBe(fill("pink"));
+});
+
+test("one look is shared, and a late one takes nothing back", async () => {
+  const shared = (store as any).lookout();
+  let release: Function = () => {};
+  const slow = async ([word]: string[]) => word === "overview" ? new Promise((done) => { release = () => done({ bots: [{ id: "old" }] }); }) : {};
+  const first = shared.look(slow);
+  await Promise.resolve();
+  expect(shared.due()).toBe(false); // somebody looks already
+  await shared.look(async ([word]: string[]) => word === "overview" ? { bots: [{ id: "new" }] } : {});
+  release();
+  await first;
+  expect(shared.bots.map((bot: any) => bot.id)).toEqual(["new"]);
+  const { version } = shared;
+  await shared.look(async ([word]: string[]) => word === "overview" ? { bots: [{ id: "new" }] } : {});
+  expect(shared.version).toBe(version); // it says the same: nothing to draw anew
+  // With something under way it is looked at more often.
+  const later = (s: number) => shared.due(Date.now() + s * 1000);
+  expect([later(3), later(9)]).toEqual([false, true]);
+  shared.tasks = [{ id: "s-1" }];
+  expect(later(3)).toBe(true);
+});
+
+test("a daemon or a program from before is told apart from a broken one", async () => {
+  const says = async (code: string) => {
+    const shared = (store as any).lookout();
+    await shared.look(async ([word]: string[]) => { if (word === "overview") throw Object.assign(new Error("odd"), { code }); return {}; });
+    return shared.daemon;
+  };
+  expect(await says("unknown_op")).toEqual({ state: "old" });
+  expect(await says("usage")).toEqual({ state: "outdated" });
+  expect(await says("io")).toEqual({ state: "error", error: "odd" });
+  const old = await open({ answers: { overview: no("unknown_op", "unknown op"), "core ensure": ok({}) } });
+  expect(old.text()).toContain("The daemon is from before the last update");
+  await old.click("bots-daemon");
+  expect(old.calls).toContainEqual(["core", "ensure", "--restart"]);
+});
+
+// The default layout, as far as the parts of this mod look at it.
+const frame = (active = "home", more: object = {}) => ({ id: "root", children: [
+  { id: "sidebar", size: { px: 268 }, ...more },
+  { id: "center", active, children: [{ id: "work" }, { id: "home", children: [{ id: "home-panel", hidden: true, children: [{ id: "home-panel-body", active: "home-details", children: [{ id: "home-details" }, { id: "home-changes" }] }] }] }] },
+] });
+const working = [{ address: "t1", state: "live", status: "working", labels: { "herdr.bot": "ada" } }];
+const at = (kind: string, id: string, more: object = {}) => new Map<string, any>([["bots.at", { kind, id, t: 1 }], ...Object.entries(more)]);
+const said = (s: { effects: any[] }, what: string) => s.effects.filter(([name]) => name === what);
+
+test("in the default layout the sidebar chooses and the page follows", async () => {
+  const last = { from: "user", text: "Look at the tests", at: new Date().toISOString() };
+  const answers = { "bot list": ok({ bots: [{ ...ada, last }, { ...bob, last: { ...last, from: "bob", text: "All green" } }] }) };
+  const list = await open({ props: { part: "side" }, layout: frame("work"), answers, terminals: working });
+  expect(textOf(find(list.draw(), "bots-side-bot-ada"))).toContain("Working…");
+  expect(textOf(find(list.draw(), "bots-side-bot-bob"))).toContain("All green");
+  expect(textOf(find(list.draw(), "bots-side-room-design"))).toContain("@ada, @bob");
+  await list.click("bots-side-bot-ada");
+  expect(list.data.get("bots.at")).toMatchObject({ kind: "bot", id: "ada" });
+  // The terminals were in front of it.
+  expect(list.effects.at(-1)).toEqual(["layout.select", { stack: "center", child: "home" }]);
+
+  const page = await open({ props: { part: "page" }, layout: frame(), data: list.data, answers });
+  expect(find(page.draw(), "bots-log-bot:ada")).not.toBeNull();
+  expect(page.calls).toContainEqual(["history", "ada", "--limit", "200"]);
+  // Whose chat it is says the row over the page.
+  expect(find(page.draw(), "bots-tab-chat")).toBeNull();
+  const row = await open({ props: { part: "head" }, layout: frame(), data: list.data, answers, terminals: working });
+  expect(textOf(find(row.draw(), "bots-whose"))).toBe("Ada working");
+  await row.click("bots-stop");
+  expect(row.effects).toContainEqual(["terminal.peek", { terminal: "t1" }]);
+});
+
+test("narrow, the sidebar keeps a mark for each, and a layout without a place for them opens the dialog", async () => {
+  const rail = await open({ props: { part: "side" }, layout: frame("home", { size: { px: 74 } }) });
+  expect(rail.text()).toBe("");
+  expect(find(rail.draw(), "bots-side-bot-ada")).not.toBeNull();
+  const alone = await open({ props: { part: "side" }, layout: { id: "root", children: [] } });
+  await alone.click("bots-side-room-design");
+  expect(alone.effects.at(-1)).toEqual(["openOverlay", { mod: "bots", kind: "dialog", width: 980, height: 0.85, props: { room: "design" } }]);
+});
+
+test("the dialog leads to the page where the layout has one", async () => {
+  const s = await open({ props: { overlay: "o1", bot: "ada" }, layout: frame("work") });
+  expect(s.effects).toEqual([["closeOverlay", "o1"], ["layout.select", { stack: "center", child: "home" }]]);
+  expect(s.data.get("bots.at")).toMatchObject({ kind: "bot", id: "ada" });
+  expect(s.calls).toEqual([]);
+  // One that names its own daemon is about that one.
+  const other = await open({ props: { overlay: "o1", bot: "ada", command: "/x/botd" }, layout: frame() });
+  expect(other.effects).toEqual([["scroll", 0]]);
+  expect(find(other.draw(), "bots-send")).not.toBeNull();
+});
+
+test("the daemon starts with the window once, and not when the person said no", async () => {
+  const answers = { status: no("not_running", "daemon is not running"), "core ensure": ok({ started: true }) };
+  const ensured = (s: { calls: string[][] }) => s.calls.filter(([word]) => word === "core").length;
+  const s = await open({ props: { part: "side" }, layout: frame(), answers });
+  expect(ensured(s)).toBe(1);
+  s.view.tick(s.cx, true); // stopped again since, on purpose
+  await s.settle();
+  expect(ensured(s)).toBe(1);
+  expect(ensured(await open({ props: { part: "side" }, layout: frame(), answers, data: new Map([["bots.autostart", false]]) }))).toBe(0);
+  expect(ensured(await open({ props: { part: "side" }, layout: frame(), answers: { ...answers, "bot list": ok({ bots: [] }) } }))).toBe(0);
+  expect(ensured(await open({ answers }))).toBe(0); // the dialog only says so
+});
+
+test("a bot whose program says nothing is starting, and then needs the person", async () => {
+  const terminals = [{ address: "t1", state: "live", status: null, labels: { "herdr.bot": "ada" } }];
+  const s = await open({ terminals });
+  expect(s.view.status("ada")).toBe("starting");
+  const { now } = Date;
+  try {
+    Date.now = () => now() + 60000;
+    expect(s.view.status("ada")).toBe("blocked");
+  } finally {
+    Date.now = now;
+  }
+  // Without a message waiting, or with a program of the person's own, nothing is known.
+  expect((await open({ terminals: [{ ...terminals[0], labels: { "herdr.bot": "bob" } }] })).view.status("bob")).toBe("unknown");
+  // What it did was read here: its terminal needs no look.
+  const done = [{ ...terminals[0], status: "done" }];
+  expect((await open({ terminals: done, seen: { "bot:ada": 2 }, props: { bot: "bob" } })).view.status("ada")).toBe("idle");
+  expect((await open({ terminals: done, seen: { "bot:ada": 1 }, props: { bot: "bob" } })).view.status("ada")).toBe("done");
+});
+
+test("a job goes to a bot, to a program in a tab, or to one in a worktree of its own", async () => {
+  const programs = [{ key: "claude", name: "Claude Code", icon: "c.svg", run: ["claude"], installed: true }, { key: "grok", name: "Grok", icon: "g.svg", run: ["grok"], installed: false }];
+  const spaces = [{ id: "s1", active: true, folder: "/home/me/app", machine: null }];
+  const s = await open({ programs, spaces, answers: { send: ok({}) } });
+  expect(find(s.draw(), "bots-job").click).toBeUndefined(); // nothing to do yet
+  s.view.page.job.set_value("--look here");
+  await s.click("bots-job");
+  expect(s.calls.find(([word]) => word === "send")!.slice(-2)).toEqual(["--", "--look here"]);
+  expect(find(s.draw(), "bots-log-bot:ada")).not.toBeNull();
+
+  const agent = await open({ programs, spaces, data: new Map<string, any>([["bots.who", { agent: "claude" }]]) });
+  await agent.click("bots-who");
+  expect(textOf(find(agent.draw(), "bots-who-list"))).toBe("Bots, which keep at it Ada Bob Agents, for one job in a tab Claude Code New bot…");
+  agent.view.page.job.set_value("Fix the login");
+  await agent.click("bots-job");
+  expect(agent.effects.at(-1)).toEqual(["tab.new", { space: "s1", folder: "/home/me/app", argv: ["claude"], task: "Fix the login", focus: false }]);
+  expect(agent.text()).toContain("Claude Code is on it in app.");
+  await agent.click("bots-apart");
+  agent.view.page.job.set_value("Fix the login");
+  await agent.click("bots-job");
+  const [, { mod, props }] = said(agent, "openOverlay")[0];
+  expect([mod, props.action, props.folder, props.argv, props.task, props.focus]).toEqual(["worktree", "new", "/home/me/app", ["claude"], "Fix the login", false]);
+  expect(props.branch).toMatch(/^fix-the-login-[a-z0-9]{1,4}$/);
+});
+
+test("the home page shows what waits for the person, what goes on and what was done", async () => {
+  const waiting = [
+    { kind: "change", id: "c-1", bot: "ada", title: "memory", text: "Uses just", at: null }, { kind: "routine", id: "r-9", bot: "bob", title: "Watch CI", when: "every 1h", text: "Look at it" },
+    { kind: "outgoing", id: "x1", bot: "ada", title: "eng", text: "Hello", state: "waiting" },
+  ];
+  const done = [
+    { kind: "run", id: "u-1", bot: "ada", routine: "r-1", title: "Morning", state: "done", nothing_new: true, at: null }, { kind: "task", id: "s-0", bot: "bob", title: "Old one", state: "failed", text: "gone" },
+  ];
+  const agents = [{ address: "t7", status: "blocked", title: "Which one?", program: { name: "Codex" }, space_name: "app" }, { address: "t1", status: "blocked", title: "its own", program: { name: "Claude Code" } }];
+  const s = await open({
+    agents, terminals: [{ ...working[0], status: "blocked" }, { address: "t7", state: "live", status: "blocked", labels: {} }],
+    answers: {
+      looked: { waiting }, "task list": ok({ tasks: [{ id: "s-2", bot: "bob", title: "Read the logs", state: "running" }] }), activity: ok({ activity: done, more: true }), "change approve": ok({}), "routine approve": ok({}),
+    },
+  });
+  expect(s.text()).toContain("5 things need you");
+  // Ada's terminal is told of once, as hers.
+  expect(["terminal:ada", "t7", "c-1", "r-9", "x1"].map((id) => textOf(find(s.draw(), `bots-need-${id}`)))).toEqual([
+    "Ada needs you Asks something in its terminal Open", "Codex needs you Which one? · app Open", "Ada wants to change MEMORY.md Uses just Look Allow",
+    "Bob suggests a routine: Watch CI every 1h · Look at it Look Turn on", "Ada wants to post in eng Hello Look",
+  ]);
+  await s.click("bots-need-open-t7");
+  expect(s.effects.at(-1)).toEqual(["terminal.peek", { terminal: "t7" }]);
+  await s.click("bots-need-yes-c-1");
+  await s.click("bots-need-yes-r-9");
+  expect(s.calls).toContainEqual(["change", "approve", "ada", "c-1"]);
+  expect(s.calls).toContainEqual(["routine", "approve", "r-9"]);
+  expect(textOf(find(s.draw(), "bots-going-s-2"))).toBe("Read the logs working");
+  expect(textOf(find(s.draw(), "bots-past-u-1"))).toBe("Morning: nothing new");
+  expect(textOf(find(s.draw(), "bots-past-s-0"))).toBe("Old one failed gone");
+  await s.click("bots-past-more");
+  expect(s.calls).toContainEqual(["activity", "--limit", "42"]);
+  await s.click("bots-past-s-0");
+  expect(textOf(find(s.draw(), "bots-tab-tasks"))).toBe("Subagents · 1");
+});
+
+test("the automations page says what goes on by itself, and begins new ones", async () => {
+  const s = await open({ answers: { "routine list": ok({ routines: [morning] }), settings: ok({}), autostart: ok({}), routine: ok({}), "routine show": ok({ runs: [] }), "routine preview": ok({ next: [], local: [], event: true, time_zone: "UTC" }) } });
+  await s.click("bots-page-automations");
+  expect(textOf(find(s.draw(), "bots-background"))).toContain("Bots work in the background");
+  await s.click("bots-background-login");
+  await s.click("bots-background-awake-always");
+  await s.click("bots-background-along");
+  expect(s.calls).toContainEqual(["autostart", "on"]);
+  expect(s.calls).toContainEqual(["settings", "set", "keep-awake", "always"]);
+  expect(s.data.get("bots.autostart")).toBe(false);
+  expect(textOf(find(s.draw(), "bots-card-r-1"))).toMatch(/^Ada Morning weekdays 09:00 · /);
+  find(s.draw(), "bots-routine-switch-r-1").click({}, { ...s.cx, stop_propagation() {} });
+  await s.settle();
+  expect(s.calls).toContainEqual(["routine", "pause", "r-1"]);
+  await s.click("bots-card-r-1");
+  expect(find(s.draw(), "bots-routines-all")).not.toBeNull();
+  await s.click("bots-routines-all");
+  // One to begin with fills the form in, and starts nothing.
+  await s.click("bots-template-1");
+  expect([s.view.page.name.value(), s.view.page.when.value()]).toEqual(["A second look at my changes", "every 2h"]);
+  expect(s.calls.some((c) => c[1] === "create")).toBe(false);
+  await s.click("bots-routine-create");
+  expect(s.calls.find((c) => c[1] === "create")!.slice(0, 3)).toEqual(["routine", "create", "ada"]);
+  expect((automations as any).TEMPLATES.every((one: any) => one.name && one.when && one.text)).toBe(true);
+});
+
+test("beside a chat a bot is changed in place, and works by itself only in a folder that was chosen", async () => {
+  const answers = { "bot update": ok({}), "bot start": ok({}), "bot list": ok({ bots: [{ ...ada, autonomy: "ask", directory: "/b/ada" }, bob] }) };
+  const s = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada"), answers, terminals: working });
+  await s.click("bots-about-name");
+  s.view.page.fields.name.set_value("Ada L.");
+  s.view.page.fields.name.emit("submit", {}, s.cx);
+  await s.settle();
+  expect(s.calls).toContainEqual(["bot", "update", "ada", "--name=Ada L."]);
+  await s.click("bots-color-pink");
+  expect(s.calls).toContainEqual(["bot", "update", "ada", "--color", "pink"]);
+  // Asked for a folder, the person changed their mind.
+  expect(textOf(find(s.draw(), "bots-autonomy-about"))).toBe("Asks first");
+  await s.click("bots-autonomy-about");
+  s.calls.length = 0;
+  await s.click("bots-autonomy-about-auto");
+  expect(s.calls.some((c) => c[1] === "update")).toBe(false);
+
+  const chosen = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada"), answers, terminals: working, folder: "/home/me/app" });
+  await chosen.click("bots-autonomy-about");
+  await chosen.click("bots-autonomy-about-auto");
+  expect(chosen.calls).toContainEqual(["bot", "update", "ada", "--cwd", "/home/me/app", "--autonomy", "auto"]);
+  // It goes on as it was until its next start.
+  await chosen.click("bots-about-restart");
+  expect(chosen.calls).toContainEqual(["bot", "start", "ada", "--restart"]);
+  expect(find(chosen.draw(), "bots-about-restart")).toBeNull();
+  await chosen.click("bots-about-new-routine");
+  expect(chosen.data.get("bots.at")).toMatchObject({ kind: "page", id: "automations", make: "ada" });
+  const page = await open({ props: { part: "page" }, layout: frame(), data: chosen.data, answers });
+  expect(find(page.draw(), "bots-routine-form")).not.toBeNull();
+});
+
+test("the press that closes a list of choices does not open it again", () => {
+  const { flip } = look as any, cx = { notify() {} }, menus: any = {};
+  flip(menus, "a", cx);
+  expect(menus.open).toBe("a");
+  Object.assign(menus, { open: null, closed: Date.now() }); // pressed beside the list, which is what opened it
+  flip(menus, "a", cx);
+  expect(menus.open).toBeNull();
+  menus.closed -= 1000;
+  flip(menus, "b", cx);
+  expect(menus.open).toBe("b");
+});
+
+test("the names over the panel lead to what is known, and to the files beside it", async () => {
+  const s = await open({ props: { part: "tabs" }, layout: frame(), data: at("bot", "ada"), answers: { "bot list": ok({ bots: [{ ...ada, pending_changes: 2 }] }) } });
+  expect(textOf(find(s.draw(), "bots-tabs"))).toBe("About Memory 2 Jobs Changes Files");
+  await s.click("bots-beside-memory");
+  expect(s.data.get("bots.tab")).toBe("memory");
+  await s.click("bots-beside-changes");
+  expect(s.effects.at(-1)).toEqual(["layout.select", { stack: "home-panel-body", child: "home-changes" }]);
+});
+
+test("a new bot gets a folder before it works on its own", async () => {
+  const s = await open({ folder: "/home/me/app", answers: { "bot create": ok({ bot: {} }) } });
+  await s.click("bots-new-bot");
+  s.view.newId.set_value("cy");
+  s.view.newAbout.set_value("--tests");
+  await s.click("bots-new-edits");
+  expect(s.text()).toContain("Choose where it works first");
+  expect(find(s.draw(), "bots-create").click).toBeUndefined();
+  await s.click("bots-new-folder");
+  await s.click("bots-create");
+  expect(s.calls).toContainEqual(["bot", "create", "cy", "--harness", "claude", "--about=--tests", "--cwd", "/home/me/app", "--autonomy", "edits"]);
 });

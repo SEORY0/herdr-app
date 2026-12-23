@@ -269,6 +269,9 @@ A layout is a tree of nodes. Four types:
 - `row` / `column`: children side by side / stacked.
 - `stack`: shows one child (`"active": "<child id>"`), with an optional
   `"header"` (a mod that draws tabs, or `"tabs"` for a plain built-in strip).
+  With the shown tab in one child and pages in others, choosing a space, tab, pane
+  or agent brings the terminals forward, and the keys that close a pane or tab
+  close the page first.
 
 Properties any node can have:
 - `id` (unique; commands use it), `size`: `{ "px": 240 }` or `{ "weight": 2 }`
@@ -1181,19 +1184,26 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Open worktree (the repo's checkouts, filtered; one already shown is gone
   to) and Remove worktree open it as a dialog with props `{space, folder?,
   action: "new" | "open" | "remove"}` (the repo: folder, else where the
-  space's first terminal is), or with `{branch, tab?, argv?}` to make one at once with
-  that first tab; checkouts go to
+  space's first terminal is), or with `{branch, tab?, argv?, task?, focus?}` to make one at once with
+  that first tab (`argv`, `task` and `focus` as in `space.new`); checkouts go to
   `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
   `~/.herdr/worktrees`; see settings.json above); the
   default sidebar nests worktree spaces under their repo's and shows each
-  space's repo, branch, ahead/behind and uncommitted changes), and `bots`
-  (chats with bots and `@mention` rooms, through the `nightherd-botd` program,
-  which has to be installed; the palette's Bots, `mod.open {"name": "bots"}`
-  or a block with props `{bot}` or `{room}` to open on one; a bot's Memory tab
-  has its persona, long-term memory, skills and the changes it suggests to them, its Subagents tab the jobs it handed to others,
-  its Routines tab what it does by itself at a time or after an event;
-  Channels has who may write to bots from Slack and what waits to go out;
-  see `nightherd-botd --help`). Shipped mods are Nightherd's; duplicate with `mod.clone` before editing.
+  space's repo, branch, ahead/behind and uncommitted changes), `changes` and `files`
+  (prop `follow`: the name of a shared value `{cwd}` with the folder to show in
+  place of the shown pane's), and `bots`
+  (bots, `@mention` rooms and what they do by themselves, through the `nightherd-botd` program,
+  which has to be installed; see `nightherd-botd --help`).
+  The default layout has its pages behind the terminals, in the stack `center`: `nightherd do bots.home`
+  (what needs you, is under way and was done, and a job to give), `bots.automations`
+  (routines, and whether bots work while nobody looks) and `bots.new` open them, and
+  `layout.select {"stack": "center", "child": "home"}` shows the last one. Beside a chat are the
+  bot's settings, memory and jobs, and the changes and files of its folder.
+  In another layout the palette's Bots and `mod.open {"name": "bots"}` open the
+  same as a dialog, or take a block with props `{bot}`, `{room}` or `{page: "home" | "automations"}`.
+  Props `{part: "side" | "head" | "page" | "tabs" | "panel"}` draw one part of it for a layout of your own.
+  The window starts the daemon when there are bots; the switch on Automations stops that.
+  Shipped mods are Nightherd's; duplicate with `mod.clone` before editing.
 
 ### Terminal link handlers
 

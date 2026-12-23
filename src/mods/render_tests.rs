@@ -1727,6 +1727,69 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     eprintln!("18 local-state/overlay cases, each twice: {:?}", start.elapsed());
 }
 
+/// The bots mod with data in every part and page of the default layout: what it builds
+/// them from is checked here against the app's own elements.
+#[gpui::test]
+fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let look = json!({
+        "version": 1, "daemon": {"state":"online"}, "problems": [{"id":"odd","error":"no such harness"}], "outgoing": [],
+        "bots": [
+            {"id":"noa","name":"Noa","harness":"claude","model":"opus","about":"Looks after the tests","color":"blue","autonomy":"edits","working_directory":"/fixture/project","directory":"/fixture/bots/noa",
+             "message_count":3,"queue":{"queued":1,"delivering":0},"pending_changes":1,"proposed_routines":1,"last":{"from":"user","text":"Look at the tests","at":"2026-01-01T00:00:00Z"}},
+            {"id":"mori","name":"Mori","harness":"codex","message_count":0,"queue":{"queued":0,"delivering":0},"directory":"/fixture/bots/mori"}
+        ],
+        "rooms": [{"id":"design","name":"Design","members":["noa","mori"],"default_host":"noa","max_hops":3,"max_replies_per_turn":5,"message_count":1,"last":{"from":"noa","text":"All green","at":"2026-01-01T00:00:00Z"}}],
+        "routines": [
+            {"id":"r-1","bot":"noa","name":"Morning","prompt":"Sum up","when":"weekdays 09:00","time_zone":"UTC","state":"active","retries":1,"cooldown_s":0,"max_per_day":9,"runs_today":1,"next_at":"2099-01-01T09:00:00Z","last_run":{"id":"u-1","state":"failed","error":"gone","count":1,"due_at":"2026-01-01T00:00:00Z"}},
+            {"id":"r-2","bot":"mori","name":"Watch CI","prompt":"Look at it","when":"every 1h","time_zone":"UTC","state":"proposed","check":"gh run list","retries":1,"cooldown_s":0,"max_per_day":9,"runs_today":0}
+        ],
+        "tasks": [{"id":"s-1","bot":"noa","title":"Read the logs","state":"running"}],
+        "connections": [{"id":"slack","messenger":"slack","state":"connected","error":null,"turned_away":[],"links":[{"name":"eng","channel":"C1","reader":{"bot":"noa"},"allow":["U1"],"mention_only":true,"notices":false,"per_hour":30}]}],
+        "waiting": [
+            {"kind":"change","id":"c-1","bot":"noa","title":"memory","text":"Uses just","at":"2026-01-01T00:00:00Z"},{"kind":"routine","id":"r-2","bot":"mori","title":"Watch CI","when":"every 1h","text":"Look at it"},
+            {"kind":"outgoing","id":"x1","bot":"noa","title":"eng","text":"Hello","state":"waiting"},{"kind":"task","id":"s-1","bot":"noa","title":"Read the logs"}
+        ],
+        "settings": {"keep_awake":"working","keep_awake_supported":true}, "autostart": {"supported":true,"enabled":true}
+    });
+    let said = json!([
+        {"id":"in-m1","from":"user","to":"noa","kind":"message","at":"2026-01-01T00:00:00Z","text":"Run **it**\n```tool bash\nls\n```","state":"failed","error":"boom","outgoing":false,"steps":[{"event":"queued","at":"2026-01-01T00:00:00Z"},{"event":"failed","at":"2026-01-01T00:00:01Z","error":"boom"}]},
+        {"id":"out-m2","from":"noa","to":"user","kind":"reply","at":"2026-01-01T00:00:02Z","text":"Done.","state":"delivered","outgoing":true,"steps":[]}
+    ]);
+    let told = json!([{"message_id":"m1","from":"noa","hop":1,"text":"@mori look","created_at":"2026-01-01T00:00:00Z","mentions":{"unknown":["zed"]},"targets":[{"bot":"mori","state":"blocked","reason":"hop_limit"},{"bot":"noa","state":"delivered"}]}]);
+    let done = json!({"activity":[{"kind":"run","id":"u-1","bot":"noa","routine":"r-1","title":"Morning","state":"failed","text":"gone","at":"2026-01-01T00:00:00Z"},{"kind":"change","id":"c-0","bot":"noa","title":"memory","state":"done","at":"2026-01-01T00:00:00Z"}],"more":true});
+    let bot = json!({"kind":"bot","id":"noa","t":1});
+    let room = json!({"kind":"room","id":"design","t":1});
+    let home = json!({"kind":"page","id":"home","t":1});
+    let picked = "this.selected = { kind: 'bot', id: 'noa' }; this.page = null;";
+    let cases: Vec<(&str, &Value, String, &[&str])> = vec![
+        ("side", &bot, String::new(), &["Noa", "Mori", "Design", "@noa: All green", "New bot"]),
+        ("head", &bot, String::new(), &["Noa", "not running", "Start", "project", "Show details"]),
+        ("head", &room, String::new(), &["Design", "2 bots and you"]),
+        ("page", &home, format!("this.pages.home.done = {done};"), &["4 things need you", "Noa wants to change MEMORY.md", "Turn on", "Under way", "1 message waits for Noa", "Next", "Morning failed", "Show older"]),
+        ("page", &home, "this.menus.open = 'bots-who';".into(), &["Bots, which keep at it", "Looks after the tests", "New bot…"]),
+        ("page", &home, "this.place = 'automations'; this.page = this.pages.automations; this.page.routines = this.routines;".into(), &["Bots work in the background", "Start when I log in", "Your bots would like to", "Morning summary", "gh run list"]),
+        ("page", &home, "this.place = 'automations'; this.page = this.pages.automations; this.page.routines = this.routines; this.page.one = 'r-1'; this.page.begin({}, null);".into(), &["All automations", "Morning"]),
+        ("page", &bot, format!("{picked} this.log = {{ items: {said}, more: true }}; this.open.add('steps-in-m1').add('in-m1-1');"), &["Show older", "Tool: bash", "Failed: boom", "Gave up", "@noa", "Edits freely"]),
+        ("page", &bot, format!("{picked} this.log = {{ items: [], more: false }}; this.menus.open = 'bots-autonomy-composer';"), &["Looks after the tests", "Asks first", "On its own"]),
+        ("page", &room, format!("this.selected = {{ kind: 'room', id: 'design' }}; this.page = null; this.log = {{ items: {told}, room: this.rooms[0], more: false }};"), &["@noa (host)", "Loop guard: @mori not asked", "Not in this room: @zed"]),
+        ("page", &home, "this.form = 'bot'; this.draft.autonomy = 'auto';".into(), &["What it is for (optional)", "A folder of its own", "Choose where it works first"]),
+        ("page", &home, "this.form = 'room'; this.draft.members = ['noa'];".into(), &["Members", "@mori", "Who gets your messages that mention nobody"]),
+        ("tabs", &bot, String::new(), &["About", "Memory", "Jobs", "Changes", "Files"]),
+        ("panel", &bot, "this.beside(cx); this.store.changed.add('noa');".into(), &["How it works", "Edits freely", "opus", "Morning", "Read the logs", "Its notes are in"]),
+        ("", &home, String::new(), &["Home", "Automations", "Rooms", "Channels", "slack", "odd: no such harness"]),
+    ];
+    for (part, at, setup, expected) in cases {
+        let values = fixture(true, if part.is_empty() { json!({}) } else { json!({ "part": part }) }, updates("current", "current"));
+        let setup = format!("Object.assign(this.store, {look}); this.take(); this.app.setShared('bots.at', {at}); this.following = 1; {setup}");
+        let tree = describe_with_values(cx, &staged, "mods/bots", values, Some(&setup)).unwrap_or_else(|e| panic!("{part} {at}: {e:#}"));
+        for text in expected {
+            assert!(tree.contains(text), "{part} {at} doesn't say {text:?}: {tree}");
+        }
+    }
+}
+
 #[gpui::test]
 fn duplicate_element_negative_control(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
