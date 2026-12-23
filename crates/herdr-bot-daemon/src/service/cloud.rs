@@ -74,6 +74,11 @@ impl Service {
         Ok(json!({ "id": id }))
     }
 
+    /// Whether `claude` has said by now that the session is there.
+    fn handed(&self, id: &str) -> Result<bool, ServiceError> {
+        Ok(self.store().tasks.get(id)?.cloud.as_ref().is_some_and(|cloud| cloud.handed))
+    }
+
     fn update(&self, store: &mut crate::store::Store, id: &str, change: impl FnOnce(&mut Cloud)) -> Result<(), ServiceError> {
         store.tasks.change(id, self.now(), |t| {
             if let Some(cloud) = &mut t.cloud {
@@ -119,7 +124,8 @@ impl Service {
                 self.cloud_looks.lock().unwrap().remove(&task.id);
                 return Ok(());
             }
-            Ok(None) if !cloud.handed && self.core.find(TASK_LABEL, &task.id)?.is_none() => {
+            // Looked up in this order: before the terminal ends, it says whether the session is there.
+            Ok(None) if !cloud.handed && self.core.find(TASK_LABEL, &task.id)?.is_none() && !self.handed(&task.id)? => {
                 Some("its terminal ended before claude said that the session is there; its report is looked for all the same".into())
             }
             Ok(None) => None,

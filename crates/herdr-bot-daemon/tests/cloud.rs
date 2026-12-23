@@ -132,6 +132,35 @@ fn a_job_goes_to_the_cloud_and_its_report_comes_back_from_github() {
     assert_eq!(rig.step(id), "done");
 }
 
+/// The daemon asks GitHub while `claude` starts the session. That takes a moment, in which the terminal may be done and gone.
+#[cfg(unix)]
+#[test]
+fn a_session_that_came_about_during_a_look_at_github_is_there() {
+    let rig = Rig::new();
+    let places = Places::new();
+    rig.bot("a", json!({}));
+    let task = rig.cloud(&places.app, json!({})).unwrap();
+    let id = id(&task);
+    rig.step(id);
+    assert_eq!(rig.step(id), "running");
+    rig.ok("task.hand_over", json!({"id": id}));
+    let (asked, answer) = (places.app.with_extension("asked"), places.app.with_extension("answer"));
+    let slow = format!("touch '{}'; while [ ! -e '{}' ]; do sleep 0.02; done; git-upload-pack", asked.display(), answer.display());
+    git(&places.app, &["config", "remote.origin.uploadpack", &slow]);
+    std::thread::scope(|scope| {
+        let look = scope.spawn(|| rig.step(id));
+        while !asked.exists() && !look.is_finished() {
+            std::thread::yield_now();
+        }
+        rig.ok("task.handed_over", json!({"id": id}));
+        rig.core.state().terminals.remove(rig.task(id)["terminal"].as_str().unwrap());
+        std::fs::write(&answer, "").unwrap();
+        assert_eq!(look.join().unwrap(), "running");
+    });
+    assert!(asked.exists());
+    assert_eq!(rig.task(id).get("error"), None);
+}
+
 #[test]
 fn only_what_is_on_github_can_go() {
     let rig = Rig::new();
