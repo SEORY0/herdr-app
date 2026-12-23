@@ -38,6 +38,9 @@ pub struct Coding {
     pub autonomy: Autonomy,
     #[serde(default)]
     pub projects: Vec<PathBuf>,
+    /// The skills it is told to work with: ids of packs in `library`.
+    #[serde(default)]
+    pub packs: Vec<String>,
 }
 
 impl Coding {
@@ -137,7 +140,7 @@ mod tests {
         for dir in [&bots, &app.join("src"), &tmp.path().join("app2")] {
             fs::create_dir_all(dir).unwrap();
         }
-        let coding = Coding { agent: Some("grok".into()), autonomy: Autonomy::Edits, projects: vec![app.clone()] };
+        let coding = Coding { agent: Some("grok".into()), autonomy: Autonomy::Edits, projects: vec![app.clone()], ..Coding::default() };
         coding.validate(&bots).unwrap();
         for (dir, autonomy) in [("app", Autonomy::Edits), ("app/src", Autonomy::Edits), ("app2", Autonomy::Ask), ("app/../app2", Autonomy::Ask)] {
             assert_eq!(coding.autonomy_in(&tmp.path().join(dir)), autonomy, "{dir}");

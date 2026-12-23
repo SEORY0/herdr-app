@@ -1,0 +1,10 @@
+{
+  "title": "Goal and research",
+  "about": "Carry a goal through until a second agent finds nothing left to object to, and research a question with sources that were checked. After prompts that xAI published with Grok Build.",
+  "by": "xAI, changed for Nightherd",
+  "license": "Apache-2.0",
+  "source": "https://github.com/xai-org/grok-build",
+  "version": "2bdd1d6",
+  "coding": true,
+  "cost": "Both have other agents check the work, so a job takes longer and uses more of your plan."
+}

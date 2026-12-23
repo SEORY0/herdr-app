@@ -24,6 +24,8 @@ Background
   settings set projects <folder>... | none
   settings set coding-autonomy <ask|edits|auto>
                             what it may do in those folders without asking you
+  settings set coding-packs <pack>... | none
+                            skills of the app that it works with: see library
   autostart on              start the daemon when you log in, and again if it ends
       [--print]             only print what the system would be told
   autostart off             (a running daemon goes on)
@@ -70,6 +72,7 @@ pub(super) fn settings(context: &mut Context, action: &str, args: Vec<String>) -
             ("coding-agent", or(&coding["agent"], "none (the bot's own program)")),
             ("projects", or_else(projects, "none").replace('\n', "\n          ")),
             ("coding-autonomy", word(&coding["autonomy"])),
+            ("coding-packs", or_else(items(&coding["packs"]).map(word).collect(), "none").replace('\n', ", ")),
         ];
         lines.map(|(name, value)| format!("{name}: {value}")).join("\n")
     };
@@ -79,15 +82,22 @@ pub(super) fn settings(context: &mut Context, action: &str, args: Vec<String>) -
             context.show(&Request::new("settings.show"), shown)
         }
         "set" => {
-            if args.first().is_some_and(|name| name == "projects") {
+            // These two take as many as there are.
+            if let Some(name) = args.first().filter(|name| ["projects", "coding-packs"].contains(&name.as_str())).cloned() {
                 let args = Args::parse(args, &[], &[])?;
                 context.json |= args.switch("json");
                 if args.positional.len() < 2 {
-                    return usage("settings set projects needs folders, or none");
+                    return usage(format!("settings set {name} needs {}, or none", if name == "projects" { "folders" } else { "packs" }));
                 }
-                let folders = args.positional[1..].iter().filter(|folder| *folder != "none").map(std::path::absolute);
-                let folders = folders.collect::<std::io::Result<Vec<_>>>().map_err(|e| failed("invalid", e))?;
-                return context.show(&by_caller(Request::new("settings.update").with("projects", json!(folders))), shown);
+                let given = args.positional[1..].iter().filter(|given| *given != "none");
+                let request = Request::new("settings.update");
+                let request = if name == "projects" {
+                    let folders = given.map(std::path::absolute).collect::<std::io::Result<Vec<_>>>();
+                    request.with("projects", json!(folders.map_err(|e| failed("invalid", e))?))
+                } else {
+                    request.with("coding_packs", json!(given.collect::<Vec<_>>()))
+                };
+                return context.show(&by_caller(request), shown);
             }
             let ([name, value], _) = plain(context, args, ["name", "value"], &[], &[])?;
             let (param, value) = match name.as_str() {
@@ -95,7 +105,7 @@ pub(super) fn settings(context: &mut Context, action: &str, args: Vec<String>) -
                 "primary" => ("primary", Some(value).filter(|value| value != "none")),
                 "coding-agent" => ("coding_agent", Some(value).filter(|value| value != "none")),
                 "coding-autonomy" => ("coding_autonomy", Some(value)),
-                _ => return usage(format!("unknown setting {name:?}; there are keep-awake, primary, coding-agent, projects and coding-autonomy")),
+                _ => return usage(format!("unknown setting {name:?}; there are keep-awake, primary, coding-agent, projects, coding-autonomy and coding-packs")),
             };
             context.show(&by_caller(Request::new("settings.update").with(param, value)), shown)
         }

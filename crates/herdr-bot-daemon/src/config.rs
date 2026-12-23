@@ -67,6 +67,9 @@ pub struct BotConfig {
     /// The color it is shown in: a word the app knows, or `#rrggbb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Which of the app's skills it has beside its own: ids of packs in `library`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +132,7 @@ impl BotConfig {
             reflect_every: DEFAULT_REFLECT_EVERY,
             about: None,
             color: None,
+            packs: Vec::new(),
             created_at: None,
             updated_at: None,
             extra: Map::new(),

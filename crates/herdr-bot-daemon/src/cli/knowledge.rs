@@ -13,7 +13,8 @@ Memory and skills
   memory propose <bot> --add <line>
                             the same, for one line at the end
   skill list <bot>
-  skill show <bot> <name>   one SKILL.md, to read before using it
+  skill show <bot> <name> [--file <path>]
+                            one SKILL.md, to read before using it, or a file beside it
   skill write|propose <bot> <name> <text>
                             add or replace one; the text has to start with a
                             name and a description between --- lines
@@ -58,22 +59,21 @@ pub(super) fn run(context: &mut Context, group: &str, action: &str, args: Vec<St
         ("skill", "list") => {
             let ([bot], _) = plain(context, args, ["bot"], &[], &[])?;
             context.show(&Request::new("skill.list").with("bot", bot), |body| {
-                let skills = items(&body["skills"]).map(|s| format!("{}\t{}", word(&s["name"]), word(&s["description"])));
+                let line = |s: &Value, from: Option<String>| {
+                    let marks = from.into_iter().chain((s["on_request"] == true).then(|| "only when asked for".into())).collect::<Vec<String>>();
+                    let marks = if marks.is_empty() { String::new() } else { format!("\t({})", marks.join(", ")) };
+                    format!("{}\t{}{marks}", word(&s["name"]), word(&s["description"]))
+                };
+                let skills = items(&body["skills"]).map(|s| line(s, None));
+                let packs = items(&body["packs"]).flat_map(|pack| items(&pack["skills"]).map(move |s| line(s, Some(format!("from {}", word(&pack["id"]))))));
                 let held = items(&body["held"]).map(|name| format!("{}\theld back until the person looks at it", word(name)));
                 let broken = items(&body["problems"]).map(|p| format!("{}\tbroken: {}", word(&p["id"]), word(&p["error"])));
-                or_else(skills.chain(held).chain(broken).collect(), "no skills")
+                or_else(skills.chain(held).chain(broken).chain(packs).collect(), "no skills")
             })
         }
         ("skill", "show") => {
-            let ([bot, name], _) = plain(context, args, ["bot", "name"], &[], &[])?;
-            context.show(&Request::new("skill.show").with("bot", bot).with("name", name), |body| {
-                let mut text = word(&body["text"]);
-                let files = items(&body["files"]).map(word).collect::<Vec<_>>();
-                if !files.is_empty() {
-                    text = format!("{}\n\nFiles beside it:\n{}", text.trim_end(), files.join("\n"));
-                }
-                text
-            })
+            let ([bot, name], args) = plain(context, args, ["bot", "name"], &["file"], &[])?;
+            context.show(&Request::new("skill.show").with("bot", bot).with("name", name).with("file", args.value("file")), page)
         }
         ("skill", "write" | "propose") => {
             let (request, _) = with_text(context, args, &format!("skill.{action}"), ["bot", "name"], &["summary"])?;
@@ -145,6 +145,19 @@ fn with_text<const N: usize>(
         request = request.with(name, args.value(name));
     }
     Ok((request, args))
+}
+
+/// A skill with what belongs to it, or a file that it names.
+pub(super) fn page(body: &Value) -> String {
+    let mut text = word(&body["text"]).trim_end().to_owned();
+    if let Some(note) = body["note"].as_str() {
+        text = format!("{}\n\n---\n\n{text}", note.trim_end());
+    }
+    let files = items(&body["files"]).map(word).collect::<Vec<_>>();
+    if !files.is_empty() {
+        text = format!("{text}\n\nFiles beside it:\n{}", files.join("\n"));
+    }
+    text
 }
 
 fn change_line(change: &Value) -> String {

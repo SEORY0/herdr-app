@@ -105,6 +105,70 @@ fn memory_and_skills_from_the_command_line() {
     }
 }
 
+/// What the daemon's tools answer a bot, one after the other: the text, and whether it is an error.
+fn tools(home: &Path, bot: &str, calls: &[(&str, Value)]) -> Vec<(String, bool)> {
+    let mut mcp = bin(home).args(["mcp", bot]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = mcp.stdin.take().unwrap();
+    for (id, (name, arguments)) in calls.iter().enumerate() {
+        let params = json!({"name": name, "arguments": arguments});
+        writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params})).unwrap();
+    }
+    drop(input);
+    let output = String::from_utf8(mcp.wait_with_output().unwrap().stdout).unwrap();
+    let answers = output.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["result"].clone());
+    answers.map(|result| (result["content"][0]["text"].as_str().unwrap().to_owned(), result["isError"] == true)).collect()
+}
+
+#[test]
+fn the_library_from_the_command_line_and_over_mcp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let list = text(home, &["library", "list"]);
+    assert!(list.contains("pstack\t56 skills\tLauren Tan (poteto) (MIT)\t") && list.lines().count() == 3, "{list}");
+    let shown = text(home, &["library", "show", "pstack"]);
+    assert!(shown.contains("license: MIT\n") && shown.contains("\ninterrogate\t"), "{shown}");
+    assert!(text(home, &["library", "show", "pstack", "--file", "LICENSE"]).contains("Lauren Tan"));
+    assert!(text(home, &["library", "show", "grok-build", "goal"]).contains("# Goal"));
+    assert_eq!(json(home, &["library", "show", "nope"])["code"], "not_found");
+    for wrong in [&["library"][..], &["library", "show"], &["library", "show", "pstack", "how", "why"], &["library", "eat"]] {
+        assert_eq!(run(home, wrong).status.code(), Some(2), "{wrong:?}");
+    }
+
+    text(home, &["bot", "create", "ada", "--packs", "pstack, everyday"]);
+    assert_eq!(json(home, &["bot", "show", "ada"])["bot"]["packs"], json!(["pstack", "everyday"]));
+    let skills = text(home, &["skill", "list", "ada"]);
+    assert!(skills.contains("(from everyday)\n") && skills.contains("(from pstack, only when asked for)\n"), "{skills}");
+    let lead = text(home, &["skill", "show", "ada", "poteto-mode"]);
+    assert!(lead.starts_with("# Reading pstack") && lead.contains("# Poteto mode") && lead.contains("Files beside it:\n"), "{lead}");
+    assert!(text(home, &["skill", "show", "ada", "poteto-mode", "--file", "playbooks/babysit.md"]).starts_with("### Babysit"));
+    text(home, &["bot", "update", "ada", "--packs", ""]);
+    assert_eq!(text(home, &["skill", "list", "ada"]), "no skills\n");
+    text(home, &["bot", "update", "ada", "--packs=pstack"]);
+
+    assert!(text(home, &["settings", "set", "coding-packs", "pstack", "grok-build"]).ends_with("coding-packs: pstack, grok-build\n"));
+    assert_eq!(json(home, &["settings", "set", "coding-packs", "everyday"])["code"], "invalid");
+    assert!(text(home, &["settings", "set", "coding-packs", "none"]).ends_with("coding-packs: none\n"));
+
+    let instructions = "# Notes\n\nOne line for each change.\n---\nNo names.";
+    let said = tools(home, "ada", &[
+        ("read_skill", json!({"name": "poteto-mode"})),
+        ("read_skill", json!({"name": "poteto-mode", "file": "playbooks/babysit.md"})),
+        ("read_skill", json!({"name": "poteto-mode", "file": "nope.md"})),
+        ("propose_skill", json!({"name": "notes", "description": "Write \"release\"\nnotes: short", "instructions": instructions, "why": "Asked for twice"})),
+        ("propose_skill", json!({"name": "Not So", "description": "x", "instructions": "y"})),
+    ]);
+    assert_eq!(said.iter().map(|(_, failed)| *failed).collect::<Vec<_>>(), [false, false, true, false, true], "{said:?}");
+    assert!(said[0].0.starts_with("# Reading pstack"), "{}", said[0].0);
+    let files = said[0].0.rsplit_once("which you get with `file`: ").unwrap().1;
+    assert!(files.contains("playbooks/babysit.md, ") && files.contains("scripts/worktree-audit.sh"), "{files}");
+    assert!(said[1].0.starts_with("### Babysit") && !said[1].0.contains("Files beside it"), "{}", said[1].0);
+    let change = text(home, &["change", "list", "ada", "--pending"]);
+    assert!(change.contains("\tpending\tskill:notes\tby ada") && change.lines().count() == 1, "{change}");
+    text(home, &["change", "approve", "ada", change.split('\t').next().unwrap()]);
+    assert!(text(home, &["skill", "list", "ada"]).starts_with("notes\tWrite \"release\" notes: short\n"));
+    assert!(text(home, &["skill", "show", "ada", "notes"]).ends_with(&format!("---\n\n{instructions}\n")));
+}
+
 #[test]
 fn subagents_from_the_command_line_and_over_mcp() {
     let tmp = tempfile::tempdir().unwrap();
@@ -389,7 +453,7 @@ fn how_far_a_bot_goes_and_the_look_at_everything_from_the_command_line() {
     text(home, &["settings", "set", "coding-agent", "grok"]);
     text(home, &["settings", "set", "coding-autonomy", "edits"]);
     let shown = text(home, &["settings", "set", "projects", dir, "/nowhere"]);
-    assert!(shown.ends_with(&format!("primary: ada\ncoding-agent: grok\nprojects: {dir}\n          /nowhere\ncoding-autonomy: edits\n")), "{shown}");
+    assert!(shown.ends_with(&format!("primary: ada\ncoding-agent: grok\nprojects: {dir}\n          /nowhere\ncoding-autonomy: edits\ncoding-packs: none\n")), "{shown}");
     assert!(text(home, &["bot", "list"]).contains("the main bot"));
     assert_eq!(json(home, &["settings", "set", "projects", home.to_str().unwrap()])["code"], "invalid");
     assert_eq!(json(home, &["settings", "set", "primary", "nobody"])["code"], "not_found");

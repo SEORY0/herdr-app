@@ -13,6 +13,7 @@ use std::thread;
 use super::{Flushing, Params, Reply, Service, ServiceError, to_json};
 use crate::config::{Autonomy, BotConfig, is_known_harness};
 use crate::context;
+use crate::library;
 use crate::core::{BOT_LABEL, CoreError, Launch, SEEN_LABEL, Status, TASK_LABEL};
 use crate::registry;
 use crate::replies;
@@ -395,7 +396,7 @@ impl Service {
             // Such as asking whether to trust the folder.
             return self.note(task, terminal.status);
         }
-        let prompt = job(task, &self.command());
+        let prompt = job(task, &self.command(), &self.skills_for(task));
         // Recorded first: typed twice is worse than having to look why nothing happens.
         {
             let mut store = self.store();
@@ -434,13 +435,25 @@ impl Service {
         }
     }
 
+    /// What a coding job is to be done with, as the person has it set by now.
+    fn skills_for(&self, task: &Task) -> String {
+        if !task.coding {
+            return String::new();
+        }
+        let packs = Settings::load(&self.home).map(|settings| settings.coding.packs);
+        packs.and_then(|packs| library::for_a_job(&self.home, &packs)).unwrap_or_else(|e| {
+            eprintln!("nightherd-botd: coding job {} goes without the skills: {e}", task.id);
+            String::new()
+        })
+    }
+
     fn launch(&self, task: &Task) -> Result<(), ServiceError> {
         // Without a terminal of its own the bot has nothing to belong to.
         let parent = self.core.find(BOT_LABEL, &task.bot)?.map(|t| t.address);
         let mut argv = task.argv.clone();
         if task.at_launch() {
             argv.extend(replies::launch_args(&self.home, &task.harness, &task.id, &self.program, false)?);
-            argv.extend(context::job_args(&self.home, &task.harness, &task.id, &job(task, &self.command()))?);
+            argv.extend(context::job_args(&self.home, &task.harness, &task.id, &job(task, &self.command(), &self.skills_for(task)))?);
         } else if task.known_harness {
             argv.extend(replies::launch_args(&self.home, &task.harness, &task.id, &self.program, false)?);
             if task.run.is_some() {
@@ -591,8 +604,8 @@ fn clip(mut text: String, max: usize) -> String {
     text
 }
 
-/// What the subagent reads.
-fn job(task: &Task, command: &str) -> String {
+/// What the subagent reads. `skills` is what it is told of those it should use.
+fn job(task: &Task, command: &str, skills: &str) -> String {
     let report = match task.known_harness {
         true => "Your last message is your report: it goes back by itself when your turn ends.".into(),
         false => format!("When you are done, send your report with\n{command} task report {} '<report>'", task.id),
@@ -600,10 +613,11 @@ fn job(task: &Task, command: &str) -> String {
     if task.run.is_some() {
         return if task.known_harness { task.text.clone() } else { format!("{}\n\n{report}", task.text) };
     }
+    let skills = if skills.is_empty() { String::new() } else { format!("{skills}\n\n") };
     format!(
         "[herdr subagent] You do one job for {}, an agent that cannot see this terminal and cannot answer questions. \
          {report} Say in it what you did, what you found and what is left open. If you need a permission, ask for it here as usual: the person decides.\n\n\
-         The job:\n\n{}",
+         {skills}The job:\n\n{}",
         task.bot, task.text
     )
 }

@@ -15,6 +15,7 @@ pub mod daemon;
 pub mod files;
 pub mod guard;
 pub mod ipc;
+pub mod library;
 pub mod mentions;
 pub mod notify;
 pub mod paths;

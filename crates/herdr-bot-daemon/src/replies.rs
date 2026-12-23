@@ -7,12 +7,12 @@
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::files::write_atomic;
 use crate::paths::{BotHome, validate_bot_id};
 use crate::shell::quoted;
-use crate::store::{Turn, marked_message};
+use crate::store::{Turn, create_private_dir, marked_message};
 
 pub const CLAUDE: &str = "claude";
 pub const CODEX: &str = "codex";
@@ -23,9 +23,9 @@ pub const MAX_REPLY_BYTES: usize = 100_000;
 
 /// Tools of ours that claude need not ask for: they only look, ask another bot, or suggest what the person then
 /// decides about. Without this, a bot stands still at its first look into a skill while nobody is there.
-const HARMLESS: [&str; 9] = [
-    "ask_bot", "check_subagent", "list_bots", "list_channels", "list_routines", "post_to_channel", "propose_routine", "read_skill",
-    "remember",
+const HARMLESS: [&str; 10] = [
+    "ask_bot", "check_subagent", "list_bots", "list_channels", "list_routines", "post_to_channel", "propose_routine", "propose_skill",
+    "read_skill", "remember",
 ];
 /// One more, once the person said who does the coding work.
 pub const CODING: &str = "start_coding";
@@ -42,7 +42,11 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str, codi
     match harness {
         CLAUDE => {
             let run = json!([{ "hooks": [{ "type": "command", "command": program, "args": hook, "timeout": 30 }] }]);
-            let allow: Vec<_> = HARMLESS.into_iter().chain(coding.then_some(CODING)).map(|tool| format!("mcp__herdr__{tool}")).collect();
+            let mut allow: Vec<_> = HARMLESS.into_iter().chain(coding.then_some(CODING)).map(|tool| format!("mcp__herdr__{tool}")).collect();
+            // What it is told to read, outside of its folder: the skills of the app, and its own context.
+            create_private_dir(&home.state_dir())?;
+            allow.extend(may_read(&home.state_dir(), "library/**"));
+            allow.extend(may_read(&home.state_dir(), &format!("context/{bot}.md")));
             // The second one runs instead when the turn ends in an API error, the third when one begins.
             let settings = json!({
                 "hooks": { "Stop": run, "StopFailure": run, "UserPromptSubmit": run },
@@ -66,6 +70,22 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str, codi
             Ok(vec!["--allow".into(), format!("Bash({report}:*)")])
         }
         _ => Ok(Vec::new()),
+    }
+}
+
+/// claude's rules to read something in `dir` without asking. Behind a link, it looks for both names of a place.
+fn may_read(dir: &Path, what: &str) -> Vec<String> {
+    let mut places = vec![dir.to_path_buf()];
+    places.extend(dir.canonicalize().ok().filter(|real| real != dir));
+    places.iter().map(|place| format!("Read(/{}/{what})", posix(&place.to_string_lossy()))).collect()
+}
+
+/// A path as claude compares it: `C:\Users` is `/c/Users`.
+fn posix(path: &str) -> String {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    match path.split_once(r":\") {
+        Some((drive, rest)) if drive.len() == 1 => format!("/{}/{}", drive.to_lowercase(), rest.replace('\\', "/")),
+        _ => path.to_owned(),
     }
 }
 
@@ -203,6 +223,16 @@ mod tests {
         let allowed = settings["permissions"]["allow"].as_array().unwrap();
         assert!(allowed.contains(&json!("mcp__herdr__read_skill")) && !allowed.contains(&json!("mcp__herdr__task")));
         assert!(!allowed.contains(&json!("mcp__herdr__start_coding")));
+        // What it is told to read it may read, by both names where a link leads there.
+        let state = home.state_dir();
+        for place in [state.clone(), state.canonicalize().unwrap()] {
+            for what in ["library/**", "context/ada.md"] {
+                let rule = format!("Read(/{}/{what})", posix(&place.to_string_lossy()));
+                assert!(allowed.contains(&json!(rule)) && rule.starts_with("Read(//"), "{rule}: {allowed:?}");
+            }
+        }
+        assert_eq!(posix(r"C:\Users\Ada B"), "/c/Users/Ada B");
+        assert_eq!(posix(r"\\?\C:\Users\ada"), "/c/Users/ada");
         launch_args(&home, CLAUDE, "ada", "x", true).unwrap();
         assert!(fs::read_to_string(&args[1]).unwrap().contains("mcp__herdr__start_coding"));
         forget(&home, "ada");

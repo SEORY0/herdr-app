@@ -154,7 +154,25 @@ fn tools() -> Value {
             json!({ "channel": text("Its name, as list_channels has it"), "text": text("The whole message, in Markdown") }),
             &["channel", "text"]
         ),
-        tool("read_skill", "Read one of your skills before doing the job it is for.", json!({ "name": text("The skill's name") }), &["name"]),
+        tool(
+            "read_skill",
+            "Read one of your skills before doing the job it is for, or a file that a skill names.",
+            json!({ "name": text("The skill's name"), "file": text("Such a file, by its path from the skill") }),
+            &["name"]
+        ),
+        tool(
+            "propose_skill",
+            "Suggest a skill: instructions that you read before every job of a kind, so that it goes the same way each time. For work that \
+             was done once and went well. By the name of a skill you have, it is a better version of that one. The person may have to accept \
+             it. No passwords, keys or private numbers.",
+            json!({
+                "name": text("Lower case letters, digits and hyphens. /<name> starts it"),
+                "description": text("What it does and when to use it, in the person's words. It is all you see of it before you read it"),
+                "instructions": text("The whole text in Markdown: what is needed, the steps, how to check the result, what to hand over"),
+                "why": text("In a line, for the person"),
+            }),
+            &["name", "description", "instructions"]
+        ),
     ])
 }
 
@@ -196,7 +214,14 @@ fn request(tool: &str, given: &Value, bot: &str) -> Option<Request> {
         "remember" => pass(Request::new("memory.propose").with("bot", bot), &[("fact", "add")]),
         "list_channels" => Request::new("channel.links").with("bot", bot),
         "post_to_channel" => by_caller(pass(Request::new("channel.send").with("bot", bot), &[("channel", "link"), ("text", "text")])),
-        "read_skill" => pass(Request::new("skill.show").with("bot", bot), &[("name", "name")]),
+        "read_skill" => pass(Request::new("skill.show").with("bot", bot), &[("name", "name"), ("file", "file")]),
+        "propose_skill" => {
+            let said = |name: &str| given[name].as_str().unwrap_or_default().trim().to_owned();
+            // JSON's quotes are YAML's too, as long as it is one line.
+            let description = json!(said("description").split_whitespace().collect::<Vec<_>>().join(" "));
+            let text = format!("---\nname: {}\ndescription: {description}\n---\n\n{}\n", said("name"), said("instructions"));
+            pass(Request::new("skill.propose").with("bot", bot).with("text", text), &[("name", "name"), ("why", "summary")])
+        }
         _ => return None,
     })
 }
@@ -231,7 +256,20 @@ fn said(tool: &str, body: &Value, bot: &str) -> String {
         "post_to_channel" => "Suggested. It is posted if the person accepts it; go on without waiting for that.".into(),
         "remember" if body["change"]["state"] == "pending" => "Suggested. The person decides whether to keep it.".into(),
         "remember" => "Remembered.".into(),
-        "read_skill" => word(&body["text"]),
+        "read_skill" => {
+            let folder = PathBuf::from(word(&body["path"]));
+            let folder = folder.parent().unwrap_or(Path::new(""));
+            let files = items(&body["files"]).map(|file| {
+                let file = PathBuf::from(word(file));
+                file.strip_prefix(folder).unwrap_or(&file).to_string_lossy().replace('\\', "/")
+            });
+            let files = files.collect::<Vec<_>>().join(", ");
+            let mut body = body.clone();
+            body["files"] = json!([]);
+            let page = knowledge::page(&body);
+            if files.is_empty() { page } else { format!("{page}\n\n---\n\nFiles beside it, which you get with `file`: {files}") }
+        }
+        "propose_skill" => "Suggested. It counts once the person accepts it; tell them what it is for and that /<name> starts it.".into(),
         _ => format!("{body:#}"),
     }
 }
@@ -266,7 +304,7 @@ mod tests {
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         let known = [
             "task", "start_coding", "check_subagent", "stop_subagent", "list_bots", "ask_bot", "remember", "propose_routine", "list_routines",
-            "list_channels", "post_to_channel", "read_skill",
+            "list_channels", "post_to_channel", "read_skill", "propose_skill",
         ];
         assert_eq!(names, known);
         assert_eq!(call(json!({"id": 1, "method": "resources/list"})).unwrap()["error"]["code"], -32601);

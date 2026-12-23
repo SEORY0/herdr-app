@@ -204,6 +204,20 @@
       "files": [
         "LICENSE"
       ]
+    },
+    {
+      "name": "pstack (crates/herdr-bot-daemon/library/pstack)",
+      "source": "https://github.com/cursor/plugins/tree/48669ee2546d78385e7ef9373fa389050f03b910/pstack",
+      "files": [
+        "crates/herdr-bot-daemon/library/pstack/LICENSE"
+      ]
+    },
+    {
+      "name": "Grok Build prompts (origin of crates/herdr-bot-daemon/library/grok-build)",
+      "source": "https://github.com/xai-org/grok-build/tree/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8",
+      "files": [
+        "crates/herdr-bot-daemon/library/grok-build/LICENSE"
+      ]
     }
   ]
 }

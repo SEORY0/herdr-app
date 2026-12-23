@@ -17,6 +17,7 @@ use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, autostart, 
 
 mod background;
 mod knowledge;
+mod library;
 mod mcp;
 mod channels;
 mod routines;
@@ -55,8 +56,9 @@ Bots
                             (default 20; 0: never)
       --about <text>        what it is for, in a line: for lists and the main bot
       --color <color>       teal, or #rrggbb: what it is shown in
+      --packs <pack,...>    skills of the app that it has beside its own: see library
   bot update <id> [the same options]
-                            an empty --model, --cwd, --about or --color clears it,
+                            an empty --model, --cwd, --about, --color or --packs clears it,
                             --label key= removes one,
                             --no-command goes back to the harness's own program
   bot list
@@ -330,7 +332,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     if ["help", "--help", "-h"].contains(&command.as_str())
         || args.iter().take_while(|a| *a != "--").any(asks_help)
     {
-        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n{}\n{}\n", knowledge::HELP, tasks::HELP, routines::HELP, channels::HELP, background::HELP)));
+        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n{}\n{}\n{}\n", knowledge::HELP, library::HELP, tasks::HELP, routines::HELP, channels::HELP, background::HELP)));
         return Ok(());
     }
     if ["version", "--version", "-V"].contains(&command.as_str()) {
@@ -353,7 +355,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         json,
         direct: Cell::new(false),
     };
-    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change", "task", "routine", "channel", "settings", "autostart"].contains(&command.as_str());
+    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change", "library", "task", "routine", "channel", "settings", "autostart"].contains(&command.as_str());
     let action = if group && !args.is_empty() { args.remove(0) } else { String::new() };
     let context = &mut context;
     match (command.as_str(), action.as_str()) {
@@ -387,6 +389,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("room", "send") => room_send(context, args),
         ("room", "history") => room_history(context, args),
         ("soul" | "memory" | "skill" | "change", _) => knowledge::run(context, &command, &action, args),
+        ("library", _) => library::run(context, &action, args),
         ("task", _) => tasks::run(context, &action, args),
         ("routine", _) => routines::run(context, &action, args),
         ("channel", _) => channels::run(context, &action, args),
@@ -480,7 +483,7 @@ fn core_status(context: &mut Context, args: Vec<String>) -> Result<()> {
 // Bots
 
 fn bot_write(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
-    let values = ["name", "harness", "model", "autonomy", "cwd", "label", "memory-updates", "reflect-every", "about", "color"];
+    let values = ["name", "harness", "model", "autonomy", "cwd", "label", "memory-updates", "reflect-every", "about", "color", "packs"];
     let args = Args::parse(args, &values, &["no-command"])?;
     context.json |= args.switch("json");
     let [id] = args.exactly(["id"])?;
@@ -500,6 +503,9 @@ fn bot_write(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
         let cwd = Some(cwd).filter(|c| !c.is_empty()).map(std::path::absolute);
         let cwd = cwd.transpose().map_err(|e| failed("invalid", e))?;
         request = request.with("working_directory", json!(cwd));
+    }
+    if let Some(packs) = args.value("packs") {
+        request = request.with("packs", json!(packs.split(',').map(str::trim).filter(|pack| !pack.is_empty()).collect::<Vec<_>>()));
     }
     if let Some(updates) = args.value("memory-updates") {
         request = request.with("memory_updates", updates);

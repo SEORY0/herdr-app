@@ -11,12 +11,17 @@ use crate::registry::Problem;
 /// One SKILL.md. Longer reference belongs in files beside it.
 pub const MAX_SKILL_BYTES: usize = 64 * 1024;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
+/// Of a file beside it, in one answer.
+const MAX_FILE_BYTES: u64 = 256 * 1024;
 pub const FILE: &str = "SKILL.md";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Skill {
     pub name: String,
     pub description: String,
+    /// See `on_request`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub on_request: bool,
     pub path: PathBuf,
 }
 
@@ -55,6 +60,12 @@ pub fn parse(name: &str, text: &str) -> io::Result<String> {
     Ok(description)
 }
 
+/// Whether its author wants it used only when the person asks for it, or when
+/// another skill leads to it. Claude Code, Cursor and Grok Build have the same word for that.
+pub fn on_request(text: &str) -> bool {
+    frontmatter(text).and_then(|front| field(front, "disable-model-invocation")).is_some_and(|value| value == "true")
+}
+
 /// The skill folders of a bot: names in order, whatever is inside. A name that
 /// cannot be a skill's is a problem.
 pub fn folders(dir: &Path) -> io::Result<(Vec<String>, Vec<Problem>)> {
@@ -85,6 +96,21 @@ pub fn files(folder: &Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = entries.map(|e| e.path()).filter(|p| p.file_name() != Some(FILE.as_ref())).collect();
     files.sort();
     files
+}
+
+/// Another text in a skill's folder, and where it is. A link does not lead out of there.
+pub fn beside(folder: &Path, file: &str) -> io::Result<(PathBuf, String)> {
+    let missing = || io::Error::new(io::ErrorKind::NotFound, format!("the skill has no file {file:?}"));
+    let folder = folder.canonicalize()?;
+    let path = folder.join(file).canonicalize().map_err(|_| missing())?;
+    if !path.starts_with(&folder) || !path.is_file() {
+        return Err(missing());
+    }
+    if fs::metadata(&path)?.len() > MAX_FILE_BYTES {
+        return Err(invalid(format!("{file} has more than {MAX_FILE_BYTES} bytes; open it at {}", path.display())));
+    }
+    let text = fs::read_to_string(&path).map_err(|_| invalid(format!("{file} is no text; it is at {}", path.display())))?;
+    Ok((path, text))
 }
 
 fn frontmatter(text: &str) -> Option<&str> {

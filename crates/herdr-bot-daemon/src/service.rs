@@ -22,6 +22,7 @@ use crate::config::{Autonomy, BotConfig, CODING_AGENTS, CONFIG_VERSION, RESERVED
 use crate::context;
 use crate::core::{BOT_LABEL, CoreClient, CoreError, Launch, SEEN_LABEL, Status, TASK_LABEL, Terminal, is_bare_shell};
 use crate::ipc::{Endpoint, Request, Response};
+use crate::library;
 use crate::paths::BotHome;
 use crate::registry;
 use crate::replies;
@@ -56,9 +57,9 @@ pub const HERDR: &str = "[herdr]";
 /// The sender of messages that come from the person.
 pub const USER: &str = crate::mentions::USER;
 /// What `bot.create` and `bot.update` take.
-const SETTINGS: [&str; 13] = [
+const SETTINGS: [&str; 14] = [
     "id", "name", "harness", "command", "model", "autonomy", "working_directory", "labels", "memory_updates", "reflect_every",
-    "about", "color", "caller",
+    "about", "color", "packs", "caller",
 ];
 const DEFAULT_HISTORY: usize = 100;
 const PROBE_INTERVAL: Duration = Duration::from_secs(60);
@@ -370,6 +371,8 @@ impl Service {
             "skill.write" => self.skill_write(params),
             "skill.propose" => self.skill_propose(params),
             "skill.delete" => self.skill_delete(params),
+            "library.list" => self.library_list(params),
+            "library.show" => self.library_show(params),
             "change.list" => self.change_list(params),
             "change.show" => self.change_show(params),
             "change.approve" => self.change_approve(params),
@@ -450,7 +453,7 @@ impl Service {
 
     /// Fields left out stay; null clears `primary` and `coding_agent`.
     fn settings_update(&self, params: Params) -> Reply {
-        params.only(&["keep_awake", "primary", "coding_agent", "coding_autonomy", "projects", "caller"])?;
+        params.only(&["keep_awake", "primary", "coding_agent", "coding_autonomy", "projects", "coding_packs", "caller"])?;
         self.person_only(&params)?;
         let _store = self.store();
         let mut settings = Settings::load(&self.home)?;
@@ -472,6 +475,10 @@ impl Service {
         }
         if let Some(projects) = params.optional("projects")? {
             settings.coding.projects = projects;
+        }
+        if let Some(packs) = params.optional::<Vec<String>>("coding_packs")? {
+            library::check(&packs, &settings.coding.packs, true)?;
+            settings.coding.packs = packs;
         }
         settings.coding.validate(self.home.root())?;
         settings.save(&self.home)?;
@@ -536,6 +543,7 @@ impl Service {
         let id = params.text("id")?;
         let name = params.optional::<String>("name")?;
         let mut config = BotConfig::new(id.clone(), name.unwrap_or(id))?;
+        config.packs = self.packs_of_the_maker(&params)?;
         apply_settings(&mut config, &params)?;
         self.may_loosen(&params, Autonomy::Ask)?;
         self.may_introduce(&params)?;
@@ -582,6 +590,9 @@ impl Service {
         // Before the store is held: core is asked whose terminal the caller's is.
         self.may_loosen(&params, registry::load(&self.home, &id)?.autonomy)?;
         self.may_introduce(&params)?;
+        if params.has("packs") {
+            self.person_only(&params)?;
+        }
         let store = self.store();
         let mut config = registry::load(&self.home, &id)?;
         if let Some(name) = params.optional::<String>("name")? {
@@ -597,6 +608,16 @@ impl Service {
         config.version = CONFIG_VERSION;
         let config = registry::update(&self.home, config, self.now())?;
         Ok(json!({ "bot": self.bot_json(&config)? }))
+    }
+
+    /// A bot that another one makes begins with what the person gave that one.
+    fn packs_of_the_maker(&self, params: &Params) -> Result<Vec<String>, ServiceError> {
+        if params.has("packs") {
+            self.person_only(params)?;
+            return Ok(Vec::new());
+        }
+        let maker = self.owner(params)?.filter(|(label, _)| *label == BOT_LABEL);
+        Ok(maker.and_then(|(_, id)| registry::load(&self.home, &id).ok()).map(|maker| maker.packs).unwrap_or_default())
     }
 
     /// Only the person lets a bot do things without asking them, and says where.
@@ -1290,12 +1311,14 @@ impl Service {
         Ok(flushed)
     }
 
-    /// What the bot reads. What another bot wrote says so.
+    /// What the bot reads. What another bot wrote says so, and what the person
+    /// began with the name of a skill.
     fn prompt(&self, message: &Message, config: &BotConfig) -> String {
         match message.kind {
             Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
             Kind::Question => self.question(message, config),
-            Kind::Message | Kind::Room | Kind::Task | Kind::Routine | Kind::Channel | Kind::Reflection | Kind::Answer | Kind::Reply => message.text.clone(),
+            Kind::Message => self.started(&message.text, config).unwrap_or_else(|| message.text.clone()),
+            Kind::Room | Kind::Task | Kind::Routine | Kind::Channel | Kind::Reflection | Kind::Answer | Kind::Reply => message.text.clone(),
         }
     }
 
@@ -1486,6 +1509,11 @@ fn apply_settings(config: &mut BotConfig, params: &Params) -> Result<(), Service
     }
     if params.has("color") {
         config.color = params.optional("color")?;
+    }
+    if params.has("packs") {
+        let packs = params.optional::<Vec<String>>("packs")?.unwrap_or_default();
+        library::check(&packs, &config.packs, false)?;
+        config.packs = packs;
     }
     if let Some(updates) = params.optional("memory_updates")? {
         config.memory_updates = updates;

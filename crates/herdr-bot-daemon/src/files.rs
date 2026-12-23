@@ -7,6 +7,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Replaces `path` whole: a reader or a crash sees the old or the new contents, never half.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    replace(path, contents, true)
+}
+
+/// The same for what can be made again at any time, so that nobody waits for the disk: a crash may leave it empty.
+pub fn write_copy(path: &Path, contents: &[u8]) -> io::Result<()> {
+    replace(path, contents, false)
+}
+
+fn replace(path: &Path, contents: &[u8], sync: bool) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = path
         .parent()
@@ -20,14 +29,16 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     let written = File::create(&temp)
         .and_then(|mut file| {
             file.write_all(contents)?;
-            file.sync_all()
+            if sync { file.sync_all() } else { Ok(()) }
         })
         .and_then(|()| fs::rename(&temp, path));
     if written.is_err() {
         let _ = fs::remove_file(&temp);
         return written;
     }
-    sync_dir(parent);
+    if sync {
+        sync_dir(parent);
+    }
     Ok(())
 }
 
