@@ -1,22 +1,11 @@
 // What the pages of this mod draw alike. `ui` is what gpui gives, `t` the theme.
 
+// A bot's picture and its colors are drawn in a file of their own; the pages take them from here.
+import { COLOR_NAMES, character as avatar, colorOf, fill, rim } from "./characters.js";
+export { COLOR_NAMES, avatar, colorOf, fill };
+
 /** No line of a chat is longer, however wide the window is. */
 export const WIDE = 780;
-
-// Strong enough under a white sheep, in light and dark themes.
-const COLORS = { cyan: "#1b8a7e", orange: "#c8653a", blue: "#3f74d9", purple: "#7461e0", green: "#2f8f55", pink: "#c24f84" };
-export const COLOR_NAMES = Object.keys(COLORS);
-export const fill = (name) => COLORS[name];
-
-/** A bot's own color, else one that its id always gets. */
-export function colorOf(bot) {
-  const own = bot?.color ?? "";
-  if (COLORS[own]) return COLORS[own];
-  if (/^#[0-9a-f]{6}$/i.test(own)) return own;
-  let hash = 0;
-  for (const char of bot?.id ?? "") hash = (hash * 31 + char.codePointAt(0)) >>> 0;
-  return COLORS[COLOR_NAMES[hash % COLOR_NAMES.length]];
-}
 
 const rgb = (color) => /^#[0-9a-f]{6}/i.test(color ?? "") ? [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)) : null;
 /** How light a color is, 0 to 1. */
@@ -35,27 +24,13 @@ export const card = (t) => blend(t.background, t.foreground, 0.065);
 export const edge = (t) => blend(t.background, t.foreground, 0.1);
 export const lit = (t) => blend(t.background, t.foreground, 0.13);
 
-/** The bot's sheep. It sleeps while the bot has no terminal, and a dot says what the bot is at. */
-export function avatar(ui, t, bot, word, size, under = t.canvas) {
-  const { div, h_flex, svg } = ui;
-  const mark = { working: t.working, blocked: t.blocked, done: t.done }[word], dot = Math.max(7, Math.round(size / 4.2));
-  const asleep = word === "off" || word === "offline";
-  return div().relative().flex_none().size(size)
-    .child(h_flex().size(size).rounded(size / 2).bg(colorOf(bot)).items_center().justify_center()
-      .when(asleep, (el) => el.opacity(0.72))
-      .child(svg(`mods/bots/${asleep ? "asleep" : "awake"}.svg`).size(Math.round(size * 0.72)).text_color("#ffffff")))
-    .when(Boolean(mark), (el) => el.child(div().absolute().right(-1).bottom(-1).size(dot + 4).rounded(dot).p(2).bg(under)
-      .child(div().size(dot).rounded(dot).bg(mark ?? t.dim)
-        .when(word === "working", (inner) => inner.loop("opacity", { from: 0.45, to: 1, period: 1200 })))));
-}
-
 /** Several bots as one picture: the first two, one over the other. */
 export function herd(ui, t, bots, size, under = t.canvas) {
   const { div, h_flex, svg } = ui, one = Math.round(size * 0.7);
   if (!bots.length) return h_flex().size(size).flex_none().rounded(size / 2).bg(card(t)).items_center().justify_center().child(svg("mods/workspace-chrome/layers.svg").size(Math.round(size * 0.5)).text_color(t.muted));
   return div().relative().flex_none().size(size)
-    .child(div().absolute().top(0).right(0).child(avatar(ui, t, bots[1] ?? bots[0], "idle", one)))
-    .child(div().absolute().bottom(-2).left(-2).p(2).rounded(one).bg(under).child(avatar(ui, t, bots[0], "idle", one)));
+    .child(div().absolute().top(0).right(0).child(avatar(ui, t, bots[1] ?? bots[0], "idle", one, under)))
+    .child(div().absolute().bottom(0).left(0).child(rim(ui, bots[0], one, under)).child(avatar(ui, t, bots[0], "idle", one, under)));
 }
 
 const press = (_e, cx) => cx.stop_propagation();

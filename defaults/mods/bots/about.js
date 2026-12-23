@@ -3,9 +3,10 @@
 // is in it. `host` is the Bots view, `ui` is what gpui gives.
 
 import { TEMPLATES } from "./automations.js";
+import { picker } from "./characters.js";
 import { codingLines, setMain, worker } from "./coding.js";
 import { captions } from "./head.js";
-import { COLOR_NAMES, avatar, brief, chevron, colorOf, dropdown, entry, fill, flip, folderName, herd, label, link, lit, pill, plate, round, tilde, toggle, until } from "./look.js";
+import { avatar, brief, card, chevron, colorOf, dropdown, entry, flip, folderName, herd, label, link, lit, pill, plate, round, tilde, toggle, until } from "./look.js";
 import { outcome } from "./routines.js";
 import { TASK_WORDS, isOpen, taskColor } from "./subagents.js";
 
@@ -101,7 +102,7 @@ export class PanelTabs {
         .child(round(this.ui, t, "bots-panel-close", I(buttons.length ? "panel-right" : "x"), "Hide details", () => app.setShared("bots.panel", false)))
         .children(buttons))
       .when(!low && Boolean(bot || room), (el) => el
-        .child(bot ? avatar(this.ui, t, bot, host.status(bot.id), 62, t.background) : herd(this.ui, t, members, 62, t.background))
+        .child(bot ? picker(host, this.ui, t, bot, host.status(bot.id), 62, t.background) : herd(this.ui, t, members, 62, t.background))
         .child(div().flex_none().mt(11).max_w(260).truncate().text_size(16).font_semibold().text_color(t.foreground).child((bot ?? room).name)))
       .child(div().flex_1())
       .children(bot ? [tabs] : room ? [div().flex_none().text_size(12).text_color(t.muted).child(`${room.members.length} ${room.members.length === 1 ? "bot" : "bots"} and you`)] : [])
@@ -284,14 +285,12 @@ export class SetupPage extends Beside {
       icon: I("folder"), label: bot.working_directory ? brief(bot.working_directory, user, 24) : "Its own folder",
       tip: bot.working_directory ? `${tilde(bot.working_directory, user)}: choose where it works` : "Choose where it works", onClick: (_e, cx) => setFolder(host, bot, cx),
     });
-    const swatch = (name) => div().id(`bots-color-${name}`).size(20).rounded(10).bg(fill(name)).cursor_pointer().role("button").accessibility_label(name)
-      .when(fill(name) === color, (el) => el.border_2().border_color(t.foreground)).on_click((_e, cx) => this.update(cx, ["--color", name]));
     const coding = codingLines(host, this.ui, t, "about", (name, value) => this.line(t, name, value).when(name === "Projects", (row) => row.items_start().py(10)));
     return this.frame(`bots-setup-${bot.id}`)
       .child(this.section(t, "Who it is", [], plate(this.ui, t)
         .child(this.line(t, "Name", this.text(t, "name", bot.name)))
         .child(this.line(t, "Does", this.text(t, "about", bot.about || "Say what it is for", !bot.about)))
-        .child(this.line(t, "Color", h_flex().gap(8).children(COLOR_NAMES.map(swatch))))
+        .child(this.line(t, "Looks", picker(host, this.ui, t, bot, host.status(bot.id), 44, card(t))))
         .child(this.line(t, "Main bot", h_flex().flex_1().min_w(0).gap(9).items_center().child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child("The one you talk to first"))
           .child(toggle(this.ui, t, "bots-about-main", main, "Main bot", (_e, cx) => setMain(host, main ? null : bot.id, cx), { color, off: host.doing.has("main") || !host.settings?.coding }))))))
       .child(this.section(t, "How it works", [], plate(this.ui, t)
@@ -315,7 +314,7 @@ export class RoomPage extends Beside {
     const member = (id) => {
       const bot = host.bots.find((one) => one.id === id) ?? { id, name: `@${id}` }, word = host.status(id), stopping = host.doing.has(`stop:${id}`);
       return entry(this.ui, t, `bots-member-${id}`, {
-        mark: avatar(this.ui, t, bot, word, 28, t.background), title: bot.name, note: [room.default_host === id ? "host" : "", stopping ? "stopping…" : WORDS[word]].filter(Boolean).join(" · "), noteColor: word === "blocked" ? t.blocked : t.muted,
+        mark: avatar(this.ui, t, bot, word, 28, card(t)), title: bot.name, note: [room.default_host === id ? "host" : "", stopping ? "stopping…" : WORDS[word]].filter(Boolean).join(" · "), noteColor: word === "blocked" ? t.blocked : t.muted,
         tip: `Open the chat with ${bot.name}`, onClick: (_e, cx) => host.go({ kind: "bot", id }, cx),
         end: [small(`bots-stop-${id}`, "mods/bots/stop.svg", "Take back what this room has queued for it and end its turn", (cx) => host.stopMember(room.id, id, cx), 10), small(`bots-leave-${id}`, I("x"), `Remove ${bot.name} from the room`, (cx) => host.member(room.id, id, false, cx))],
       });

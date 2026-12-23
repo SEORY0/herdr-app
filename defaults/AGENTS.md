@@ -1226,6 +1226,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `settings set coding-packs`. A message to a bot that begins with `/<skill>` has it use that one.
   What a bot asks with answers to pick from is a card in its chat (`nightherd-botd choice list` has those that
   wait). Answering is the person's: leave it to them.
+  A bot is drawn as a shape in a color whose eyes show what it is at. Clicking the picture beside its chat changes
+  both, as does `bot update <bot> --shape star --color red` (the shapes are in the mod's `shapes/`).
   In another layout the palette's Bots and `mod.open {"name": "bots"}` open the
   same as a dialog, or take a block with props `{bot}`, `{room}` or `{page: "home" | "automations"}`.
   `{part}` draws one part of the default layout and relies on its node ids, so

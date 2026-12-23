@@ -133,7 +133,7 @@ fn only_the_person_says_how_far_a_bot_goes_and_where() {
     for refused in [json!({"working_directory": "/", "caller": b}), json!({"harness": "codex", "caller": b}), json!({"autonomy": "auto", "caller": b})] {
         assert_eq!(set(refused), Err("not_allowed".into()));
     }
-    set(json!({"about": "Reads the logs", "color": "teal", "caller": b})).unwrap();
+    set(json!({"about": "Reads the logs", "color": "teal", "shape": "owl", "caller": b})).unwrap();
     let address = rig.start("a");
     assert!(argv(&rig, &address).starts_with("claude --permission-mode acceptEdits"));
     set(json!({"autonomy": "ask", "caller": b})).unwrap();

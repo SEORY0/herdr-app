@@ -15,7 +15,7 @@ use gpui::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const ICON: &[u8] = include_bytes!("../assets/icons/nightherd.png");
+pub(crate) const ICON: &[u8] = include_bytes!("../assets/icons/nightherd.png");
 // Nightherd has no release server: upstream's installer would install Herdr instead.
 const APP_INSTALL: &str = "pull the latest source, then run `just install`";
 const LINUX_CORE_INSTALL: &str = "curl -fsSL https://releases.herdr.dev/core/install.sh | sh";

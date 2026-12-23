@@ -1402,8 +1402,19 @@ test("beside a chat a bot is changed in place, and works by itself only in a fol
   s.view.page.fields.name.emit("submit", {}, s.cx);
   await s.settle();
   expect(s.calls).toContainEqual(["bot", "update", "ada", "--name=Ada L."]);
-  await s.click("bots-color-pink");
-  expect(s.calls).toContainEqual(["bot", "update", "ada", "--color", "pink"]);
+  // The picture over it all is what its looks are chosen from.
+  const over = await open({ props: { part: "tabs" }, layout: shipped, data: at("bot", "ada"), look, answers, terminals });
+  await over.click("bots-look-ada");
+  await over.click("bots-look-ada-pink");
+  expect(over.calls).toContainEqual(["bot", "update", "ada", "--color", "pink"]);
+  // They are among what is set up as well: a dialog has no picture over its page.
+  const dialog = await open({ props: { bot: "ada" }, look, answers, terminals });
+  await dialog.click("bots-tab-setup");
+  for (const one of [s, dialog]) {
+    await one.click("bots-look-ada");
+    await one.click("bots-look-ada-star");
+    expect(one.calls).toContainEqual(["bot", "update", "ada", "--shape", "star"]);
+  }
   // Asked for a folder, the person changed their mind.
   expect(s.text("bots-autonomy-about")).toBe("Asks first");
   await s.click("bots-autonomy-about");
