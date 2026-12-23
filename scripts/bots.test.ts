@@ -1072,12 +1072,14 @@ test("the press that closes a list of choices does not open it again", () => {
   const { flip } = look as any, cx = { notify() {} }, menus: any = {};
   flip(menus, "a", cx);
   expect(menus.open).toBe("a");
-  Object.assign(menus, { open: null, closed: Date.now() }); // pressed beside the list, which is what opened it
+  Object.assign(menus, { open: null, closed: { id: "a", at: Date.now() } }); // pressed beside the list, on what opened it
   flip(menus, "a", cx);
   expect(menus.open).toBeNull();
-  menus.closed -= 1000;
-  flip(menus, "b", cx);
+  flip(menus, "b", cx); // what opens another list was pressed
   expect(menus.open).toBe("b");
+  Object.assign(menus, { open: null, closed: { id: "a", at: Date.now() - 1000 } });
+  flip(menus, "a", cx);
+  expect(menus.open).toBe("a");
 });
 
 test("the names over the panel lead to what is known, and to the files beside it", async () => {
