@@ -21,6 +21,7 @@ import { client, places } from "./client.js";
 import { jobStrip, mainBot } from "./coding.js";
 import { Head } from "./head.js";
 import { HomePage, needs } from "./home.js";
+import { LibraryPage, beginWith, naming, repertoire, slash } from "./library.js";
 import { avatar, brief, desk, pill, toggle } from "./look.js";
 import { MemoryPage } from "./memory.js";
 import { RoutinesPage, notification } from "./routines.js";
@@ -39,7 +40,7 @@ const APP = { home, terminals, agents, panes, spaces, focused, run, settings, wi
 // The default layout has the terminals and this mod's pages in one stack.
 const STACK = "center", HOME = "home";
 const START = { kind: "page", id: "home", t: 0 };
-const BLANK = { harness: "claude", members: [], host: null, folder: null, autonomy: "ask", main: false };
+const BLANK = { harness: "claude", members: [], host: null, folder: null, autonomy: "ask", main: false, packs: ["everyday"] };
 const PAGES = { home: ["Home", "mods/bots/home.svg"], automations: ["Automations", "mods/workspace-chrome/clock.svg"] };
 const keyOf = (at) => `${at.kind}:${at.id}`;
 const SLACK = 16; // the padding under the last line, which showing it leaves out
@@ -81,6 +82,7 @@ export default class Bots extends View {
     this.settings = null;
     this.autostart = null;
     this.agents = []; // the programs this window knows, installed or not
+    this.library = []; // the skills that come with the app
     this.tasks = []; // subagents under way, of every bot
     this.channels = { connections: [], waiting: [] };
     this.take();
@@ -104,8 +106,10 @@ export default class Bots extends View {
     this.read = 0; // when the open page last loaded what it shows
     this.composer = TextareaState.new({ placeholder: "Write a message" });
     this.composer.set_auto_grow(2, 12);
+    this.skills = null; // what a message to a bot can begin with: { of, at, all }
     this.composer.on("change", (_e, cx) => {
       if (this.selected) this.drafts.set(keyOf(this.selected), this.composer.value());
+      this.learn(cx);
       cx.notify();
     });
     this.composer.on("submit", (e, cx) => { if (e.secondary) this.submit(cx); });
@@ -173,7 +177,7 @@ export default class Bots extends View {
     if (!this.onTop()) run("layout.select", { stack: STACK, child: HOME });
   }
 
-  /** A bot with something open beside its chat: what is known of it, its memory or its jobs. */
+  /** A bot with something open beside its chat: what is known of it, its memory, its skills or its jobs. */
   see(id, tab, cx) {
     if (this.part) {
       setShared("bots.tab", tab);
@@ -182,8 +186,15 @@ export default class Bots extends View {
     }
     this.go({ kind: "bot", id }, cx);
     // The dialog has them in place of the chat.
-    const Page = { memory: MemoryPage, jobs: SubagentsPage }[tab];
+    const Page = { memory: MemoryPage, library: LibraryPage, jobs: SubagentsPage }[tab];
     if (!this.part && Page) this.turn(new Page(this, UI, id), cx);
+  }
+
+  /** Begins a message to a bot with one of its skills. */
+  begin(id, skill, cx) {
+    // In the dialog the page is where the chat is.
+    if (!this.part) this.turn(null, cx);
+    this.go({ kind: "bot", id, skill }, cx);
   }
 
   /** From the dialog to the layout's own place for what it was opened for, or for what was there last. */
@@ -206,7 +217,11 @@ export default class Bots extends View {
     this.following = at.t;
     if (this.part === "panel" && at.kind === "bot") this.beside(cx);
     if (this.pages) {
-      if (at.kind !== "page") this.show({ kind: at.kind, id: at.id }, cx);
+      if (at.kind !== "page") {
+        this.show({ kind: at.kind, id: at.id }, cx);
+        // Not again for a window that opens later with what was shown last.
+        if (at.skill && Date.now() - at.t < 10000) this.write(beginWith(this.composer.value(), at.skill), cx);
+      }
       else if (at.id === "new-bot" || at.id === "new-room") this.openForm(at.id.slice(4), cx, at.main);
       else if (at.id === "channels") this.showChannels(cx);
       else {
@@ -219,14 +234,14 @@ export default class Bots extends View {
     cx.notify();
   }
 
-  /** What is beside a chat: the bot, what it knows, or its jobs. */
+  /** What is beside a chat: the bot, what it knows, its skills, or its jobs. */
   beside(cx) {
     const at = this.at(), tab = shared("bots.tab") ?? "about";
     const key = `${at.id}:${tab}`;
     if (this.besideOf === key) return;
     this.besideOf = key;
     this.selected = { kind: "bot", id: at.id };
-    const Page = { memory: MemoryPage, jobs: SubagentsPage }[tab] ?? AboutPage;
+    const Page = { memory: MemoryPage, library: LibraryPage, jobs: SubagentsPage }[tab] ?? AboutPage;
     this.turn(new Page(this, UI, at.id), cx);
   }
 
@@ -282,11 +297,11 @@ export default class Bots extends View {
 
   /** What the last look found, by this copy or another one. */
   take() {
-    const { version, daemon, rooms, routines, tasks, connections, outgoing, waiting, problems, settings, autostart, agents } = this.store;
+    const { version, daemon, rooms, routines, tasks, connections, outgoing, waiting, problems, settings, autostart, agents, library } = this.store;
     this.taken = version;
     // Everywhere the one the person talks to first comes first.
     const bots = [...this.store.bots].sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)));
-    Object.assign(this, { daemon, bots, rooms, routines, tasks, waiting, problems, settings, autostart, agents, channels: { connections, waiting: outgoing } });
+    Object.assign(this, { daemon, bots, rooms, routines, tasks, waiting, problems, settings, autostart, agents, library: library ?? [], channels: { connections, waiting: outgoing } });
     if (!["online", "offline"].includes(daemon.state)) return;
     if (this.selected && !this.item(this.selected)) this.part === "page" ? setShared("bots.at", { ...START, t: Date.now() }) : this.select(null);
     if (!this.selected) this.besideOf = null;
@@ -486,10 +501,30 @@ export default class Bots extends View {
 
   mention(name, cx) {
     const next = complete(this.composer.value(), this.composer.selected_range().start, name);
-    this.composer.set_value(next.text);
-    this.composer.set_selected_range({ start: next.cursor, end: next.cursor });
+    this.write(next.text, cx, next.cursor);
+  }
+
+  /** Puts a text where the person writes, which by itself tells nobody that it changed. */
+  write(text, cx, cursor = text.length) {
+    this.composer.set_value(text);
+    this.composer.set_selected_range({ start: cursor, end: cursor });
+    this.drafts.set(keyOf(this.selected), text);
     this.composer.focus();
     cx.notify();
+  }
+
+  /** What a message to this bot can begin with, once somebody types a slash. */
+  learn(cx) {
+    const at = this.selected, bot = at?.kind === "bot" ? this.item(at) : null;
+    if (!bot || naming(this.composer.value(), this.composer.selected_range().start) === null) return;
+    const of = `${bot.id}:${(bot.packs ?? []).join()}`;
+    if (this.skills?.of === of && Date.now() - this.skills.at < 20000) return;
+    this.skills = { of, at: Date.now(), all: this.skills?.of === of ? this.skills.all : null };
+    cx.spawn(async (cx) => {
+      const all = await repertoire(this, bot.id).catch(() => null);
+      if (all && this.skills.of === of) this.skills.all = all;
+      cx.notify();
+    });
   }
 
   startDaemon(cx) {
@@ -559,7 +594,7 @@ export default class Bots extends View {
   }
 
   create(cx) {
-    const kind = this.form, id = this.newId.value().trim(), { harness, members, host, folder, autonomy, main } = this.draft;
+    const kind = this.form, id = this.newId.value().trim(), { harness, members, host, folder, autonomy, main, packs } = this.draft;
     if (!kind || !ID.test(id)) return;
     const [name, about, model] = [this.newName, this.newAbout, this.newModel].map((input) => input.value().trim());
     this.act(cx, "create", async (cx) => {
@@ -567,7 +602,7 @@ export default class Bots extends View {
       const named = name ? [`--name=${name}`] : [];
       if (kind === "bot") {
         await this.botd(["bot", "create", id, "--harness", harness, ...(model ? ["--model", model] : []), ...named, ...(about ? [`--about=${about}`] : []),
-          ...(folder ? ["--cwd", folder] : []), ...(autonomy !== "ask" ? ["--autonomy", autonomy] : [])]);
+          ...(folder ? ["--cwd", folder] : []), ...(autonomy !== "ask" ? ["--autonomy", autonomy] : []), ...(packs.length && this.library.length ? [`--packs=${packs.join(",")}`] : [])]);
         if (main) {
           await this.botd(["settings", "set", "primary", id]);
           setShared("bots.who", { bot: id });
@@ -840,6 +875,7 @@ export default class Bots extends View {
     const tabs = h_flex().flex_none().px(12).py(6).gap(6).border_b(1).border_color(t.border)
       .child(this.chip(t, "bots-tab-chat", "Chat", (_e, cx) => this.turn(null, cx), !this.page))
       .child(tab("memory", waiting ? `Memory · ${waiting} waiting` : "Memory", MemoryPage))
+      .child(tab("library", "Library", LibraryPage))
       .child(tab("routines", bot.proposed_routines ? `Routines · ${bot.proposed_routines} suggested` : "Routines", RoutinesPage))
       .child(tab("tasks", tasks.length ? `Subagents · ${tasks.length}` : "Subagents", SubagentsPage));
     return v_flex().flex_none().child(this.header(t, bot.name, `@${bot.id} · ${[bot.harness, bot.model].filter(Boolean).join(" · ")} · ${WORDS[word]}`, buttons)).child(tabs);
@@ -883,8 +919,9 @@ export default class Bots extends View {
     return v_flex().flex_none().items_center().px(12).pb(12).pt(4).gap(6)
       .when(offered.length > 0, (el) => el.child(h_flex().flex_wrap().gap(5)
         .children(offered.map((name) => this.chip(t, `bots-hint-${name}`, `@${name}`, (_e, cx) => this.mention(name, cx))))))
+      .children(slash(this, UI, t, bot))
       .child(desk(UI, t, {
-        id: "bots-send", state: this.composer, off, busy: sending ? "Sending…" : "", hint: `${this.sendKey()} sends. Delivered when the bot is idle.`,
+        id: "bots-send", state: this.composer, off, busy: sending ? "Sending…" : "", hint: `${this.sendKey()} sends${this.library.length && bot ? ", / begins with a skill" : ""}. Delivered when the bot is idle.`,
         label: "Send", onSend: (_e, cx) => this.send(cx), left: bot ? [autonomy(this, UI, t, bot, "composer")] : [],
       }));
   }
@@ -991,6 +1028,12 @@ export default class Bots extends View {
           .child(label("How far it goes before it asks you"))
           .child(h_flex().flex_wrap().gap(6).children(Object.entries(AUTONOMY).map(([key, [name]]) => this.chip(t, `bots-new-${key}`, name, choose(() => { draft.autonomy = key; }), draft.autonomy === key))))
           .child(div().text_size(11.5).text_color(alone ? t.blocked : t.dim).child(alone ? "Choose where it works first: that is what it may change." : AUTONOMY[draft.autonomy][1]))
+          .when(this.library.length > 0, (row) => row
+            .child(label("Skills it can use"))
+            .child(h_flex().flex_wrap().gap(6).children(this.library.map(({ id, title, about }) => this.chip(t, `bots-new-pack-${id}`, title, choose(() => {
+              draft.packs = draft.packs.includes(id) ? draft.packs.filter((one) => one !== id) : [...draft.packs, id];
+            }), draft.packs.includes(id)).tooltip(about))))
+            .children(this.library.filter((pack) => pack.cost && draft.packs.includes(pack.id)).map((pack) => div().text_size(11.5).text_color(t.dim).child(`${pack.title}: ${pack.cost}`))))
           .child(h_flex().pt(10).gap(10).items_center()
             .child(toggle(UI, t, "bots-new-main", draft.main, "Main bot", choose(() => { draft.main = !draft.main; })))
             .child(v_flex().flex_1().min_w(0).child(div().text_size(12.5).text_color(t.foreground).child("Main bot"))

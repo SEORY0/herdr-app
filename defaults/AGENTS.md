@@ -1198,10 +1198,13 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   (what needs you, is under way and was done, and a job to give), `bots.automations`
   (routines, and whether bots work while nobody looks) and `bots.new` open them, and
   `layout.select {"stack": "center", "child": "home"}` shows the last one. Beside a chat are the
-  bot's settings, memory and jobs, and the changes and files of its folder.
+  bot's settings, memory, skills and jobs, and the changes and files of its folder.
   One bot can be the main one, on top: it knows the others, asks them, and hands coding work to
   Claude Code, Codex or Grok Build in the folders the person chose
   (`nightherd-botd settings set primary|coding-agent|projects|coding-autonomy`, or beside its chat).
+  Skills come with the app in packs (`everyday`, `grok-build`, `pstack`; `nightherd-botd library list`): the person
+  switches them on for a bot in the Library beside its chat (`bot update <bot> --packs`), and for coding work with
+  `settings set coding-packs`. A message to a bot that begins with `/<skill>` has it use that one.
   In another layout the palette's Bots and `mod.open {"name": "bots"}` open the
   same as a dialog, or take a block with props `{bot}`, `{room}` or `{page: "home" | "automations"}`.
   Props `{part: "side" | "head" | "page" | "tabs" | "panel"}` draw one part of it for a layout of your own.

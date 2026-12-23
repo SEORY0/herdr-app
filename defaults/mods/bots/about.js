@@ -52,16 +52,16 @@ export class PanelTabs {
     const body = host.node("home-panel-body"), own = shown(body) === "home-details";
     const tab = own ? app.shared("bots.tab") ?? "about" : shown(body)?.slice(5);
     const open = (key) => {
-      const mine = ["about", "memory", "jobs"].includes(key);
+      const mine = ["about", "memory", "library", "jobs"].includes(key);
       if (mine) app.setShared("bots.tab", key);
       const child = mine ? "home-details" : `home-${key}`;
       if (shown(body) !== child) app.run("layout.select", { stack: "home-panel-body", child });
     };
     const jobs = host.tasks.filter((task) => task.bot === bot?.id).length;
-    const names = { about: "About", memory: "Memory", jobs: "Jobs", changes: "Changes", files: "Files" };
+    const names = { about: "About", memory: "Memory", library: "Library", jobs: "Jobs", changes: "Changes", files: "Files" };
     const count = { memory: bot?.pending_changes ?? 0, jobs };
-    return h_flex().id("bots-tabs").size_full().px(8).gap(2).items_center().bg(t.background).border_b(1).border_color(t.border).role("tab_list")
-      .children(Object.entries(names).map(([key, name]) => h_flex().id(`bots-beside-${key}`).flex_none().h(26).px(9).gap(5).items_center().rounded(7).role("tab").text_size(12)
+    return h_flex().id("bots-tabs").size_full().px(6).items_center().overflow_x_scroll().bg(t.background).border_b(1).border_color(t.border).role("tab_list")
+      .children(Object.entries(names).map(([key, name]) => h_flex().id(`bots-beside-${key}`).flex_none().h(26).px(8).gap(5).items_center().rounded(7).role("tab").text_size(12)
         .text_color(tab === key ? t.foreground : t.muted).when(tab === key, (el) => el.bg(t.selected).font_medium())
         .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => open(key))
         .child(name)

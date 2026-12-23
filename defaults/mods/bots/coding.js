@@ -43,7 +43,7 @@ export function codingLines(host, ui, t, where, line) {
   const coding = host.settings?.coding;
   if (!coding) return [];
   const { h_flex, v_flex, div, svg } = ui, { app } = host, user = app.home(), projects = coding.projects ?? [];
-  const chosen = coding.agent ? agentOf(host, coding.agent) : null, ids = { who: `bots-coding-who-${where}`, far: `bots-coding-far-${where}` };
+  const chosen = coding.agent ? agentOf(host, coding.agent) : null, ids = { who: `bots-coding-who-${where}`, far: `bots-coding-far-${where}`, skills: `bots-coding-skills-${where}` };
   const mark = (agent) => (agent.icon ? logo(ui, agent) : null);
   const who = dropdown(ui, t, host.menus, ids.who, pill(ui, t, ids.who, {
     mark: chosen ? mark(chosen) : null, icon: chosen ? null : "mods/workspace-chrome/terminal.svg", label: chosen?.name ?? "What the bot runs", more: true, tip: "Who does the coding work", onClick: (_e, cx) => flip(host.menus, ids.who, cx),
@@ -56,6 +56,10 @@ export function codingLines(host, ui, t, where, line) {
   const far = dropdown(ui, t, host.menus, ids.far, pill(ui, t, ids.far, {
     icon: "mods/workspace-chrome/circle-check.svg", label: AUTONOMY[coding.autonomy]?.[0] ?? coding.autonomy, more: true, tip: "How far it goes in your projects before it asks you", onClick: (_e, cx) => flip(host.menus, ids.far, cx),
   }), Object.entries(AUTONOMY).map(([key, [label, note]]) => ({ key, label, note: key === "ask" ? "Except where the bot itself need not" : `${note}. Only in your projects`, on: coding.autonomy === key, pick: (cx) => set(host, cx, "coding-autonomy", key) })), { width: 290 });
+  const packs = host.library.filter((pack) => pack.coding), on = coding.packs ?? [];
+  const skills = dropdown(ui, t, host.menus, ids.skills, pill(ui, t, ids.skills, {
+    icon: "mods/workspace-chrome/layers.svg", label: packs.filter((pack) => on.includes(pack.id)).map((pack) => pack.title).join(", ") || "None", more: true, tip: "What every coding job is told to work by", onClick: (_e, cx) => flip(host.menus, ids.skills, cx),
+  }), packs.map(({ id, title, about, cost }) => ({ key: id, label: title, note: [about, cost].filter(Boolean).join(" "), on: on.includes(id), pick: (cx) => set(host, cx, "coding-packs", ...(on.includes(id) ? on.filter((one) => one !== id) : [...on, id])) })), { width: 310 });
   const add = pill(ui, t, `bots-coding-add-${where}`, { icon: "mods/workspace-chrome/folder-plus.svg", label: "Add a project", tip: "A folder where the coding agent works", onClick: (_e, cx) => cx.spawn(async (cx) => {
     const path = await app.pickFolder({ prompt: "Add this project" });
     if (path && !projects.includes(path)) set(host, cx, "projects", ...projects, path);
@@ -67,6 +71,7 @@ export function codingLines(host, ui, t, where, line) {
   return [
     line("Done by", who),
     line("Asks", far),
+    ...(packs.length ? [line("Skills", skills)] : []),
     line("Projects", v_flex().flex_1().min_w(0).gap(5).items_start().children(projects.map(project)).child(add)),
   ];
 }

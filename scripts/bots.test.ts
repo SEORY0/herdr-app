@@ -8,6 +8,7 @@ import * as coding from "../defaults/mods/bots/coding.js";
 import * as diffModule from "../defaults/mods/bots/diff.js";
 import * as head from "../defaults/mods/bots/head.js";
 import * as homeModule from "../defaults/mods/bots/home.js";
+import * as library from "../defaults/mods/bots/library.js";
 import * as look from "../defaults/mods/bots/look.js";
 import * as memory from "../defaults/mods/bots/memory.js";
 import * as routines from "../defaults/mods/bots/routines.js";
@@ -18,7 +19,7 @@ import * as transcript from "../defaults/mods/bots/transcript.js";
 
 const { clock, complete, fromChannel, fromRoom, hints, items, notices, segments, squeeze, typing, unread } = transcript as any;
 const { client, places } = clientModule as any;
-const files: Record<string, any> = { about, automations, channels, client: clientModule, coding, head, home: homeModule, look, memory, routines, side, store, subagents, transcript };
+const files: Record<string, any> = { about, automations, channels, client: clientModule, coding, head, home: homeModule, library, look, memory, routines, side, store, subagents, transcript };
 const main = await readFile(new URL("../defaults/mods/bots/main.js", import.meta.url), "utf8");
 // What the view takes from the mod's other files. What the app gives it is stood in for below.
 const own = Object.fromEntries([...main.matchAll(/^import \{ (.*) \} from "\.\/(.*)\.js";$/gm)]
@@ -54,10 +55,9 @@ function find(node: any, id: string): any {
   return null;
 }
 
-function field() {
+function field(cx: any) {
   const on: Record<string, Function> = {};
   let value = "", at = 0;
-  const cx = { notify() {}, spawn() {} };
   return {
     value: () => value, focus() {}, blur() {}, set_auto_grow() {},
     set_value(next: string) { value = next; at = next.length; on.change?.({}, cx); },
@@ -83,12 +83,12 @@ type Options = {
 async function open(options: Options = {}) {
   const answers: Record<string, any> = {
     status: ok({ version: "0" }), "bot list": ok({ bots: [ada, bob], problems: [] }), "room list": ok({ rooms: [design], problems: [] }), "task list": ok({ tasks: [] }), "routine list": ok({ routines: [] }), "routine notices": ok({ notices: [] }),
-    "channel list": ok({ connections: [], waiting: [] }), history: ok({ entries: [] }), "room history": ok({ room: design, messages: [] }), activity: ok({ activity: [], more: false }), ...options.answers,
+    "channel list": ok({ connections: [], waiting: [] }), history: ok({ entries: [] }), "room history": ok({ room: design, messages: [] }), activity: ok({ activity: [], more: false }), "library list": ok({ packs: [] }), ...options.answers,
   };
   const calls: string[][] = [], effects: any[] = [], tasks: Promise<unknown>[] = [], timers: Function[] = [];
   // The one look, made of the lists, so that a test names only what it is about.
   answers.overview ??= async () => {
-    const said: any = { settings: { keep_awake: "working", keep_awake_supported: true, primary: null, coding: { autonomy: "ask", projects: [], agents: ["claude", "codex", "grok"] } }, autostart: { supported: true, enabled: false }, problems: [], waiting: [], ...options.answers?.looked };
+    const said: any = { settings: { keep_awake: "working", keep_awake_supported: true, primary: null, coding: { autonomy: "ask", projects: [], packs: [], agents: ["claude", "codex", "grok"] } }, autostart: { supported: true, enabled: false }, problems: [], waiting: [], ...options.answers?.looked };
     for (const [list, key, name] of [["bot list", "bots", "bots"], ["room list", "rooms", "rooms"], ["routine list", "routines", "routines"], ["task list", "tasks", "tasks"], ["channel list", "connections", "channels"]]) {
       const answer = typeof answers[list] === "function" ? await answers[list](list.split(" ")) : answers[list];
       if (answer.code) return answer;
@@ -110,13 +110,13 @@ async function open(options: Options = {}) {
   };
   let listens = false; // whether what was just begun waits for the next command, and so never ends
   const cx: any = {
-    notify() {},
+    notify() {}, open_url(url: string) { effects.push(["open_url", url]); },
     spawn(work: Function) { listens = false; const task = Promise.resolve(work(cx)); if (!listens) tasks.push(task); return task; },
     timer: { after: (_ms: number, f: Function) => { timers.push(f); }, every() {} },
   };
   const globals: Record<string, any> = {
     ...own, everyone: options.store ?? (store as any).lookout(), View: class {}, div: element, svg: element, image: element, h_flex: element, v_flex: element,
-    InputState: { new: field }, TextareaState: { new: field }, Input: { new: element }, Textarea: { new: element }, Popup: { new: (_id: string, trigger: any) => element().child(trigger) },
+    InputState: { new: () => field(cx) }, TextareaState: { new: () => field(cx) }, Input: { new: element }, Textarea: { new: element }, Popup: { new: (_id: string, trigger: any) => element().child(trigger) },
     TextView: { markdown: (_id: string, text: string) => element().child(text) },
     ScrollHandle: { new: () => ({ offset: () => ({ y: area.y }), viewport_size: () => ({ height: area.height }), content_size: () => ({ height: area.content }), scroll_to_item: (i: number) => effects.push(["scroll", i]) }) },
     exec, hc: async (args: string[]) => { effects.push(["hc", ...args]); return { code: 0, stdout: "$ screen\n", stderr: "" }; },
@@ -1085,7 +1085,7 @@ test("the press that closes a list of choices does not open it again", () => {
 
 test("the names over the panel lead to what is known, and to the files beside it", async () => {
   const s = await open({ props: { part: "tabs" }, layout: frame(), data: at("bot", "ada"), answers: { "bot list": ok({ bots: [{ ...ada, pending_changes: 2 }] }) } });
-  expect(textOf(find(s.draw(), "bots-tabs"))).toBe("About Memory 2 Jobs Changes Files");
+  expect(textOf(find(s.draw(), "bots-tabs"))).toBe("About Memory 2 Library Jobs Changes Files");
   await s.click("bots-beside-memory");
   expect(s.data.get("bots.tab")).toBe("memory");
   await s.click("bots-beside-changes");
@@ -1107,7 +1107,7 @@ test("a new bot gets a folder before it works on its own", async () => {
 
 const grok = { key: "grok", name: "Grok", icon: "g.svg", run: ["grok"], installed: true };
 /** Settings with a main bot and a coding agent, as the overview has them. */
-const chose = (more: object = {}) => ({ settings: { keep_awake: "off", keep_awake_supported: true, primary: "bob", coding: { agent: "grok", autonomy: "edits", projects: ["/home/me/app"], agents: ["claude", "codex", "grok"], ...more } } });
+const chose = (more: object = {}) => ({ settings: { keep_awake: "off", keep_awake_supported: true, primary: "bob", coding: { agent: "grok", autonomy: "edits", projects: ["/home/me/app"], packs: [], agents: ["claude", "codex", "grok"], ...more } } });
 const withMain = { "bot list": ok({ bots: [ada, { ...bob, primary: true }] }), looked: chose() };
 
 test("the main bot comes first, and one is asked for until there is one", async () => {
@@ -1199,7 +1199,145 @@ test("who does coding work, how far and where is chosen beside the main bot", as
   expect(find((await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada"), answers: withMain })).draw(), "bots-coding-who-about")).toBeNull();
 });
 
-test("a daemon that knows nothing of coding work has to start again", async () => {
-  const s = await open({ answers: { looked: { settings: { keep_awake: "off", keep_awake_supported: true } }, "core ensure": ok({}) } });
-  expect(s.text()).toContain("The daemon is from before the last update");
+test("a daemon that knows nothing of coding work, or of its skills, has to start again", async () => {
+  for (const more of [{}, { coding: { autonomy: "ask", projects: [], agents: [] } }]) {
+    const s = await open({ answers: { looked: { settings: { keep_awake: "off", keep_awake_supported: true, ...more } }, "core ensure": ok({}) } });
+    expect(s.text()).toContain("The daemon is from before the last update");
+  }
+});
+
+// Two packs of the app's library, one of them for coding work too.
+const everyday = { id: "everyday", title: "Everyday", about: "Day by day.", by: "Nightherd", license: "Apache-2.0", coding: false, skills: [{ name: "decide", description: "Settle a question" }, { name: "triage", description: "Sort what came in" }] };
+const pstack = {
+  id: "pstack", title: "pstack", about: "Rigorous.", by: "Lauren Tan", license: "MIT", source: "https://example.com/pstack", coding: true, cost: "Takes longer.", quiet: "principle-", start: { skill: "poteto-mode", when: "work that is not trivial" },
+  skills: ["how", "poteto-mode", "principle-fix-root-causes", "show-me-your-work"].map((name) => ({ name, description: `About ${name}`, on_request: true })),
+};
+const shelf = { "library list": ok({ packs: [everyday, pstack] }) };
+const reads = { ...ada, packs: ["everyday", "of-a-newer-app"] };
+
+test("a skill is found by what is typed after a slash, and nothing written is lost", () => {
+  const { beginWith, naming, offers, told } = library as any;
+  expect([naming("/", 1), naming("/de", 3), naming(" /de", 4), naming("/de what", 3)]).toEqual(["", "de", "de", "de"]);
+  // Past its name, in a path, or later in the message it is no skill's.
+  expect([naming("/de what", 8), naming("/usr/bin", 8), naming("see /de", 7), naming("", 0)]).toEqual([null, null, null, null]);
+  expect(beginWith("/de", "decide", 3)).toBe("/decide ");
+  expect(beginWith("/dewhat now", "decide", 3)).toBe("/decide what now");
+  expect(beginWith("what now", "decide")).toBe("/decide what now");
+  expect(beginWith("/triage what now", "decide")).toBe("/decide what now");
+  expect(beginWith("/usr/bin is full", "decide")).toBe("/decide /usr/bin is full");
+  const all = [{ name: "principle-how-to", quiet: true }, { name: "show-me" }, { name: "how" }, { name: "decide" }];
+  expect(offers(all, "").map((one: any) => one.name)).toEqual(["show-me", "how", "decide"]);
+  expect(offers(all, "HO").map((one: any) => one.name)).toEqual(["how", "show-me", "principle-how-to"]);
+  expect(told("---\nname: a\ndescription: b\n---\n\nDo it.\n\n---\nMore.\n")).toBe("Do it.\n\n---\nMore.");
+  expect(told("No head.")).toBe("No head.");
+});
+
+test("a slash at the start of a message offers what the bot can use, and a press puts it in", async () => {
+  const list = ok({ skills: [{ name: "deploy", description: "Ship it" }], packs: [{ id: "everyday", title: "Everyday", skills: everyday.skills }, { id: "pstack", title: "pstack", skills: pstack.skills }] });
+  const s = await open({ props: { bot: "ada" }, answers: { ...shelf, "skill list": list } });
+  const names = () => (find(s.draw(), "bots-slash")?.children ?? []).map((row: any) => row.id.slice("bots-slash-".length));
+  s.view.composer.set_value("what now");
+  expect(names()).toEqual([]);
+  expect(s.calls.some(([word]) => word === "skill")).toBe(false);
+  s.view.composer.set_value("/");
+  await s.settle();
+  // What the others lead to is only there for who looks for it.
+  expect(names()).toEqual(["deploy", "decide", "triage", "how", "poteto-mode", "show-me-your-work", "library"]);
+  s.view.composer.set_value("/fix");
+  expect(names()).toEqual(["principle-fix-root-causes", "library"]);
+  s.view.composer.set_value("/no-such");
+  expect(names()).toEqual([]);
+  s.view.composer.set_value("/de");
+  expect(names()).toEqual(["deploy", "decide", "poteto-mode", "library"]);
+  await s.click("bots-slash-decide");
+  expect(s.view.composer.value()).toBe("/decide ");
+  expect(names()).toEqual([]);
+  // It was asked once, and is written as if typed: it stays when another chat was looked at.
+  expect(s.calls.filter(([word]) => word === "skill")).toEqual([["skill", "list", "ada"]]);
+  expect(s.view.drafts.get("bot:ada")).toBe("/decide ");
+  // Rooms have mentions, and no skills.
+  await s.click("bots-room:design");
+  s.view.composer.set_value("/de");
+  expect(names()).toEqual([]);
+});
+
+test("a bot without skills is led to the library", async () => {
+  const s = await open({ props: { part: "page" }, layout: frame(), data: at("bot", "ada"), answers: { ...shelf, "skill list": ok({ skills: [], packs: [] }) } });
+  s.view.composer.set_value("/");
+  await s.settle();
+  expect(textOf(find(s.draw(), "bots-slash"))).toContain("It has no skills yet");
+  await s.click("bots-slash-library");
+  expect([s.data.get("bots.tab"), s.data.get("bots.panel")]).toEqual(["library", true]);
+});
+
+test("the library switches packs, shows what is in them, and begins a message with a skill", async () => {
+  const list = ok({ skills: [{ name: "triage", description: "Its own way" }], held: ["odd"], problems: [{ id: "Bad", error: "invalid skill name" }], packs: [] });
+  const answers = { ...shelf, "bot list": ok({ bots: [reads, bob] }), "skill list": list, "skill show": ok({ text: "---\nname: triage\n---\nMine." }), "library show": ok({ text: "---\nname: decide\n---\nWeigh it." }), "bot update": ok({}) };
+  const s = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada", { "bots.tab": "library" }), answers });
+  for (const text of ["Its own way", "odd is held back", "Bad can't be used: invalid skill name", "Everyday", "By Nightherd · Apache-2.0", "By Lauren Tan · MIT", "Takes longer.", "it begins with poteto-mode"]) expect(s.text()).toContain(text);
+  expect(s.text()).not.toContain("Settle a question");
+  await s.click("bots-library-by-pstack");
+  expect(s.effects.at(-1)).toEqual(["open_url", "https://example.com/pstack"]);
+  expect(find(s.draw(), "bots-library-by-everyday").click).toBeUndefined();
+  // The others stay, also one that this window does not know.
+  await s.click("bots-library-switch-pstack");
+  await s.click("bots-library-switch-everyday");
+  expect(s.calls.filter(([word, verb]) => word === "bot" && verb === "update")).toEqual([["bot", "update", "ada", "--packs=everyday,of-a-newer-app,pstack"], ["bot", "update", "ada", "--packs=of-a-newer-app"]]);
+  await s.click("bots-library-fold-everyday");
+  await s.click("bots-library-everyday-decide");
+  expect(s.calls).toContainEqual(["library", "show", "everyday", "decide"]);
+  expect(s.text()).toContain("Weigh it.");
+  expect(s.text()).not.toContain("name: decide");
+  // Its own of the same name is the one it uses.
+  await s.click("bots-library-everyday-triage");
+  expect(textOf(find(s.draw(), "bots-library-everyday-triage"))).toContain("its own is used");
+  expect(find(s.draw(), "bots-library-use-triage")).toBeNull();
+  await s.click("bots-library-own-triage");
+  expect(s.calls).toContainEqual(["skill", "show", "ada", "triage"]);
+  // One of a pack that is off can be read, but not used.
+  await s.click("bots-library-fold-pstack");
+  expect(find(s.draw(), "bots-library-pack-pstack").children.map((child: any) => child.id).filter(Boolean)).toEqual(["bots-library-fold-pstack", "bots-library-fold-pstack/more"]);
+  expect(find(s.draw(), "bots-library-pstack-principle-fix-root-causes")).toBeNull();
+  await s.click("bots-library-fold-pstack/more");
+  await s.click("bots-library-pstack-principle-fix-root-causes");
+  expect(find(s.draw(), "bots-library-use-principle-fix-root-causes")).toBeNull();
+
+  await s.click("bots-library-use-decide");
+  expect(s.data.get("bots.at")).toMatchObject({ kind: "bot", id: "ada", skill: "decide" });
+  const page = await open({ props: { part: "page" }, layout: frame(), data: s.data, answers });
+  expect(page.view.composer.value()).toBe("/decide ");
+  // What was shown last is not begun again by a window that opens later.
+  s.data.set("bots.at", { ...s.data.get("bots.at"), t: Date.now() - 60000 });
+  expect((await open({ props: { part: "page" }, layout: frame(), data: s.data, answers })).view.composer.value()).toBe("");
+  await s.click("bots-library-edit-triage");
+  expect(s.data.get("bots.tab")).toBe("memory");
+});
+
+test("in the dialog the library is one of a bot's pages, and leads back to its chat", async () => {
+  const s = await open({ props: { bot: "ada" }, answers: { ...shelf, "bot list": ok({ bots: [reads, bob] }), "skill list": ok({ skills: [], packs: [] }), "library show": ok({ text: "Weigh it." }) } });
+  s.view.composer.set_value("what now");
+  await s.click("bots-tab-library");
+  expect(s.text()).toContain("None yet. Ask it to save what went well");
+  await s.click("bots-library-fold-everyday");
+  await s.click("bots-library-everyday-decide");
+  await s.click("bots-library-use-decide");
+  expect(find(s.draw(), "bots-library-ada")).toBeNull();
+  expect(s.view.composer.value()).toBe("/decide what now");
+});
+
+test("coding work and a new bot get the packs that the person chose", async () => {
+  const s = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "bob"), answers: { ...shelf, "bot list": withMain["bot list"], looked: chose({ packs: ["pstack", "of-a-newer-app"] }), settings: ok({}) } });
+  expect(textOf(find(s.draw(), "bots-coding-skills-about"))).toBe("pstack");
+  await s.click("bots-coding-skills-about");
+  await s.click("bots-coding-skills-about-pstack");
+  expect(s.calls).toContainEqual(["settings", "set", "coding-packs", "of-a-newer-app"]);
+
+  const form = await open({ answers: { ...shelf, "bot create": ok({ bot: {} }) } });
+  await form.click("bots-new-bot");
+  form.view.newId.set_value("cy");
+  expect(form.text()).not.toContain("pstack: Takes longer.");
+  await form.click("bots-new-pack-pstack");
+  expect(form.text()).toContain("pstack: Takes longer.");
+  await form.click("bots-create");
+  expect(form.calls).toContainEqual(["bot", "create", "cy", "--harness", "claude", "--packs=everyday,pstack"]);
 });
