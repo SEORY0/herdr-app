@@ -312,6 +312,7 @@ nightherd-botd room stop design bob
 | `client.js`, `store.js` | runs `nightherd-botd --json …` with `exec` and turns failures into errors with a code; the one look all copies share |
 | `side.js`, `head.js`, `home.js`, `automations.js`, `about.js` | the parts and pages of the default layout (Phase 9) |
 | `coding.js` | who does the coding work and where, and the jobs over the composer (Phase 11) |
+| `library.js` | the skills a bot can use, its own and those of the app, and the list after a `/` (Phase 12) |
 | `memory.js`, `subagents.js`, `routines.js`, `channels.js` | a bot's pages for its memory (Phase 3), subagents (Phase 4) and routines (Phase 5), and the messengers (Phase 6) |
 | `look.js` | what the pages draw alike: the sheep, switches, lists of choices, the composer |
 | `transcript.js`, `diff.js` | what is shown for a log, and for a change; pure functions |
@@ -1012,6 +1013,70 @@ before: `claude` named only messages with a mark, so that a message from outside
 - Plain dms between bots have no limit in a row, as before.
 - As in Phase 3, the caller is known by its terminal: a program that runs as the same user and sets out to deceive could pass for the person.
 
+## Phase 12: skills that come with the app
+
+A skill says how to do one kind of job (Phase 3). Until now a bot had those that it or the person wrote. Now the app brings a library of them in packs, which the person switches on
+for a bot, and for all coding work (Phase 11). In the form for a new bot `everyday` is chosen already; everything else is off until somebody wants it.
+
+| Pack | What is in it | From |
+| --- | --- | --- |
+| `everyday` | 8 skills for what a bot does day by day: a morning brief, sorting what came in, watching for changes, handing over coding work, turning what worked into a skill or a routine | written for Nightherd |
+| `grok-build` | `goal` carries on until a second agent finds nothing left to object to, `deep-research` answers with sources that were checked | prompts that xAI published with Grok Build (Apache-2.0), shortened |
+| `pstack` | 56 skills and 2 agents for development work: playbooks, reviews that try to break a change, and the principles behind them | Lauren Tan's plugin for Cursor (MIT), its files unchanged |
+
+`crates/herdr-bot-daemon/library/README.md` names the exact sources and what was left out. xAI publishes neither the skills of Grok Bot nor those bundled with Grok Build, so nothing of these is here.
+
+- `build.rs` builds the texts into `nightherd-botd`. Before each use they are written to `.state/library/<pack>/` in the bots' home, and put right there if somebody changed them.
+- pstack was written for Cursor. What its words mean here, and which steps have no counterpart, is in the pack's `nightherd.md`, which everybody is told to read first.
+
+### What an agent is told
+
+- **A bot** gets the names and descriptions after those of its own skills (`src/context.rs`), and reads a skill or a file beside it with `read_skill`, or `skill show`. A skill of its own takes the
+  place of one of the app's with the same name. `claude` may read the library's folder without asking.
+- **Coding work** is told the same of the packs in `coding-packs`, in its job.
+- `disable-model-invocation: true` in the head of a skill is its author's word that only the person begins it, or another skill. Such skills are named and not described. All of pstack's are:
+  the pack says which one to begin with, `poteto-mode` for development work that is not trivial, and that one leads to the others.
+- A skill says how to do something, not what may be done without asking. `autonomy` holds as before, and `nightherd.md` takes back what pstack says about going ahead unasked.
+
+### Who decides
+
+- Only the person switches packs. A bot that another bot makes begins with its maker's.
+- `propose_skill` lets a bot suggest a skill of its own. It waits for the person, like every skill (Phase 3).
+- An id that this version does not know, kept from a newer one, stays in the settings and is passed over.
+
+### In the window
+
+- **Library** beside a chat, and in the dialog: the bot's own skills, and each pack with its switch, whose it is, under which license, what it costs, and the text of every skill.
+- A `/` at the start of a message to a bot offers what it can use. The message is kept as it was written; what is typed to the bot says that the person started that skill and how to read it. This is only for messages of
+  the person to one bot, not for rooms, channels or other bots, and only for a skill the bot has: `/clear` and the like go to its program.
+- **Skills** under "Coding work" of the main bot, and "Skills it can use" in the form for a new bot.
+
+### IPC and command line
+
+| Command | Op | Parameters | Answer |
+| --- | --- | --- | --- |
+| `library list` | `library.list` | | `packs`, each with its `skills`; `folder` |
+| `library show <pack> [<skill>] [--file <path>]` | `library.show` | `pack`, `name`, `file` | the `pack` and its `path`, or `text`, `files` and `note` |
+| `bot create\|update <bot> --packs <pack>,…` | `bot.create`, `bot.update` | `packs`; only the person | `bot` |
+| `settings set coding-packs <pack>... \| none` | `settings.update` | `coding_packs`; only the person | `settings` |
+| `skill list <bot>` | `skill.list` | | also `packs`, and `on_request` for a skill that waits to be asked for |
+| `skill show <bot> <skill> [--file <path>]` | `skill.show` | `file` | also of the app's skills, with a `note` to read first |
+
+```sh
+nightherd-botd library list
+nightherd-botd library show pstack poteto-mode
+nightherd-botd bot update ada --packs everyday,pstack
+nightherd-botd settings set coding-packs pstack
+```
+
+### Limits
+
+- The packs were not tried with the real `claude`, `codex` or `grok`; that each is told of them and can read them was.
+- A bot that is running has the new list with its next message, but `claude` may read the library unasked only from its next start on.
+- What a newer version no longer has stays in `.state/library`.
+- A skill of the bot's own that is held back (Phase 3) still hides the app's of the same name.
+- The list after a `/` is chosen from with the mouse, or by typing the name to its end.
+
 ## Roadmap
 
 | Phase | Goal |
@@ -1027,6 +1092,7 @@ before: `claude` named only messages with a mark, so that a message from outside
 | **8** | Working while nobody looks: levels of autonomy, starting at login, staying awake, and one look at what was done and what waits. |
 | **9** | Terminals and bots in one window: Home, Automations, bots in the sidebar, and a panel beside each chat. |
 | **11** | A main bot that knows the others and asks them, and coding work for the agent the person chose. |
+| **12** | Skills that come with the app, in packs that the person switches on for bots and for coding work: everyday ones, pstack, and two after Grok Build. |
 
 `nightherd-botd` is a program of its own that has to be installed. The window starts it when there are bots (Phase 9), the system does
 at login if the person says so (Phase 8), and `nightherd-botd core ensure` does at any time.
