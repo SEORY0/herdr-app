@@ -76,20 +76,3 @@ export function jobFolders(host, bot) {
   const open = host.app.spaces().filter((space) => !space.machine && space.folder).map((space) => space.folder);
   return [...new Set([...(host.settings?.coding?.projects ?? []), ...(bot?.working_directory ? [bot.working_directory] : []), ...open])];
 }
-
-/** The jobs of a bot that are under way, over the place where it is written to. */
-export function jobStrip(host, ui, t, bot, color, words) {
-  const { div, h_flex, v_flex, svg } = ui, jobs = host.tasks.filter((task) => task.bot === bot.id);
-  if (!jobs.length) return [];
-  const row = (task) => {
-    const agent = agentOf(host, task.harness), terminal = task.terminal ?? host.taskTerminal(task.id)?.address, waits = task.state === "blocked";
-    return h_flex().id(`bots-job-${task.id}`).flex_none().h(38).px(12).gap(9).items_center().rounded(11).bg(t.surface).border_1().border_color(waits ? t.blocked : t.border)
-      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => host.see(bot.id, "jobs", cx))
-      .child(agent.icon ? logo(ui, agent).text_color(t.muted) : svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(task.title))
-      .child(host.dot(t, color(task.state)))
-      .child(div().flex_none().text_size(11.5).text_color(waits ? t.blocked : t.dim).child(`${worker(host, task)} · ${words[task.state] ?? task.state}`))
-      .when(Boolean(terminal), (el) => el.child(host.button(t, `bots-job-open-${task.id}`, waits ? "Respond" : "Watch", (_e, cx) => { cx.stop_propagation(); host.openTerminal(terminal); }, { primary: waits })));
-  };
-  return [v_flex().id("bots-jobs").flex_none().max_h(170).overflow_y_scroll().items_center().px(12).pb(4).gap(5).children(jobs.map((task) => row(task).w_full().max_w(780)))];
-}

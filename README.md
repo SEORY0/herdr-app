@@ -12,6 +12,18 @@ Nightherd installs beside Herdr, with its own settings in `~/.config/nightherd`.
 
 The files under `distribution/`, `scripts/package`, the Windows installer and the release workflow are still upstream's and have not been adapted.
 
+## Talk to bots, watch them work
+
+The window has two views, and one button at the lower left leads from each to the other:
+
+- **Bots** is for talking: a list of your bots and rooms, the chat you chose, and beside it what that bot does by itself, what it remembers and what it changed.
+- **herdr** is for the terminals: your spaces, tabs and agents, with what your bots are working on listed first.
+
+Give a bot a job in its chat and press the button: you see the terminal where that job goes on, and can answer there when it asks something. Press it again to come back to the chat.
+When the job is done and its terminal closes, its report is in both places.
+
+Bots need `nightherd-botd`, which keeps them working while the window is closed. Install it with `cargo install --locked --path crates/herdr-bot-daemon`; see [how bots work](docs/bot-architecture.md).
+
 ## Find your work
 
 A **space** holds work on one machine, usually in one repo. Each space has **tabs**. Split a tab into **panes** to put terminals or mod panels beside each other.

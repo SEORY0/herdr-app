@@ -36,11 +36,15 @@ const HANDLE: f32 = 6.0;
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
 
-fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, zoom: f32) -> f32 {
-    if !macos || axis != Axis::Row || n.titlebar != Some(crate::layout::Titlebar::Layout) {
+fn traffic_light_divider_inset(root: &Node, n: &Node, axis: Axis, index: usize, macos: bool, zoom: f32) -> f32 {
+    if !macos || axis != Axis::Row || root.titlebar != Some(crate::layout::Titlebar::Layout) {
         return 0.0;
     }
-    let Some([x, _]) = n.traffic_lights else { return 0.0 };
+    let Some([x, _]) = root.traffic_lights else { return 0.0 };
+    // A row that begins elsewhere, or in a tab, never reaches under them.
+    if !root.corner().any(|one| std::ptr::eq(one, n)) {
+        return 0.0;
+    }
     let shown: Vec<_> = n.children().iter().filter(|child| !child.hidden).collect();
     let mut edge = n.padding.map_or(0.0, |padding| padding.axes().1)
         + index as f32 * (n.gap.unwrap_or(0.0) + n.divider.as_ref().map_or(0.0, |line| line.width));
@@ -1699,12 +1703,15 @@ impl AppWindow {
     }
 
     /// The agent an agent block shows: the chosen one while it lives, else the
-    /// focused pane if it's an agent, else the first agent.
+    /// focused pane if it's an agent, else the first agent. A `"chosen"` block
+    /// shows no other in its place: keys meant for one must not reach the next.
     fn shown_agent(&self) -> Option<String> {
+        let chosen = self.agent.clone().filter(|a| self.live.contains_key(a));
+        if self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Agent { agent }) if agent == "chosen")) {
+            return chosen;
+        }
         let focused = self.model.focused_pane().and_then(|p| self.model.address_of(&p));
-        self.agent
-            .clone()
-            .filter(|a| self.live.contains_key(a))
+        chosen
             .or_else(|| focused.filter(|a| self.model.status(a).is_some()))
             .or_else(|| self.agent_order().into_iter().next())
     }
@@ -5443,11 +5450,12 @@ impl AppWindow {
                 None => div().into_any_element(),
             },
             Content::Mod { .. } => self.render_slot(&n.id, cx),
-            Content::Agent { .. } => match self.shown_agent() {
+            Content::Agent { agent } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
                     Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),
                     None => div().into_any_element(),
                 },
+                None if agent == "chosen" => div().into_any_element(),
                 None => div()
                     .size_full()
                     .flex()
@@ -5586,7 +5594,7 @@ impl AppWindow {
         let mut sep = div().flex_none().relative().flex().items_center().justify_center();
         sep = if row { sep.w(px(width)).h_full() } else { sep.h(px(width)).w_full() };
         if let Some((w, color)) = line {
-            let top = traffic_light_divider_inset(n, axis, index, cfg!(target_os = "macos"), zoom) * zoom;
+            let top = traffic_light_divider_inset(self.shown_chrome(), n, axis, index, cfg!(target_os = "macos"), zoom) * zoom;
             if top > 0.0
                 && let Some(Paint::Color(background)) = n.children().iter().filter(|child| !child.hidden).nth(index).and_then(|child| child.background.as_ref())
             {
@@ -7206,19 +7214,27 @@ mod tests {
         let mut layout: crate::layout::Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         let context = cx.add_empty_window();
         for (macos, titlebar, width, zoom, expected) in [
-            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 46.0),
+            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 52.0),
+            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 52.0),
             (true, crate::layout::Titlebar::Layout, 60.0, 1.5, 0.0),
-            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 46.0),
+            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 52.0),
+            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 52.0),
             (true, crate::layout::Titlebar::Layout, 268.0, 1.0, 0.0),
             (false, crate::layout::Titlebar::Layout, 44.0, 1.0, 0.0),
             (true, crate::layout::Titlebar::System, 44.0, 1.0, 0.0),
         ] {
             layout.titlebar = Some(titlebar);
-            layout.children_mut().unwrap()[0].size = Some(crate::layout::Size::Px { px: width });
-            let top = super::traffic_light_divider_inset(&layout, crate::layout::Axis::Row, 0, macos, zoom);
-            assert_eq!(top, expected);
+            let mut top = 0.0;
+            for (view, sidebar) in [("home", "bots-sidebar"), ("work", "sidebar")] {
+                layout.select("center", view);
+                layout.find_mut(sidebar).unwrap().size = Some(crate::layout::Size::Px { px: width });
+                top = super::traffic_light_divider_inset(&layout, layout.find(view).unwrap(), crate::layout::Axis::Row, 0, macos, zoom);
+                assert_eq!(top, expected, "{view}");
+            }
+            // The view that is not shown, and a row that begins elsewhere.
+            for other in ["home", "sheet"] {
+                assert_eq!(super::traffic_light_divider_inset(&layout, layout.find(other).unwrap(), crate::layout::Axis::Row, 0, macos, zoom), 0.0);
+            }
             let bounds = Rc::new(Cell::new(gpui::Bounds::default()));
             let observed = bounds.clone();
             context.draw(point(px(0.0), px(0.0)), size(px(1.0), px(100.0)), move |_, _| {
@@ -7232,7 +7248,7 @@ mod tests {
             assert_eq!(bounds.get().size.height, px(100.0 - expected));
         }
         layout.traffic_lights = None;
-        assert_eq!(super::traffic_light_divider_inset(&layout, crate::layout::Axis::Row, 0, true, 1.0), 0.0);
+        assert_eq!(super::traffic_light_divider_inset(&layout, layout.find("work").unwrap(), crate::layout::Axis::Row, 0, true, 1.0), 0.0);
     }
 
     #[gpui::test]
@@ -9538,6 +9554,42 @@ export default class Probe extends View {
             let focused = crate::mods::shared("probe.focused").unwrap();
             assert_eq!(focused["selection"]["end"], json!({"row": 0, "col": col}), "{slot}: {focused}");
         }
+    }
+
+    #[test]
+    fn a_block_for_the_chosen_agent_never_shows_another() {
+        in_own_process("chosen_agent_block");
+    }
+
+    #[gpui::test]
+    fn chosen_agent_block(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("chosen_agent_block") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "row", "children": [
+                {"id": "main", "type": "block", "content": {"tab": "active"}},
+                {"id": "agent", "type": "block", "content": {"agent": "chosen"}}
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            for address in ["t1", "t2"] {
+                this.live.insert(address.into(), json!({"address": address}));
+                this.model.set_word(address, Some("working".into()), Some("claude".into()), false);
+            }
+            this.sync(window, cx);
+            assert_eq!(this.shown_agent(), None, "nothing is chosen yet, though the focused pane runs an agent");
+            let result = this.run_as("agent.focus", json!({"terminal": "t2"}), false, window, cx);
+            assert!(result.get("error").is_none(), "{result}");
+            this.sync(window, cx);
+            assert_eq!(this.shown_agent().as_deref(), Some("t2"));
+            assert_eq!(this.agent_view("agent", "t2").map(|t| t.address.as_str()), Some("t2"));
+            this.live.remove("t2");
+            this.sync(window, cx);
+            assert_eq!(this.shown_agent(), None, "another agent must not take its place, nor its keys");
+        }));
     }
 
     #[test]

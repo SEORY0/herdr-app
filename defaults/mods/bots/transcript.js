@@ -114,7 +114,7 @@ export function items(entries) {
       // The message itself is on an older page.
       if (!message.text) continue;
       const room = fromRoom(message), task = outgoing ? null : fromTask(message) ?? fromAnswer(message) ?? fromRoutine(message) ?? fromChannel(message);
-      item = { id, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, coding: Boolean(task?.coding), at, outgoing, steps: [] };
+      item = { id, key: message.client_id ?? null, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, coding: Boolean(task?.coding), at, outgoing, steps: [] };
       all.set(id, item);
     }
     item.state = message.state;
@@ -172,6 +172,27 @@ export function clock(at, now = new Date()) {
   const two = (n) => String(n).padStart(2, "0");
   const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
   return d.toDateString() === now.toDateString() ? time : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${time}`;
+}
+
+const HOUR = 3600000;
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** When a stretch of talk began, as a chat says it: the last days by their names. */
+export function moment(at, now = new Date()) {
+  const d = new Date(at), time = clock(at, d);
+  if (!time) return "";
+  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(), days = Math.round((midnight(now) - midnight(d)) / (24 * HOUR));
+  return days === 0 ? `Today ${time}` : days === 1 ? `Yesterday ${time}` : days > 1 && days < 7 ? `${DAYS[d.getDay()]} ${time}` : clock(at, now);
+}
+
+/** Which messages hang together: `up` and `down` where the same one went on
+ *  soon before and after, and `label` where the time is said, before the first
+ *  and after a pause. `who` is null for what neither of them said. */
+export function runs(list) {
+  const time = (one) => Date.parse(one?.at ?? "");
+  const apart = list.map((one, i) => i === 0 || time(one) - time(list[i - 1]) > HOUR || new Date(time(one)).toDateString() !== new Date(time(list[i - 1])).toDateString());
+  const joins = (i) => i > 0 && i < list.length && !apart[i] && list[i].who != null && list[i].who === list[i - 1].who && time(list[i]) - time(list[i - 1]) < HOUR / 12;
+  return list.map((one, i) => ({ up: joins(i), down: joins(i + 1), label: apart[i] && Number.isFinite(time(one)) }));
 }
 
 /** A terminal's screen for a narrower place: its rules shortened, its empty stretches closed. */

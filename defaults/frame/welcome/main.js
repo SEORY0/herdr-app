@@ -82,6 +82,14 @@ function find(node, id) {
   return null;
 }
 
+/** Brings a part of the layout forward in every stack that shows something else there. */
+function front(node, id) {
+  const child = node.children?.find((c) => find(c, id));
+  if (!child) return;
+  if (node.type === "stack" && node.active !== child.id) run("layout.select", { stack: node.id, child: child.id });
+  front(child, id);
+}
+
 export default class Welcome extends View {
   init(_props, cx) {
     this.page = 1;
@@ -167,8 +175,9 @@ export default class Welcome extends View {
     if (on) {
       if (find(L, "panel-body")?.active === id || next.length === 0) run("layout.hide", { id: "panel" });
     } else {
-      run("layout.select", { stack: "panel-body", child: id });
       run("layout.show", { id: "panel" });
+      // The terminals too, which it is beside: the window opens with the bots.
+      front(L, id);
     }
   }
 
@@ -331,6 +340,8 @@ export default class Welcome extends View {
     return v_flex()
       .gap(18)
       .child(this.title(t, "Nightherd runs your terminals in the background", "The terminals and agents you open here don't live in this window. They run in herdr-core, a small background program on your computer. Close Nightherd, update it, or let it crash, and your agents keep working. Open it again and everything is where you left it, as long as the computer is on."))
+      .when(Boolean(find(layout(), "center")?.children?.some((c) => c.id === "home")), (el) => el
+        .child(this.feature(t, "terminal", "Talk to your bots, watch them work", "Nightherd opens with your bots. The button at the lower left leads to the terminals, where you see what a bot is doing, and back again.")))
       .child(this.feature(t, "bot", "Agents tell you when they need you", "A ring while one works, \u201cNeeds you\u201d when it asks something, a sound when it finishes."))
       .child(this.feature(t, "messages", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
       .child(this.feature(t, "layers", "Your other machines, in the same window", "A server or a Mac mini runs its own herdr-core, so its agents keep going even while this laptop sleeps."))
@@ -391,7 +402,7 @@ export default class Welcome extends View {
               .child(herd ? "Set up your herd or add a machine" : "Add a machine"),
           ),
       )
-      .child(this.para(t, "Not now? Add machine is in the machine menu at the bottom of the sidebar."));
+      .child(this.para(t, "Not now? Add machine is in the machine menu at the bottom of the sidebar, beside your terminals."));
   }
 
   panelCard(t, p) {

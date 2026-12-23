@@ -2,6 +2,7 @@
 // go out to them. `host` is the Bots view, `ui` is what gpui gives, as for the
 // memory page. Tokens are never typed here: the command line takes them.
 
+import { WIDE, edge, entry, label, line, plate, under } from "./look.js";
 import { clock } from "./transcript.js";
 
 const LINES = { connected: "done", connecting: "working", error: "blocked", offline: "idle" };
@@ -21,12 +22,12 @@ export function outgoing(host, ui, t, out) {
     try { await host.botd(["channel", what, out.id]); } finally { await host.overview(); }
   });
   const says = out.error ?? out.reason;
-  return v_flex().id(`bots-out-${out.id}`).flex_none().rounded(9).bg(t.raised).border_1().border_color(out.state === "waiting" ? t.accent : t.blocked)
-    .child(v_flex().px(12).pt(10).pb(8).gap(3)
-      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(`${out.bot ? `@${out.bot}` : "You"} to ${out.link} · ${WHY[out.state] ?? out.state}`))
+  return plate(ui, t).id(`bots-out-${out.id}`).p(13).gap(9).when(out.state !== "waiting", (el) => el.border_color(t.blocked))
+    .child(v_flex().gap(2)
+      .child(div().text_size(13).font_medium().text_color(t.foreground).child(`${out.bot ? `@${out.bot}` : "You"} to ${out.link} · ${WHY[out.state] ?? out.state}`))
       .when(Boolean(says), (el) => el.child(div().text_size(12).text_color(t.muted).child(says))))
-    .child(host.lines(t, out.text))
-    .child(h_flex().px(12).pb(10).gap(8)
+    .child(host.lines(t, out.text).rounded(9).border_t(0).bg(t.hover))
+    .child(h_flex().gap(8)
       .child(host.button(t, `bots-out-send-${out.id}`, out.state === "waiting" ? "Send" : "Send again", settle("approve"), { primary: true, off: busy }))
       .child(host.button(t, `bots-out-drop-${out.id}`, "Don't send", settle("reject"), { off: busy })));
 }
@@ -90,14 +91,12 @@ export class ChannelsPage {
   }
 
   linkRow(t, link) {
-    const { div, h_flex, v_flex } = this.ui;
     const place = link.thread ? `${link.channel}, thread ${link.thread}` : link.channel;
     const traits = [`only from ${link.allow.join(", ")}`, link.mention_only && "when the app is mentioned", link.notices && "routines report here", `${link.per_hour} an hour at most`];
-    return h_flex().id(`bots-link-${link.name}`).flex_none().px(12).py(8).gap(8).items_center().border_t(1).border_color(t.border)
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().truncate().text_size(12.5).text_color(t.foreground).child(`${link.name} → ${readerOf(link)}`))
-        .child(div().text_size(11.5).text_color(t.dim).child([place === link.name ? "" : place, ...traits].filter(Boolean).join(" · "))))
-      .child(this.careful(t, `unlink-${link.name}`, "Unlink", ["channel", "unlink", link.name]));
+    return entry(this.ui, t, `bots-link-${link.name}`, {
+      icon: "mods/bots/chat.svg", title: `${link.name} → ${readerOf(link)}`, note: [place === link.name ? "" : place, ...traits].filter(Boolean).join(" · "),
+      end: [this.careful(t, `unlink-${link.name}`, "Unlink", ["channel", "unlink", link.name])],
+    });
   }
 
   /** Who wrote and was not let in: ids only, what they wrote is nowhere. */
@@ -105,64 +104,59 @@ export class ChannelsPage {
     const { div, h_flex } = this.ui, { host } = this, { from, channel, why, at } = turned;
     const link = connection.links.find((l) => l.name === turned.link);
     const unknown = !link, stranger = link && !link.allow.includes(from), busy = host.doing.has("channel:allow");
-    return h_flex().id(`bots-turned-${connection.id}-${i}`).gap(8).items_center()
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(`${from} in ${link?.name ?? channel}: ${why} · ${clock(at)}`))
+    return h_flex().id(`bots-turned-${connection.id}-${i}`).min_h(28).gap(8).items_center()
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(`${from} in ${link?.name ?? channel}: ${why} · ${clock(at)}`))
       .when(unknown, (el) => el.child(host.chip(t, `bots-turned-link-${connection.id}-${i}`, "Link it…", (_e, cx) => this.open(connection.id, { channel, from }, cx))))
       .when(Boolean(stranger), (el) => el.child(host.chip(t, `bots-turned-allow-${connection.id}-${i}`, busy ? "Allowing…" : "Allow",
         (_e, cx) => this.act(cx, "channel:allow", ["channel", "allow", link.name, [...link.allow, from].join(",")]))));
   }
 
   linkForm(t) {
-    const { div, h_flex, v_flex, Input } = this.ui, { host, form } = this;
-    const label = (text) => div().pt(4).text_size(11.5).text_color(t.dim).child(text);
-    const field = (state) => Input.new(state).h(32).px(9).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground);
+    const { h_flex, v_flex, Input } = this.ui, { host, form } = this;
+    const row = (name, ...values) => line(this.ui, t, name, ...values), says = (text) => under(this.ui, t, text);
+    const field = (state) => Input.new(state).w_full().h(28).text_size(13).text_color(t.foreground);
     const reader = (kind, id, text) => host.chip(t, `bots-reader-${kind}-${id}`, text, (_e, cx) => { form.reader = { kind, id }; cx.notify(); }, form.reader?.kind === kind && form.reader.id === id);
     const choose = (key, text) => host.chip(t, `bots-link-${key}`, text, (_e, cx) => { form[key] = !form[key]; cx.notify(); }, form[key]);
     const linking = host.doing.has("channel:link");
-    return v_flex().id("bots-link-form").flex_none().p(12).gap(6).border_t(1).border_color(t.border)
-      .child(label("Channel id (in Slack: the channel's name, then at the bottom of About)"))
-      .child(field(this.channel))
-      .child(label("Who reads it"))
-      .child(h_flex().gap(5).flex_wrap().children([...host.bots.map((bot) => reader("bot", bot.id, `@${bot.id}`)), ...host.rooms.map((room) => reader("room", room.id, `room ${room.id}`))]))
-      .child(label("Who may write to it: member ids (in Slack: a profile, then Copy member ID)"))
-      .child(field(this.allow))
-      .child(label("Name"))
-      .child(field(this.name))
-      .child(h_flex().pt(4).gap(6).flex_wrap().child(choose("mentions", "Only when the app is mentioned"))
-        .when(form.reader?.kind !== "room", (el) => el.child(choose("notices", "Its routines report here"))))
-      .child(div().text_size(11.5).text_color(t.dim).child("Answers go back to that thread by themselves, where everybody in the channel reads them."))
-      .child(h_flex().pt(4).gap(8)
-        .child(host.button(t, "bots-link-create", linking ? "Linking…" : "Link", (_e, cx) => this.link(cx), { primary: true, off: linking || !this.ready() }))
-        .child(host.button(t, "bots-link-cancel", "Cancel", (_e, cx) => { this.form = null; cx.notify(); })));
+    return v_flex().id("bots-link-form").flex_none().border_t(1).border_color(edge(t))
+      .child(row("Channel", field(this.channel)))
+      .child(says("Its id. In Slack: the channel's name, then at the bottom of About."))
+      .child(row("Who reads", ...host.bots.map((bot) => reader("bot", bot.id, `@${bot.id}`)), ...host.rooms.map((room) => reader("room", room.id, `room ${room.id}`))))
+      .child(row("Who writes", field(this.allow)))
+      .child(says("Member ids. In Slack: a profile, then Copy member ID."))
+      .child(row("Name", field(this.name)))
+      .child(row("Only", choose("mentions", "When the app is mentioned"), ...(form.reader?.kind !== "room" ? [choose("notices", "Its routines report here")] : [])))
+      .child(says("Answers go back to that thread by themselves, where everybody in the channel reads them."))
+      .child(h_flex().px(14).pb(13).gap(8).justify_end()
+        .child(host.button(t, "bots-link-cancel", "Cancel", (_e, cx) => { this.form = null; cx.notify(); }))
+        .child(host.button(t, "bots-link-create", linking ? "Linking…" : "Link", (_e, cx) => this.link(cx), { primary: true, off: linking || !this.ready() })));
   }
 
   connection(t, connection) {
-    const { div, h_flex, v_flex } = this.ui, { host } = this, { id, links = [], error } = connection, turned = connection.turned_away ?? [];
-    return v_flex().id(`bots-connection-${id}`).flex_none().rounded(8).border_1().border_color(connection.state === "error" ? t.blocked : t.border).bg(t.background)
-      .child(h_flex().px(12).py(8).gap(8).items_center()
-        .child(host.dot(t, lineColor(connection)))
-        .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(`${id === connection.messenger ? "" : `${id} · `}${connection.messenger} · ${lineWord(connection)}`))
-        .child(host.button(t, `bots-link-new-${id}`, "Link a channel", (_e, cx) => this.open(id, {}, cx)))
-        .child(this.careful(t, `disconnect-${id}`, "Disconnect", ["channel", "disconnect", id])))
-      .when(Boolean(error), (el) => el.child(div().px(12).pb(8).text_size(12).text_color(connection.state === "error" ? t.blocked : t.dim).child(error)))
+    const { div, h_flex, v_flex } = this.ui, { host } = this, { id, links = [], error } = connection, turned = connection.turned_away ?? [], bad = connection.state === "error";
+    return plate(this.ui, t).id(`bots-connection-${id}`).when(bad, (el) => el.border_color(t.blocked))
+      .child(entry(this.ui, t, `bots-connection-head-${id}`, {
+        mark: h_flex().w(15).flex_none().justify_center().child(host.dot(t, lineColor(connection))), title: `${id === connection.messenger ? "" : `${id} · `}${connection.messenger}`, note: error ? `${lineWord(connection)} · ${error}` : lineWord(connection), noteColor: bad ? t.blocked : t.muted,
+        end: [host.button(t, `bots-link-new-${id}`, "Link a channel", (_e, cx) => this.open(id, {}, cx)), this.careful(t, `disconnect-${id}`, "Disconnect", ["channel", "disconnect", id])],
+      }))
       .children(links.map((link) => this.linkRow(t, link)))
-      .when(!links.length && this.form?.on !== id, (el) => el.child(div().px(12).pb(10).text_size(12).text_color(t.dim).child("No channel is linked yet, so nobody can write to a bot.")))
+      .when(!links.length && this.form?.on !== id, (el) => el.child(under(this.ui, t, "No channel is linked yet, so nobody can write to a bot.", false, 38)))
       .when(this.form?.on === id, (el) => el.child(this.linkForm(t)))
-      .when(turned.length > 0, (el) => el.child(v_flex().px(12).py(8).gap(5).border_t(1).border_color(t.border)
-        .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Not let in")).children(turned.map((one, i) => this.turnedRow(t, connection, one, i)))));
+      .when(turned.length > 0, (el) => el.child(v_flex().px(14).py(11).gap(5).border_t(1).border_color(edge(t))
+        .child(div().text_size(12).text_color(t.muted).child("Not let in")).children(turned.map((one, i) => this.turnedRow(t, connection, one, i)))));
   }
 
   view(t) {
-    const { div, v_flex } = this.ui, { host } = this, { connections, waiting } = host.channels;
-    const quiet = (text) => div().text_size(12).text_color(t.dim).child(text);
-    const title = (text) => div().pt(4).text_size(11.5).font_medium().text_color(t.dim).child(text);
-    return v_flex().id("bots-channels").flex_1().min_h(0).overflow_y_scroll().p(14).gap(8)
-      .child(quiet("People you allow can write to a bot or a room from a messenger. Bots treat what they write as a guest's words, not as yours."))
-      .when(waiting.length > 0, (el) => el.child(title("Goes out only if you say so")).children(waiting.map((out) => outgoing(host, this.ui, t, out))))
-      .children(connections.map((one) => this.connection(t, one)))
-      .child(title(connections.length ? "Another workspace, or new tokens" : "Connect Slack"))
-      .child(quiet("Make a Slack app with Socket Mode, as docs/bot-architecture.md says, then run this in a terminal. It asks for the app's two tokens there."))
-      .child(v_flex().flex_none().rounded(8).border_1().border_color(t.border).bg(t.background)
-        .child(host.lines(t, connections.length ? `${SETUP} <a name for it>` : SETUP)));
+    const { v_flex } = this.ui, { host } = this, { connections, waiting } = host.channels;
+    const quiet = (text) => this.ui.div().px(11).text_size(12).line_height("18px").text_color(t.muted).child(text);
+    const section = (title, ...children) => v_flex().flex_none().w_full().gap(8).child(label(this.ui, t, title)).children(children);
+    return v_flex().id("bots-channels").flex_1().min_h(0).overflow_y_scroll().items_center().px(24).pb(40)
+      .child(v_flex().flex_none().w_full().max_w(WIDE).gap(26).pt(18)
+        .when(waiting.length > 0, (el) => el.child(section("Goes out only if you say so", ...waiting.map((out) => outgoing(host, this.ui, t, out)))))
+        .when(connections.length > 0, (el) => el.child(section("Connections", ...connections.map((one) => this.connection(t, one)))))
+        .child(section(connections.length ? "Another workspace, or new tokens" : "Connect Slack",
+          plate(this.ui, t).child(host.lines(t, connections.length ? `${SETUP} <a name for it>` : SETUP).px(14).py(12).border_t(0).text_size(12.5).text_color(t.foreground)),
+          quiet("Make a Slack app with Socket Mode, as docs/bot-architecture.md says, then run this in a terminal. It asks for the app's two tokens there."),
+          quiet("People you allow can then write to a bot or a room from there. Bots treat what they write as a guest's words, not as yours."))));
   }
 }
