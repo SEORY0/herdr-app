@@ -75,8 +75,8 @@ function field() {
 
 const ok = (body: object) => ({ code: 0, stdout: JSON.stringify({ ok: true, ...body }), stderr: "" });
 const no = (code: string, error: string) => ({ code: 1, stdout: JSON.stringify({ ok: false, code, error }), stderr: "" });
-const ada = { id: "ada", name: "Ada", harness: "claude", model: "opus", message_count: 2, queue: { queued: 1, delivering: 0 } };
-const bob = { id: "bob", name: "Bob", harness: "codex", message_count: 0, queue: { queued: 0, delivering: 0 } };
+const ada = { id: "ada", name: "Ada", harness: "claude", model: "opus", message_count: 2, queue: { queued: 1, delivering: 0 }, open_choices: 0 };
+const bob = { id: "bob", name: "Bob", harness: "codex", message_count: 0, queue: { queued: 0, delivering: 0 }, open_choices: 0 };
 const design = { id: "design", name: "Design", members: ["ada", "bob"], default_host: "ada", max_hops: 3, max_replies_per_turn: 5, message_count: 1 };
 const colors = { background: "#131315", canvas: "#0e0e10", surface: "#1b1b1e", foreground: "#ededef", muted: "#9b9ba3", dim: "#6d6d76" };
 
@@ -1520,6 +1520,120 @@ test("what bots ask each other reads as questions and answers", async () => {
   expect(["out-m1", "in-m2", "in-m3"].map((id) => s.text(`bots-msg-${id}`))).toEqual(["Asked Bob Green?", "Bob answered Green? All **green**. Queued", "Bob asks Who is on call? Queued"]);
 });
 
+// A question with options as the daemon records it, and what the person did about it.
+const named = [{ label: "Noa" }, { label: "Assistant", description: "Says what it is" }, { label: "Night watch" }], CALL = "What should I be called?";
+const asks = (id: string, more: object = {}, at = "2026-12-22T04:59:00.000Z") =>
+  ({ event: "replied", at, message: { message_id: id, bot: "user", from: "ada", kind: "choice", state: "delivered", text: CALL, choice: { options: named, ...more } } });
+const picks = (id: string, places: number[], at = "2026-12-22T05:00:00.000Z") =>
+  ({ event: "queued", at, message: { message_id: `a-${id}`, client_id: id, bot: "ada", from: "user", kind: "choice", state: "queued", text: places.map((n) => named[n].label).join(", ") || "Skipped", choice: { options: named, question: CALL, ...(places.length ? { picked: places } : {}) } } });
+const words = (event: string, id: string, text: string, kind = "message", at = "2026-12-22T05:01:00.000Z") =>
+  ({ event, at, message: { message_id: id, bot: event === "replied" ? "user" : "ada", from: event === "replied" ? "ada" : "user", kind, state: event === "replied" ? "delivered" : event, text } });
+const waitsFor = (id: string, at = "2026-12-22T04:59:00.000Z") => ({ kind: "choice", id, bot: "ada", title: "", text: CALL, at });
+
+test("a question with options and what was picked of them are one item", () => {
+  const there = { event: "delivered", at: "2026-12-22T05:00:02.000Z", message: { message_id: "a-q1", client_id: "q1", bot: "ada", from: "user", kind: "choice", state: "delivered" } };
+  const all = items([asks("q1"), picks("q1", [2]), there]), [one] = all;
+  expect(all).toHaveLength(1);
+  expect([one.id, one.text, one.choice.picked, one.state, one.steps.map((s: any) => s.event)]).toEqual(["out-q1", CALL, [2], "delivered", ["asked", "picked", "delivered"]]);
+  // The question is on an older page: the answer says all of it.
+  const [alone] = items([picks("q1", [2]), there]);
+  expect([alone.id, alone.from, alone.text, alone.choice.options, alone.choice.picked, alone.state]).toEqual(["out-q1", "ada", CALL, named, [2], "delivered"]);
+  expect(items([asks("q1"), picks("q1", [])])[0].choice.picked).toEqual([]);
+  // What the person writes answers all that was asked before it, and what a routine or the bot says answers nothing.
+  const talk = items([asks("q1"), asks("q2"), words("queued", "m1", "[herdr routine]", "routine"), words("replied", "m2", "Done", "reply"), asks("q3"), picks("q3", [0]), words("queued", "m3", "Neither"), asks("q4")]);
+  expect(talk.filter((i: any) => i.choice).map((i: any) => [i.choice.id, i.choice.over, transcript.waits(i)])).toEqual([["q1", true, false], ["q2", true, false], ["q3", false, false], ["q4", false, true]]);
+});
+
+test("a question is a card with a letter for each option, and what was picked stays in it", async () => {
+  let entries: any[] = [words("queued", "m0", "Hello"), asks("q1")], daemon: Function = () => {};
+  const s = await open({ props: { bot: "ada" }, answers: { history: () => ok({ entries }), "choice answer": () => new Promise((done) => { daemon = done; }) } });
+  expect(s.text("bots-choice-q1")).toBe(`${CALL} A Noa B Assistant Says what it is C Night watch Skip`);
+  expect(s.text()).toContain("Or answer in your own words");
+  find(s.draw(), "bots-msg-out-q1").point(true, s.cx);
+  await s.click("bots-copy-out-q1");
+  expect(s.effects.at(-1)).toEqual(["copy", `${CALL}\n\nA. Noa\nB. Assistant\nC. Night watch`]);
+
+  await s.click("bots-option-q1-C");
+  expect(s.calls.at(-1)).toEqual(["choice", "answer", "q1", "C", "--bot", "ada"]);
+  // It shows before the daemon took it, and is given once.
+  expect(s.text("bots-choice-q1")).toBe(`${CALL} C Night watch`);
+  expect(s.text("bots-msg-out-q1")).toContain("Your answer: Sending…");
+  expect(find(s.draw(), "bots-option-q1-C").click).toBeUndefined();
+  entries = [...entries, picks("q1", [2])];
+  daemon(ok({ duplicate: false }));
+  await s.settle();
+  expect(s.text("bots-choice-q1")).toBe(`${CALL} C Night watch`);
+  expect(s.text("bots-msg-out-q1")).toContain("Your answer: Queued");
+  expect(s.text()).toContain("Write to Ada");
+});
+
+test("a question can be passed over, answered in own words, and have several answers", async () => {
+  const s = await open({ props: { bot: "ada" }, answers: { "choice answer": ok({}), "choice skip": ok({}), history: ok({ entries: [
+    asks("q0"), words("queued", "m1", "Call yourself what you like"), asks("q1"), picks("q1", []), asks("q2", { several: true }), { ...asks("q3"), message: { ...asks("q3").message, trail: { chain: 0, outside: true } } },
+  ] }) } });
+  expect(s.text("bots-choice-q0")).toBe(`${CALL} Answered in your own words`);
+  expect(s.text("bots-choice-q1")).toBe(`${CALL} Skipped`);
+  expect(s.text("bots-choice-q2")).toBe(`${CALL} Pick as many as you like. A Noa B Assistant Says what it is C Night watch Send Skip`);
+  // The person is told where somebody outside may have led the bot to ask.
+  expect(s.text("bots-choice-q3")).toContain("after a message from outside");
+  // Nothing is sent before something is picked, and a second press takes it back.
+  expect(find(s.draw(), "bots-choice-send-q2").click).toBeUndefined();
+  for (const letter of ["C", "B", "A", "B"]) await s.click(`bots-option-q2-${letter}`);
+  expect(s.calls.some(([word]: string[]) => word === "choice")).toBe(false);
+  await s.click("bots-choice-send-q2");
+  expect(s.calls).toContainEqual(["choice", "answer", "q2", "A", "C", "--bot", "ada"]);
+  await s.click("bots-choice-skip-q3");
+  expect(s.calls).toContainEqual(["choice", "skip", "q3", "--bot", "ada"]);
+  expect(s.text("bots-choice-q3")).toBe(`${CALL} Skipped`);
+});
+
+test("an answer that did not go leaves the question open, and one that was given elsewhere shows", async () => {
+  let entries: any[] = [asks("q1")];
+  const s = await open({ props: { bot: "ada" }, answers: { history: () => ok({ entries }), "choice skip": no("io", "disk full"), "choice answer": () => { entries = [asks("q1"), picks("q1", [0])]; return no("conflict", "this was answered already: Noa"); } } });
+  await s.click("bots-choice-skip-q1");
+  expect(s.text("bots-choice-q1")).toEndWith("C Night watch Skip");
+  expect(s.text()).toContain("disk full");
+  await s.click("bots-option-q1-B");
+  expect(s.text("bots-choice-q1")).toBe(`${CALL} A Noa`);
+  expect(s.text()).toContain("this was answered already: Noa");
+});
+
+test("a question waits on the first page and in the sidebar, and is found however much was said since", async () => {
+  const since = Array.from({ length: 250 }, (_, i) => words("replied", `r${i}`, `Run ${i}`, "routine", new Date(Date.parse("2026-12-22T06:00:00Z") + i * 60000).toISOString())), all = [words("queued", "m0", "Hello"), asks("q1"), ...since];
+  const w = await shell({ look: { waiting: [waitsFor("q1")] }, answers: { history: (args: string[]) => ok({ entries: all.slice(-Number(args.at(-1))) }) } });
+  await w.later();
+  expect(w.says()).toContain("1");
+  expect(w.text("side", "bots-side-bot-ada")).toContain(`Ada ${CALL}`);
+  expect(w.text("page", "bots-need-q1")).toMatch(new RegExp(`^Ada asks ${CALL.replace("?", "\\?")} .* Answer$`));
+  await w.press("page", "bots-need-answer-q1");
+  expect(w.calls.filter(([word]: string[]) => word === "history").at(-1)).toEqual(["history", "ada", "--limit", "400"]);
+  // To the question, and not to the end.
+  expect(said(w, "scroll").at(-1)).toEqual(["scroll", 1]);
+  expect(w.text("page", "bots-choice-q1")).toContain("A Noa");
+
+  // Opened from the sidebar the chat is at its end, which says that something waits further up.
+  const s = await open({ props: { bot: "ada" }, look: { waiting: [waitsFor("q1")] }, answers: { history: (args: string[]) => ok({ entries: all.slice(-Number(args.at(-1))) }) } });
+  expect(s.text("bots-unanswered")).toBe(`Ada still waits for your answer ${CALL} Show`);
+  await s.click("bots-unanswered-show");
+  expect(said(s, "scroll").at(-1)).toEqual(["scroll", 1]);
+  // In sight, answered, or so new that the next look brings it: nothing to say.
+  for (const [entries, at] of [[all.slice(0, 5)], [[asks("q1"), picks("q1", [0]), ...since.slice(0, 9)]], [since.slice(0, 9), "2026-12-23T09:00:00.000Z"]] as any) {
+    const calm = await open({ props: { bot: "ada" }, look: { waiting: [waitsFor("q1", at)] }, answers: { history: ok({ entries }) } });
+    expect(find(calm.draw(), "bots-unanswered")).toBeNull();
+  }
+});
+
+test("the person is told of a question unless its chat is before them", async () => {
+  const notices = [{ kind: "asks", bot: "ada", name: "Ada", text: CALL, choice: "q1" }, { kind: "asks", bot: "ada", name: "Ada", text: "Trust this folder?" }];
+  const told = async (options: object) => said(await open({ answers: { "routine notices": ok({ notices }) }, ...options }), "notify").map(([, n]) => [n.title, n.body]);
+  const question = ["Ada asks (@ada)", CALL], terminal = ["Ada needs you (@ada)", "Trust this folder?"];
+  expect(await told({})).toEqual([question, terminal]);
+  expect(await told({ props: { bot: "bob" } })).toEqual([question, terminal]);
+  expect(await told({ props: { bot: "ada" } })).toEqual([terminal]);
+  // Their chat is open in a window behind another program's.
+  expect(await told({ props: { bot: "ada" }, platform: { platform: "macos", visible: true, active: false } })).toEqual([question, terminal]);
+});
+
 test("coding work names who does it, and is started in a project", async () => {
   const task = { id: "s-7", bot: "ada", title: "Fix the login", state: "blocked", coding: true, harness: "grok" };
   const answers = { "task start": ok({}) }, look = { ...withMain(), tasks: [task] };
@@ -1578,6 +1692,10 @@ test("a daemon that knows nothing of coding work, or of its skills, has to start
     const s = await open({ look: { settings: { keep_awake: "off", keep_awake_supported: true, ...more } } });
     expect(s.text()).toContain("The daemon is from before the last update");
   }
+  // Nor does one that says nothing of questions with options.
+  const { open_choices, ...early } = ada;
+  expect((await open({ look: { bots: [early] } })).text()).toContain("The daemon is from before the last update");
+  expect((await open()).text()).not.toContain("The daemon is from before the last update");
 });
 
 // Two packs of the app's library, one of them for coding work too.

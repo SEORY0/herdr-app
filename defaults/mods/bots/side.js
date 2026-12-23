@@ -113,6 +113,8 @@ export class SideList {
   line(t, { kind, one }) {
     const { last } = one, word = kind === "bot" ? this.host.status(one.id) : "";
     if (word === "blocked") return ["Needs you in its terminal", t.blocked];
+    const asked = kind === "bot" ? this.host.asks(one.id) : null;
+    if (asked) return [asked.text, t.blocked];
     const [job] = kind === "bot" ? this.host.jobs(one.id) : [];
     if (job?.state === "blocked") return [`${worker(this.host, job)} needs you`, t.blocked];
     if (word === "working") return [job ? `Working · ${job.title}` : "Working…", t.muted];

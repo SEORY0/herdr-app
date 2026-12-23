@@ -102,26 +102,49 @@ export function fromChannel(message) {
   }
 }
 
+/** Whether a question with options still waits for the person. */
+export const waits = ({ choice }) => Boolean(choice) && !choice.picked && !choice.over;
+
+/** A bot's question with options, or what the person picked of them: both are told as the question. */
+function asked(message, outgoing, at) {
+  const { options = [], several = false, question, picked = [] } = message.choice ?? {}, id = outgoing ? message.message_id : message.client_id;
+  return {
+    id: `out-${id}`, key: null, kind: message.kind, from: outgoing ? message.from : message.bot, to: "user", room: null, text: question ?? message.text, coding: false, at, outgoing: true, steps: [],
+    // `picked` are the places of the options, none of them when it was passed over; `over`: the person wrote something instead.
+    choice: { id, options, several, outside: Boolean(message.trail?.outside), picked: outgoing ? null : picked, over: false },
+  };
+}
+
 /** One item per message from a bot's log, where each delivery step is a line of its own.
- *  `outgoing`: the bot wrote it, to another bot or as its answer. */
+ *  `outgoing`: the bot wrote it, to another bot or as its answer. What the person
+ *  picked of a question's options is no item of its own: it belongs to the question. */
 export function items(entries) {
   const all = new Map();
   for (const { event, at, message } of entries ?? []) {
-    const outgoing = event === "sent" || event === "replied";
+    const outgoing = event === "sent" || event === "replied", choice = message.kind === "choice";
     const id = `${outgoing ? "out" : "in"}-${message.message_id}`;
-    let item = all.get(id);
+    let item = all.get(id), step = event;
     if (!item) {
       // The message itself is on an older page.
       if (!message.text) continue;
-      const room = fromRoom(message), task = outgoing ? null : fromTask(message) ?? fromAnswer(message) ?? fromRoutine(message) ?? fromChannel(message);
-      item = { id, key: message.client_id ?? null, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, coding: Boolean(task?.coding), at, outgoing, steps: [] };
+      if (choice) {
+        step = outgoing ? "asked" : "picked";
+        item = outgoing ? null : all.get(`out-${message.client_id}`);
+        if (item) item.choice.picked = message.choice?.picked ?? [];
+        else item = asked(message, outgoing, at);
+      } else {
+        const room = fromRoom(message), task = outgoing ? null : fromTask(message) ?? fromAnswer(message) ?? fromRoutine(message) ?? fromChannel(message);
+        item = { id, key: message.client_id ?? null, kind: message.kind, from: message.from, to: message.bot, room: room?.room ?? null, title: task?.title, text: room?.text ?? task?.text ?? message.text, coding: Boolean(task?.coding), at, outgoing, steps: [] };
+        // As the daemon has it: whatever the person writes next is the answer to what was asked before.
+        if (message.kind === "message") for (const one of all.values()) if (waits(one)) one.choice.over = true;
+      }
       all.set(id, item);
     }
     item.state = message.state;
     item.error = message.last_error ?? null;
-    item.steps.push({ event, at, error: message.last_error ?? null });
+    item.steps.push({ event: step, at, error: message.last_error ?? null });
   }
-  return [...all.values()];
+  return [...new Set(all.values())];
 }
 
 const REASONS = {

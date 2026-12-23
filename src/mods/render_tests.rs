@@ -1978,6 +1978,14 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
         {"id":"in-m1","from":"user","to":"noa","kind":"message","at":"2026-01-01T00:00:00Z","text":"Run **it**\n```tool bash\nls\n```","state":"failed","error":"boom","outgoing":false,"steps":[{"event":"queued","at":"2026-01-01T00:00:00Z"},{"event":"failed","at":"2026-01-01T00:00:01Z","error":"boom"}]},
         {"id":"out-m2","from":"noa","to":"user","kind":"reply","at":"2026-01-01T00:00:02Z","text":"Done.","state":"delivered","outgoing":true,"steps":[]}
     ]);
+    let names = json!([{"label":"Noa"},{"label":"Night watch","description":"What it does"}]);
+    let ask = |id: &str, more: Value| {
+        let mut choice = json!({"id":id,"options":names,"several":false,"outside":false,"picked":null,"over":false});
+        choice.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"id":format!("out-{id}"),"from":"noa","to":"user","kind":"choice","at":"2026-01-01T00:00:00Z","text":"Which **name**?","state":"queued","outgoing":true,"steps":[],"choice":choice})
+    };
+    let asked = json!([ask("q1", json!({"several":true,"outside":true})), ask("q2", json!({"picked":[1]})), ask("q3", json!({"picked":[]})), ask("q4", json!({"over":true})), ask("q5", json!({}))]);
+    let waits = r#"this.waiting = [{ kind: 'choice', id: 'q1', bot: 'noa', title: '', text: 'Which name?', at: '2026-01-01T00:00:00Z' }];"#;
     let told = json!([{"message_id":"m1","from":"noa","hop":1,"text":"@mori look","created_at":"2026-01-01T00:00:00Z","mentions":{"unknown":["zed"]},"targets":[{"bot":"mori","state":"blocked","reason":"hop_limit"},{"bot":"noa","state":"delivered"}]}]);
     let done = json!({"activity":[{"kind":"run","id":"u-1","bot":"noa","routine":"r-1","title":"Morning","state":"failed","text":"gone","at":"2026-01-01T00:00:00Z"},{"kind":"change","id":"c-0","bot":"noa","title":"memory","state":"done","at":"2026-01-01T00:00:00Z"}],"more":true});
     let bot = json!({"kind":"bot","id":"noa","t":1});
@@ -2005,6 +2013,12 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
         ("page", &home, "this.place = 'automations'; this.page = this.pages.automations; this.page.routines = this.routines;".into(), &["Bots work in the background", "Start when I log in", "Your bots would like to", "Morning summary", "gh run list"]),
         ("page", &home, "this.place = 'automations'; this.page = this.pages.automations; this.page.routines = this.routines; this.page.one = 'r-1'; this.page.begin({}, null);".into(), &["All automations", "Morning"]),
         ("page", &bot, format!("{picked} this.log = {{ items: {said}, more: true }}; this.open.add('steps-in-m1').add('in-m1-1'); this.talk.over = 'out-m2'; this.talk.away = true;"), &["Show older", "Tool: bash", "Failed: boom", "Gave up", "Copy", "To the latest", "Write to Noa"]),
+        ("page", &bot, format!("{picked} {waits} this.log = {{ items: {asked}, more: false }}; this.talk.choices.marked.set('q1', new Set([0]));"), &[
+            "**name**", "Asked after a message from outside", "Pick as many as you like.", "What it does", "A: Noa, picked", "B: Night watch", "Send", "Skip", "Your answer: Queued", "Skipped", "Answered in your own words",
+            "Noa still waits for your answer", "Or answer in your own words",
+        ]),
+        ("page", &home, waits.into(), &["One thing needs you", "Noa asks", "Which name?", "Answer"]),
+        ("side", &bot, waits.into(), &["Which name?"]),
         ("page", &bot, empty.clone(), &["Looks after the tests", "Nothing said yet.", "Read the logs", "Grok Build · working"]),
         ("page", &bot, format!("{empty} this.outbox.set('bot:noa', [{{ id: 'n1', text: 'Soon there', at: '2026-01-01T00:00:00Z', told: false }}]);"), &["Soon there", "Sending…"]),
         ("page", &bot, format!("{empty} this.menus.open = 'bots-plus';"), &["Begin with a skill", "Hand over a job", "New routine", "~/project", "Asks first", "On its own"]),

@@ -5,6 +5,7 @@
 
 import { autonomies, setFolder } from "./about.js";
 import { outgoing } from "./channels.js";
+import { Choices } from "./choices.js";
 import { agentOf, logo, worker } from "./coding.js";
 import { slash } from "./library.js";
 import { WIDE, avatar, card, chevron, desk, dropdown, edge, flip, lit, round, tilde } from "./look.js";
@@ -14,7 +15,7 @@ import { clock, hints, moment, notices, runs, typing } from "./transcript.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const STATES = { queued: "Queued", delivering: "Delivering", delivered: "Delivered", failed: "Failed", cancelled: "Cancelled", blocked: "Not asked", pending: "Pending", lost: "Not queued", sending: "Sending…" };
-const STEPS = { queued: "Queued", sent: "Sent", replied: "Answered", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", revoked: "Stopped while being typed in", recovered: "Queued again after a restart" };
+const STEPS = { queued: "Queued", sent: "Sent", replied: "Answered", asked: "Asked", picked: "You answered", terminal_started: "Terminal started", delivering: "Typing it in", delivered: "Delivered", deferred: "Bot got busy, waiting", retrying: "Failed, trying again", failed: "Gave up", cancelled: "Cancelled", revoked: "Stopped while being typed in", recovered: "Queued again after a restart" };
 /** The room between the chat and the edges of the page. */
 const SIDE = 15;
 /** What a routine asks and a job reports is folded from this many letters on. */
@@ -29,6 +30,7 @@ export class Chat {
     this.over = null; // the message under the pointer
     this.copied = null; // the one whose text was just taken
     this.away = false; // whether the end is out of sight
+    this.choices = new Choices(host, ui);
   }
 
   name(id) { return this.host.bots.find((one) => one.id === id)?.name ?? `@${id}`; }
@@ -45,6 +47,7 @@ export class Chat {
 
   /** One of a bot's messages: a bubble of the two that talk, or a card about something else. */
   ofBot(m) {
+    if (m.choice) return this.choices.of(m);
     const { host } = this, one = { id: m.id, at: m.at, text: m.text, steps: m.steps, state: m.outgoing ? null : m.state, error: m.error };
     // What the daemon asks by itself is no part of the conversation.
     if (m.kind === "reflection") return { ...one, quiet: `Asked what is worth remembering · ${(STATES[m.state] ?? m.state).toLowerCase()}` };
@@ -95,7 +98,7 @@ export class Chat {
     const lines = [], line = (text, color) => div().text_size(11.5).line_height("16px").text_color(color).child(text);
     if (one.state && one.state !== "delivered") {
       const bad = ["failed", "blocked", "lost"].includes(one.state);
-      lines.push(h_flex().id(`bots-${steps}`).when(Boolean(one.steps), (el) => el.cursor_pointer().tooltip("How it got there").on_click((_e, cx) => host.toggle(steps, cx))).child(line(`${STATES[one.state] ?? one.state}${one.error ? `: ${one.error}` : ""}`, bad ? t.blocked : t.muted)));
+      lines.push(h_flex().id(`bots-${steps}`).when(Boolean(one.steps), (el) => el.cursor_pointer().tooltip("How it got there").on_click((_e, cx) => host.toggle(steps, cx))).child(line(`${one.choice ? "Your answer: " : ""}${STATES[one.state] ?? one.state}${one.error ? `: ${one.error}` : ""}`, bad ? t.blocked : t.muted)));
     }
     lines.push(...(one.late ?? []).map((text) => line(text, one.bad ? t.blocked : t.muted)), ...(one.warns ?? []).map((text) => line(text, t.blocked)));
     if (open) lines.push(...(one.steps ?? []).map((s) => line(`${clock(s.at)}  ${STEPS[s.event] ?? s.event}${s.error ? `: ${s.error}` : ""}`, t.dim)), ...(one.about ?? []).map((text) => line(text, t.dim)));
@@ -130,7 +133,7 @@ export class Chat {
     const mine = Boolean(one.mine), most = Math.round((width - (faces ? 36 : 0)) * (width < 420 ? 0.86 : 0.78)), bot = host.bots.find((other) => other.id === one.who);
     const said = v_flex().flex_initial().min_w(0).when(mine, (el) => el.items_end()).when(!mine, (el) => el.items_start())
       .when(Boolean(faces && !mine && !up), (el) => el.child(div().px(12).pb(3).max_w(most).truncate().text_size(11.5).text_color(t.muted).child(one.label ?? bot?.name ?? `@${one.who}`)))
-      .child(one.card ? this.aside(t, one, most) : this.bubble(t, one, { up, down, most })).children(this.foot(t, one));
+      .child(one.choice ? this.choices.card(t, one, most) : one.card ? this.aside(t, one, most) : this.bubble(t, one, { up, down, most })).children(this.foot(t, one));
     const beside = this.over === one.id || host.open.has(`steps-${one.id}`) ? [this.actions(t, one)] : [];
     const face = faces && !mine ? [div().flex_none().w(28).child(down ? div() : bot ? avatar(this.ui, t, bot, "idle", 28, t.background) : h_flex().size(28).rounded(14).bg(card(t)).items_center().justify_center().child(this.ui.svg("mods/bots/chat.svg").size(14).text_color(t.muted)))] : [];
     return h_flex().id(`bots-msg-${one.id}`).w(width).gap(8).when(mine, (el) => el.justify_end())
@@ -211,7 +214,7 @@ export class Chat {
       ...(offered.length ? [h_flex().w_full().flex_wrap().gap(6).children(offered.map((name) => host.chip(t, `bots-hint-${name}`, `@${name}`, (_e, cx) => host.mention(name, cx))))] : []),
       ...(room ? [] : slash(host, this.ui, t, item)),
       desk(this.ui, t, {
-        id: "bots-send", state: composer, before: this.plus(t, item, room), words: `Write to ${item.name}`, off: !text.trim(), label: "Send", onSend: (_e, cx) => host.send(cx),
+        id: "bots-send", state: composer, before: this.plus(t, item, room), words: !room && this.choices.any(host.log?.items ?? []) ? "Or answer in your own words" : `Write to ${item.name}`, off: !text.trim(), label: "Send", onSend: (_e, cx) => host.send(cx),
         stop: busy ? (_e, cx) => host.stop(item, null, cx) : null,
       }),
     ];
@@ -232,6 +235,7 @@ export class Chat {
     const hint = host.logError ? null : !log ? "Loading…" : said.length ? null : isRoom ? "Mention somebody to ask them something, or @everyone." : "";
     const older = h_flex().w(width).justify_center().pb(12).child(host.chip(t, "bots-older", "Show older", (_e, cx) => host.older(cx)));
     const waiting = host.channels.waiting.filter((out) => isRoom ? room.members.includes(out.bot) && host.linkOf(out)?.reader.room === at.id : out.bot === at.id);
+    const buried = isRoom ? null : this.choices.buried(at.id, said);
     const word = isRoom ? "" : host.status(at.id), shows = host.app.panes().some((pane) => pane.terminal === host.terminal(at.id)?.address);
     const messages = said.map((one, i) => {
       const { up, down, label } = groups[i];
@@ -257,6 +261,10 @@ export class Chat {
         .when(word === "blocked", (el) => el.child(this.asks(t, "bots-approval", {
           mark: avatar(this.ui, t, item, "blocked", 30, card(t)), title: `${item.name} needs you`, text: "It asks something in its terminal. Messages wait until it has an answer.",
           button: host.button(t, "bots-respond", shows ? "Go there" : "Respond", () => host.watch(at.id), { primary: true }),
+        })))
+        .when(Boolean(buried), (el) => el.child(this.asks(t, "bots-unanswered", {
+          mark: avatar(this.ui, t, item, "idle", 30, card(t)), title: `${item.name} still waits for your answer`, text: buried?.text,
+          button: host.button(t, "bots-unanswered-show", "Show", (_e, cx) => host.reveal(buried.id, cx), { primary: true }),
         })))
         .children(isRoom ? [] : this.jobs(t, item))
         .child(host.noticeView(t))

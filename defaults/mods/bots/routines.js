@@ -40,7 +40,7 @@ export function notification(notice) {
   const { kind, bot, name, text } = notice;
   const short = oneLine(text).slice(0, 240);
   if (kind === "outgoing") return { title: `A message to ${name} ${notice.state === "waiting" ? "waits for you" : "was not sent"}`, body: short, level: notice.state === "waiting" ? "info" : "error" };
-  if (kind === "asks") return { title: `${name} needs you (@${bot})`, body: short, level: "info" };
+  if (kind === "asks") return { title: `${name} ${notice.choice ? "asks" : "needs you"} (@${bot})`, body: short, level: "info" };
   if (kind === "proposed") return { title: `@${bot} suggests a routine`, body: `${name} (${short})`, level: "info" };
   return { title: `${name} ${kind === "failed" ? "failed" : "is done"} (@${bot})`, body: short, level: kind === "failed" ? "error" : "success" };
 }

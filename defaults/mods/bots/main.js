@@ -318,7 +318,9 @@ export default class Bots extends View {
       if (at.kind !== "page") {
         this.show({ kind: at.kind, id: at.id }, cx);
         // Not again for a window that opens later with what was shown last.
-        if (at.skill && Date.now() - at.t < 10000) this.write(beginWith(this.composer.value(), at.skill), cx);
+        const now = Date.now() - at.t < 10000;
+        if (at.skill && now) this.write(beginWith(this.composer.value(), at.skill), cx);
+        if (at.asked && now) this.reveal(at.asked, cx);
       }
       else if (at.id === "new-bot" || at.id === "new-room") this.openForm(at.id.slice(4), cx, at.main);
       else if (at.id === "channels") this.showChannels(cx);
@@ -385,7 +387,13 @@ export default class Bots extends View {
     await this.store.look(this.botd, knownAgents);
     this.take();
     // The daemon tells the first window that asks, and the system when none does.
-    if (this.daemon.state === "online") for (const notice of (await this.botd(["routine", "notices"]).catch(() => ({}))).notices ?? []) notify(notification(notice));
+    if (this.daemon.state === "online") for (const notice of (await this.botd(["routine", "notices"]).catch(() => ({}))).notices ?? []) if (!notice.choice || !this.faces(notice.bot)) notify(notification(notice));
+  }
+
+  /** Whether the person has the chat of that bot before them. */
+  faces(bot) {
+    const at = this.part ? this.at() : this.selected;
+    return at?.kind === "bot" && at.id === bot && window()?.active !== false && (this.part ? this.onTop() : !this.page);
   }
 
   /** Bots work while nobody looks: the daemon starts with the window, unless the person said otherwise. */
@@ -528,6 +536,9 @@ export default class Bots extends View {
     return needs({ waiting: this.waiting, bots: this.bots, agents: this.others(), status: (id) => this.status(id) });
   }
 
+  /** The last question of a bot that waits for the person, with options to pick from. */
+  asks(bot) { return this.waiting.filter((one) => one.kind === "choice" && one.bot === bot).at(-1) ?? null; }
+
   /** The button that leads back to the bots is another mod's, and says how many things wait there. */
   mind() {
     const needs = this.needs().length;
@@ -556,6 +567,22 @@ export default class Bots extends View {
   older(cx) {
     this.limit += PAGE;
     cx.spawn(async (cx) => { await this.converse(); cx.notify(); });
+  }
+
+  /** Brings a question in the open chat into sight, however much was said since. */
+  reveal(id, cx) {
+    const key = this.selected && keyOf(this.selected), place = () => this.log?.items.findIndex((one) => one.choice?.id === id) ?? -1;
+    cx.spawn(async (cx) => {
+      for (let looks = 0; looks < 20 && place() < 0 && this.shows(key) && this.log?.more !== false; looks++) {
+        if (this.log) this.limit += PAGE;
+        await this.converse();
+      }
+      if (place() < 0 || !this.shows(key)) return;
+      Object.assign(this.scroll, { on: false, held: Date.now() + 1000 });
+      this.scroll.handle.scroll_to_item(place());
+      this.talk?.look(cx);
+      cx.notify();
+    });
   }
 
   /** To the last message, and to stay there. */
