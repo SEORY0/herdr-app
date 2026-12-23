@@ -100,6 +100,7 @@ export default class Bots extends View {
     this.screenScroll = end();
     this.menus = {}; // which list of choices is open over the page
     this.read = 0; // when the open page last loaded what it shows
+    this.tab = null; // beside a chat: which of its pages was asked for
     this.composer = TextareaState.new({ placeholder: "Write a message" });
     this.composer.set_auto_grow(2, 12);
     this.composer.on("change", (_e, cx) => {
@@ -994,9 +995,10 @@ export default class Bots extends View {
 
   /** One part of the default layout. */
   partView(t, cx) {
-    const at = this.at();
-    if (at.t !== this.following && !checking()) {
-      this.following = at.t;
+    // The names over the panel are another copy: all that it hears of a press is the shared value.
+    const at = this.at(), tab = this.part === "panel" ? shared("bots.tab") : null;
+    if ((at.t !== this.following || tab !== this.tab) && !checking()) {
+      Object.assign(this, { following: at.t, tab });
       cx.timer.after(0, (cx) => this.arrive(this.at(), cx));
     }
     if (this.face) return this.face.view(t, cx);

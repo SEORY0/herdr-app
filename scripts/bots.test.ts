@@ -129,9 +129,9 @@ async function open(options: Options = {}) {
   };
   const Bots = new Function(...Object.keys(globals), `${source}; return Bots;`)(...Object.values(globals));
   const view = new Bots();
-  const settle = async () => { while (tasks.length) await tasks.shift(); };
+  // With what a drawing put off until after it.
+  const settle = async () => { while (timers.length || tasks.length) await (timers.shift()?.(cx) ?? tasks.shift()); };
   view.init({}, cx);
-  for (const timer of timers) timer(cx);
   await settle();
   const draw = () => view.render(cx).node;
   const click = async (id: string) => {
@@ -1089,6 +1089,18 @@ test("the names over the panel lead to what is known, and to the files beside it
   expect(s.data.get("bots.tab")).toBe("memory");
   await s.click("bots-beside-changes");
   expect(s.effects.at(-1)).toEqual(["layout.select", { stack: "home-panel-body", child: "home-changes" }]);
+});
+
+test("the panel follows the names over it", async () => {
+  const s = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada") });
+  expect(find(s.draw(), "bots-about-ada")).not.toBeNull();
+  for (const [tab, id] of [["memory", "bots-memory-ada"], ["jobs", "bots-tasks-ada"], ["about", "bots-about-ada"]]) {
+    // The names are another copy: this is all that comes from there.
+    s.data.set("bots.tab", tab);
+    s.draw();
+    await s.settle();
+    expect(find(s.draw(), id)).not.toBeNull();
+  }
 });
 
 test("a new bot gets a folder before it works on its own", async () => {
