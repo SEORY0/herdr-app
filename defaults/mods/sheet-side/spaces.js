@@ -6,6 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { pageShown } from "./pages.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -525,7 +526,7 @@ export class SpaceList {
   }
 
   row({ w, i, g, tree }, t, fill, fromIndex, sp) {
-    const on = w.active;
+    const on = w.active && !pageShown();
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
     return v_flex()
@@ -583,6 +584,7 @@ export class SpaceList {
   }
 
   compact({ w }, t, fill) {
+    const on = w.active && !pageShown();
     const emoji = EMOJI.exec(w.name)?.[0];
     return railCell(h_flex()
       .id(`space-${w.id}`)
@@ -592,8 +594,8 @@ export class SpaceList {
       .rounded(6)
       .justify_center()
       .items_center()
-      .when(w.active, (el) => el.bg(t.selected))
-      .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(on, (el) => el.bg(t.selected))
+      .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .on_mouse_down("right", () => this.menu(w))
       .tooltip(w.name)

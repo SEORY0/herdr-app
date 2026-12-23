@@ -21,7 +21,7 @@ export class SubagentsPage {
     this.limit = SHOWN;
     this.asked = 0;
     this.open = new Map(); // unfolded ones: { text, report }
-    this.job = ui.TextareaState.new({ placeholder: "Hand a job to a subagent. It knows nothing of the chat, so say all it needs.", rows: 3 });
+    this.job = ui.TextareaState.new({ placeholder: "What should it do?", rows: 3 });
     this.job.on("change", (_e, cx) => cx.notify());
   }
 
@@ -92,7 +92,7 @@ export class SubagentsPage {
     const frame = v_flex().id(`bots-tasks-${this.id}`).flex_1().min_h(0).overflow_y_scroll().p(14).gap(8);
     return frame
       .when(Boolean(this.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(`Couldn't load them: ${this.error}`)))
-      .child(quiet("Jobs this bot handed to agents of their own. Each reports back to it when it is done, and asks you when it needs a permission."))
+      .child(quiet("Jobs this bot handed to agents of their own. Each reports back to it when it is done, and asks you when it needs a permission. It knows nothing of the chat, so say all it needs."))
       .child(Textarea.new(this.job).w_full().h(64).p(9).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
       .child(h_flex().child(host.button(t, "bots-task-start", starting ? "Starting…" : "Start a subagent", (_e, cx) => this.start(cx), { off: starting || !this.job.value().trim() })))
       .children(!this.tasks ? (this.error ? [] : [quiet("Loading…")]) : this.tasks.length ? this.tasks.map((task) => this.row(t, task)) : [quiet("None yet.")])

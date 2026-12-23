@@ -1,5 +1,6 @@
 // A bot's routines: what it does by itself, and what it would like to. `host`
-// is the Bots view, `ui` is what gpui gives, as for the memory page.
+// is the Bots view, `ui` is what gpui gives, as for the memory page. Without a
+// bot, those of all of them.
 
 import { clock } from "./transcript.js";
 
@@ -7,7 +8,7 @@ export const RUN_WORDS = { due: "starting", queued: "waits for the bot", running
 const EXAMPLES = ["every 1h", "weekdays 09:00", "on done of <bot>"];
 
 /** An answer where there is room for one line: without its line breaks and marks of Markdown. */
-const oneLine = (text) => String(text ?? "").replace(/^#+ /gm, "").replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim();
+export const oneLine = (text) => String(text ?? "").replace(/^#+ /gm, "").replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim();
 
 /** How a run went, in a few words. */
 export function outcome(run) {
@@ -66,7 +67,7 @@ export class RoutinesPage {
   async load() {
     const look = ++this.looks;
     try {
-      const { routines = [] } = await this.host.botd(["routine", "list", "--bot", this.id]);
+      const { routines = [] } = await this.host.botd(["routine", "list", ...(this.id ? ["--bot", this.id] : [])]);
       const shown = new Map();
       for (const id of this.open.keys()) {
         if (routines.some((r) => r.id === id)) shown.set(id, (await this.host.botd(["routine", "show", id])).runs ?? []);
@@ -120,13 +121,13 @@ export class RoutinesPage {
   }
 
   ready() {
-    return Boolean(this.form && this.prompt.value().trim() && this.when.value().trim() && this.next && !this.next.bad);
+    return Boolean(this.form && (this.id ?? this.form.bot) && this.prompt.value().trim() && this.when.value().trim() && this.next && !this.next.bad);
   }
 
   create(cx) {
     if (!this.ready()) return;
     const { fresh, quiet } = this.form, name = this.name.value().trim(), check = this.check.value().trim();
-    const args = ["routine", "create", this.id, this.prompt.value().trim(), `--when=${this.when.value().trim()}`,
+    const args = ["routine", "create", this.id ?? this.form.bot, this.prompt.value().trim(), `--when=${this.when.value().trim()}`,
       ...(name ? [`--name=${name}`] : []), ...(check ? [`--check=${check}`] : []), ...(fresh ? ["--fresh"] : []), ...(quiet ? ["--quiet"] : [])];
     // A prompt that begins with dashes is no option.
     if (args[3].startsWith("-")) args[3] = ` ${args[3]}`;
@@ -159,13 +160,7 @@ export class RoutinesPage {
     const { id, last_run: last, state } = routine, unfolded = this.open.has(id), runs = this.open.get(id);
     const going = ["due", "queued", "running"].includes(last?.state), busy = host.doing.has(`routine:${id}`);
     const word = going ? "working" : state === "paused" ? "idle" : last?.state === "failed" ? "blocked" : "done";
-    const quiet = (text) => div().text_size(11.5).text_color(t.dim).child(text);
-    const button = (name, label, args, options) => host.button(t, `bots-routine-${name}-${id}`, label, (_e, cx) => this.act(cx, `routine:${id}`, args), { off: busy, ...options });
     const next = state === "paused" ? "paused" : routine.next_at ? `next ${clock(routine.next_at)}` : "waits for it";
-    const line = (run) => h_flex().gap(8)
-      .child(div().flex_none().w(110).text_size(11.5).text_color(t.dim).child(clock(run.due_at)))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(run.state === "failed" ? t.blocked : t.muted)
-        .child([outcome(run), oneLine(run.answer)].filter(Boolean).join(" · ")));
     return v_flex().flex_none().rounded(8).border_1().border_color(t.border).bg(t.background)
       .child(h_flex().id(`bots-routine-${id}`).px(10).py(7).gap(8).items_center().cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.unfold(id, cx))
         .child(svg(`mods/workspace-chrome/${unfolded ? "chevron-down" : "chevron-right"}.svg`).size(12).flex_none().text_color(t.dim))
@@ -174,16 +169,30 @@ export class RoutinesPage {
           .child(div().truncate().text_size(12.5).text_color(t.foreground).child(routine.name))
           .child(div().truncate().text_size(11.5).text_color(last?.state === "failed" ? t.blocked : t.dim).child(`${routine.when} · ${outcome(last)}`)))
         .child(div().flex_none().text_size(11.5).text_color(t.muted).child(next)))
-      .when(unfolded, (el) => el.child(v_flex().px(12).pb(10).gap(8)
-        .children(host.body(t, `${id}-prompt`, routine.prompt))
-        .when(Boolean(routine.check), (part) => part.child(quiet("Asked first:")).child(host.lines(t, routine.check ?? "")))
-        .child(quiet(traits(routine)))
-        .child(h_flex().gap(6).flex_wrap()
-          .child(going ? button("stop", "Stop", ["routine", "stop", id]) : button("run", "Run now", ["routine", "run", id]))
-          .child(state === "paused" ? button("resume", "Resume", ["routine", "resume", id]) : button("pause", "Pause", ["routine", "pause", id]))
-          .child(this.sure === id ? button("sure", "Really delete?", ["routine", "delete", id])
-            : host.button(t, `bots-routine-delete-${id}`, "Delete", (_e, cx) => { this.sure = id; cx.notify(); })))
-        .children(!runs ? [quiet("Loading…")] : runs.length ? runs.map(line) : [quiet("It has not run yet.")])));
+      .when(unfolded, (el) => el.child(v_flex().px(12).pb(10).gap(8).children(this.inside(t, routine, runs))));
+  }
+
+  /** What a routine that is open shows: what it does, what can be done with it, and how it went. */
+  inside(t, routine, runs) {
+    const { div, h_flex } = this.ui, { host } = this, { id, state, last_run: last } = routine;
+    const going = ["due", "queued", "running"].includes(last?.state), busy = host.doing.has(`routine:${id}`);
+    const quiet = (text) => div().text_size(11.5).text_color(t.dim).child(text);
+    const button = (name, label, args, options) => host.button(t, `bots-routine-${name}-${id}`, label, (_e, cx) => this.act(cx, `routine:${id}`, args), { off: busy, ...options });
+    const line = (run) => h_flex().gap(8)
+      .child(div().flex_none().w(110).text_size(11.5).text_color(t.dim).child(clock(run.due_at)))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(run.state === "failed" ? t.blocked : t.muted)
+        .child([outcome(run), oneLine(run.answer)].filter(Boolean).join(" · ")));
+    return [
+      ...host.body(t, `${id}-prompt`, routine.prompt),
+      ...(routine.check ? [quiet("Asked first:"), host.lines(t, routine.check)] : []),
+      quiet(traits(routine)),
+      h_flex().gap(6).flex_wrap()
+        .child(going ? button("stop", "Stop", ["routine", "stop", id]) : button("run", "Run now", ["routine", "run", id]))
+        .child(state === "paused" ? button("resume", "Resume", ["routine", "resume", id]) : button("pause", "Pause", ["routine", "pause", id]))
+        .child(this.sure === id ? button("sure", "Really delete?", ["routine", "delete", id])
+          : host.button(t, `bots-routine-delete-${id}`, "Delete", (_e, cx) => { this.sure = id; cx.notify(); })),
+      ...(!runs ? [quiet("Loading…")] : runs.length ? runs.map(line) : [quiet("It has not run yet.")]),
+    ];
   }
 
   formView(t) {
@@ -193,6 +202,8 @@ export class RoutinesPage {
     const choose = (key, text) => host.chip(t, `bots-routine-${key}`, text, (_e, cx) => { form[key] = !form[key]; cx.notify(); }, form[key]);
     const creating = host.doing.has("routine:create");
     return v_flex().id("bots-routine-form").flex_none().p(12).gap(6).rounded(9).border_1().border_color(t.border)
+      .when(!this.id, (el) => el.child(label("Who does it"))
+        .child(h_flex().gap(5).flex_wrap().children(host.bots.map((bot) => host.chip(t, `bots-routine-by-${bot.id}`, bot.name, (_e, cx) => { form.bot = bot.id; cx.notify(); }, form.bot === bot.id)))))
       .child(label("What it does"))
       .child(looks(Textarea.new(this.prompt).w_full().h(64).py(8)))
       .child(label("When"))

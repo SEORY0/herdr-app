@@ -188,10 +188,11 @@ export class MemoryPage {
     const bot = this.host.item({ kind: "bot", id: this.id }) ?? { name: this.id };
     const said = change.append ?? change.summary;
     const what = said ? `${whose(change, bot)}: ${said}` : whose(change, bot);
-    return this.ui.h_flex().flex_none().gap(8).items_center()
-      .child(this.ui.div().flex_none().w(110).text_size(11).text_color(t.dim).child(clock(change.updated_at)))
-      .child(this.ui.div().flex_none().w(64).text_size(11.5).text_color(change.state === "applied" ? t.done : t.dim).child(DONE[change.state] ?? change.state))
-      .child(this.ui.div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(`${FILES[change.subject] ?? change.subject.replace("skill:", "Skill ")} · ${what}`))
+    const { div, h_flex, v_flex } = this.ui;
+    return h_flex().flex_none().gap(8).items_center()
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().truncate().text_size(12).text_color(t.muted).child(`${FILES[change.subject] ?? change.subject.replace("skill:", "Skill ")} · ${what}`))
+        .child(h_flex().gap(5).text_size(11).text_color(t.dim).child(div().flex_none().text_color(change.state === "applied" ? t.done : t.dim).child(DONE[change.state] ?? change.state)).child(clock(change.updated_at))))
       .when(change.state === "applied", (el) => el.child(this.host.button(t, `bots-undo-${change.id}`, "Undo",
         (_e, cx) => this.act(cx, `change:${change.id}`, "change", "undo", this.id, change.id), { off: this.host.doing.has(`change:${change.id}`) })));
   }
