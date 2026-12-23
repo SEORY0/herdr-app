@@ -25,6 +25,7 @@ export class SubagentsPage {
     this.open = new Map(); // unfolded ones: { text, report }
     this.coding = false; // the next job is for the coding agent, in `folder`
     this.folder = null;
+    this.cloud = false; // and is done in the cloud
     this.setup = false; // who does coding work is being changed
     this.job = ui.TextareaState.new({ placeholder: "What should it do?", rows: 3 });
     this.job.on("change", (_e, cx) => cx.notify());
@@ -72,7 +73,7 @@ export class SubagentsPage {
     const text = this.job.value().trim(), folder = this.coding ? this.where() : null;
     if (!text || (this.coding && !folder)) return;
     // What follows a -- would be its program. The space keeps a text from being taken for an option.
-    this.act(cx, "task:start", ["task", "start", "--bot", this.id, ...(folder ? ["--coding", "--cwd", folder] : []), text.startsWith("-") ? ` ${text}` : text]);
+    this.act(cx, "task:start", ["task", "start", "--bot", this.id, ...(folder ? [this.cloud ? "--cloud" : "--coding", "--cwd", folder] : []), text.startsWith("-") ? ` ${text}` : text]);
   }
 
   // Drawing
@@ -94,7 +95,8 @@ export class SubagentsPage {
         cx.notify();
       }) },
     ], { width: 280 });
-    return [kind, place, pill(ui, t, "bots-task-setup", { icon: "mods/workspace-chrome/settings.svg", label: does, on: this.setup, tip: "Who does coding work, and how far it goes", onClick: (_e, cx) => { this.setup = !this.setup; cx.notify(); } })];
+    const cloud = "cloud" in coding ? [pill(ui, t, "bots-task-cloud", { icon: "mods/workspace-chrome/server.svg", label: "In the cloud", on: this.cloud, tip: "By Claude Code in the cloud, which goes on while this computer is off. It has what you pushed to GitHub, and brings back a branch", onClick: (_e, cx) => { this.cloud = !this.cloud; cx.notify(); } })] : [];
+    return [kind, place, ...cloud, pill(ui, t, "bots-task-setup", { icon: "mods/workspace-chrome/settings.svg", label: does, on: this.setup, tip: "Who does coding work, and how far it goes", onClick: (_e, cx) => { this.setup = !this.setup; cx.notify(); } })];
   }
 
   row(t, task) {
@@ -102,6 +104,7 @@ export class SubagentsPage {
     const unfolded = this.open.has(task.id), full = this.open.get(task.id), color = t[taskColor(task.state)] ?? t.dim;
     const terminal = isOpen(task) || task.keep_open ? host.taskTerminal(task.id) : null;
     const stopping = host.doing.has(`task:${task.id}`);
+    const branch = task.cloud?.branch ? `Its work is on GitHub, in the branch ${task.cloud.branch}.` : null;
     const part = (title, text) => [div().text_size(11.5).font_medium().text_color(t.dim).child(title), ...host.body(t, `${task.id}-${title}`, text)];
     return v_flex().flex_none().rounded(8).border_1().border_color(task.state === "blocked" ? t.blocked : t.border).bg(t.background)
       .child(h_flex().id(`bots-task-${task.id}`).px(10).py(7).gap(8).items_center().cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.unfold(task.id, cx))
@@ -116,7 +119,7 @@ export class SubagentsPage {
           (_e, cx) => this.act(cx, `task:${task.id}`, ["task", "stop", task.id]), { off: stopping }))))
       .when(Boolean(task.error), (el) => el.child(div().px(10).pb(8).text_size(12).text_color(task.state === "failed" ? t.blocked : t.dim).child(task.error)))
       .when(unfolded, (el) => el.child(v_flex().px(12).pb(10).gap(6)
-        .children(full ? [...part("Job", full.text), ...(full.report ? part("Report", full.report) : [])] : [div().text_size(12).text_color(t.dim).child("Loading…")])));
+        .children(full ? [...part("Job", full.text), ...(full.report ? part("Report", full.report) : []), ...(branch ? [div().text_size(12).text_color(t.dim).child(branch)] : [])] : [div().text_size(12).text_color(t.dim).child("Loading…")])));
   }
 
   view(t) {

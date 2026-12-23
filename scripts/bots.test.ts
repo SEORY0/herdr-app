@@ -1199,6 +1199,25 @@ test("who does coding work, how far and where is chosen beside the main bot", as
   expect(find((await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada"), answers: withMain })).draw(), "bots-coding-who-about")).toBeNull();
 });
 
+test("coding work can go to the cloud once the daemon knows of it", async () => {
+  const task = { id: "s-8", bot: "ada", title: "Fix the login", state: "running", coding: true, harness: "claude", terminal: "t9", cloud: { from_branch: "main" } };
+  const looked = chose({ cloud: false }), answers = { ...withMain, "task list": ok({ tasks: [task] }), "task start": ok({}), settings: ok({}), looked };
+  const side = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "bob"), programs: [grok], answers });
+  await side.click("bots-coding-cloud-about");
+  expect(side.calls).toContainEqual(["settings", "set", "coding-cloud", "on"]);
+  // Its terminal is gone once the session is there: nothing to watch here.
+  const chat = await open({ props: { part: "page" }, layout: frame(), data: at("bot", "ada"), programs: [grok], answers });
+  expect(textOf(find(chat.draw(), "bots-job-s-8"))).toBe("Fix the login Claude in the cloud · working");
+  const jobs = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "ada", { "bots.tab": "jobs" }), programs: [grok], answers });
+  jobs.view.page.job.set_value("Fix the signup");
+  await jobs.click("bots-task-coding");
+  await jobs.click("bots-task-cloud");
+  await jobs.click("bots-task-start");
+  expect(jobs.calls).toContainEqual(["task", "start", "--bot", "ada", "--cloud", "--cwd", "/home/me/app", "Fix the signup"]);
+  const before = await open({ props: { part: "panel" }, layout: frame(), data: at("bot", "bob"), answers: withMain });
+  expect(find(before.draw(), "bots-coding-cloud-about")).toBeNull();
+});
+
 test("a daemon that knows nothing of coding work has to start again", async () => {
   const s = await open({ answers: { looked: { settings: { keep_awake: "off", keep_awake_supported: true } }, "core ensure": ok({}) } });
   expect(s.text()).toContain("The daemon is from before the last update");

@@ -14,7 +14,7 @@ export const logo = (ui, agent, size = 14) => (agent.tint ? ui.svg(agent.icon) :
 export const agentOf = (host, key) => host.agents.find((one) => one.key === key) ?? { key, name: key };
 
 /** Whose work a job is, for a line about it. */
-export const worker = (host, task) => (task.coding ? agentOf(host, task.harness).name : "Subagent");
+export const worker = (host, task) => (task.cloud ? "Claude in the cloud" : task.coding ? agentOf(host, task.harness).name : "Subagent");
 
 /** The bot the person talks to first. */
 export const mainBot = (host) => host.bots.find((bot) => bot.primary) ?? null;
@@ -33,7 +33,7 @@ function set(host, cx, name, ...values) {
     await host.botd(["settings", "set", name, ...(values.length ? values : ["none"])]);
     // claude learns at its start that it need not ask before it hands something over.
     const main = mainBot(host);
-    if (name === "coding-agent" && main?.harness === "claude") host.store.changed.add(main.id);
+    if (["coding-agent", "coding-cloud"].includes(name) && main?.harness === "claude") host.store.changed.add(main.id);
     await host.overview();
   });
 }
@@ -67,6 +67,11 @@ export function codingLines(host, ui, t, where, line) {
   return [
     line("Done by", who),
     line("Asks", far),
+    // A daemon from before does not know it.
+    ...("cloud" in coding ? [line("Cloud", pill(ui, t, `bots-coding-cloud-${where}`, {
+      icon: "mods/workspace-chrome/server.svg", label: coding.cloud ? "Bots may use it" : "Off", on: coding.cloud, tip: "Whether bots may send work on your projects to a cloud session of Claude Code. It goes on while this computer is off, and counts toward your Claude plan",
+      onClick: (_e, cx) => set(host, cx, "coding-cloud", coding.cloud ? "off" : "on"),
+    }))] : []),
     line("Projects", v_flex().flex_1().min_w(0).gap(5).items_start().children(projects.map(project)).child(add)),
   ];
 }
@@ -82,7 +87,7 @@ export function jobStrip(host, ui, t, bot, color, words) {
   const { div, h_flex, v_flex, svg } = ui, jobs = host.tasks.filter((task) => task.bot === bot.id);
   if (!jobs.length) return [];
   const row = (task) => {
-    const agent = agentOf(host, task.harness), terminal = task.terminal ?? host.taskTerminal(task.id)?.address, waits = task.state === "blocked";
+    const agent = agentOf(host, task.harness), terminal = (task.cloud ? null : task.terminal) ?? host.taskTerminal(task.id)?.address, waits = task.state === "blocked";
     return h_flex().id(`bots-job-${task.id}`).flex_none().h(38).px(12).gap(9).items_center().rounded(11).bg(t.surface).border_1().border_color(waits ? t.blocked : t.border)
       .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => host.see(bot.id, "jobs", cx))
       .child(agent.icon ? logo(ui, agent).text_color(t.muted) : svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.muted))
