@@ -190,7 +190,7 @@ impl Context {
     /// The daemon's answer, or without one this process's own. The store's lock
     /// decides: whoever is refused it asks the other again.
     fn ask(&self, request: &Request) -> Result<Value> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         let response = loop {
             match ipc::call(&self.home, request) {
                 Ok(response) => break response,

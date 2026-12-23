@@ -8,7 +8,7 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::config::BotConfig;
-use crate::files::{sync_dir, write_atomic};
+use crate::files::{sync_dir, write_copy};
 use crate::paths::{BotHome, validate_bot_id};
 use crate::time;
 
@@ -157,7 +157,8 @@ pub fn write_index(home: &BotHome) -> io::Result<()> {
         .collect();
     let index = serde_json::json!({ "version": 1, "bots": bots, "problems": problems });
     fs::create_dir_all(home.state_dir())?;
-    write_atomic(
+    // Every command without a daemon passes here, so none of them waits for the disk.
+    write_copy(
         &home.state_dir().join("index.json"),
         format!("{index:#}\n").as_bytes(),
     )

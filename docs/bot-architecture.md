@@ -92,7 +92,7 @@ compacted, because old idempotency keys must stay known.
 
 One process owns the store. The daemon holds the lock while it runs and the CLI goes
 through it. If no daemon listens, the CLI takes the same lock and runs the same code for
-one command; commands running at once wait for each other (up to 5 seconds). If a daemon starts in
+one command; commands running at once wait for each other (up to 15 seconds). If a daemon starts in
 between, the CLI notices the lock and asks the daemon instead. A starting daemon waits up to
 5 minutes for such a command to end, and `core ensure` waits with it.
 
