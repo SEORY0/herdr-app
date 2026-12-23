@@ -290,8 +290,7 @@ export class SetupPage extends Beside {
       .child(this.section(t, "Who it is", [], plate(this.ui, t)
         .child(this.line(t, "Name", this.text(t, "name", bot.name)))
         .child(this.line(t, "Does", this.text(t, "about", bot.about || "Say what it is for", !bot.about)))
-        // In a dialog there is no large picture over the page to choose a look from.
-        .when(!host.part, (el) => el.child(this.line(t, "Looks", picker(host, this.ui, t, bot, host.status(bot.id), 44, card(t)))))
+        .child(this.line(t, "Looks", picker(host, this.ui, t, bot, host.status(bot.id), 44, card(t))))
         .child(this.line(t, "Main bot", h_flex().flex_1().min_w(0).gap(9).items_center().child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child("The one you talk to first"))
           .child(toggle(this.ui, t, "bots-about-main", main, "Main bot", (_e, cx) => setMain(host, main ? null : bot.id, cx), { color, off: host.doing.has("main") || !host.settings?.coding }))))))
       .child(this.section(t, "How it works", [], plate(this.ui, t)

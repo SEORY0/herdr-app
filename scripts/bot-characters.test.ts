@@ -287,8 +287,8 @@ test("a look that is not taken goes back to what the bot has, and the list says 
   press("bots-look-bob-egg");
   await host.work;
   expect(told()).toBe(1);
-  // A dialog says it below its page.
-  expect([(host.part = "", told()), (host.part = "tabs", told())]).toEqual([0, 1]);
+  // In the panel and in a dialog it is said below the page.
+  expect(["panel", null, "tabs"].map((part) => (host.part = part, told()))).toEqual([0, 0, 1]);
   find("bots-look-bob-list").on_mouse_down_out({}, cx);
   pass(1000);
   press("bots-look-bob");

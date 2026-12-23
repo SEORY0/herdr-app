@@ -1407,11 +1407,14 @@ test("beside a chat a bot is changed in place, and works by itself only in a fol
   await over.click("bots-look-ada");
   await over.click("bots-look-ada-pink");
   expect(over.calls).toContainEqual(["bot", "update", "ada", "--color", "pink"]);
-  expect(find(s.draw(), "bots-look-ada")).toBeNull();
-  // A dialog has none: there it is among what is set up.
+  // They are among what is set up as well: a dialog has no picture over its page.
   const dialog = await open({ props: { bot: "ada" }, look, answers, terminals });
-  for (const id of ["bots-tab-setup", "bots-look-ada", "bots-look-ada-star"]) await dialog.click(id);
-  expect(dialog.calls).toContainEqual(["bot", "update", "ada", "--shape", "star"]);
+  await dialog.click("bots-tab-setup");
+  for (const one of [s, dialog]) {
+    await one.click("bots-look-ada");
+    await one.click("bots-look-ada-star");
+    expect(one.calls).toContainEqual(["bot", "update", "ada", "--shape", "star"]);
+  }
   // Asked for a folder, the person changed their mind.
   expect(s.text("bots-autonomy-about")).toBe("Asks first");
   await s.click("bots-autonomy-about");

@@ -260,6 +260,6 @@ export function picker(host, ui, t, bot, word, size, under) {
   return Popup.new(`${id}-popup`, trigger).anchor("top_center").when(menus.open === id, (el) => el.content(v_flex().id(`${id}-list`).mt(6).p(10).rounded(14).border_1().border_color(mix(t.background, t.foreground, 0.1)).bg(t.popover).shadow_lg()
     .on_mouse_down_out((_e, cx) => { Object.assign(menus, { open: null, closed: { id, at: Date.now() } }); host.notice = null; cx.notify(); })
     .child(choices(ui, t, id, bot, choose, t.popover))
-    // Only a dialog has another place to say that it was not taken.
-    .when(Boolean(host.part && host.notice?.bad), (list) => list.child(div().w(252).pt(8).px(2).text_size(12).line_height("17px").text_color(t.blocked).child(host.notice.text)))));
+    // Over the panel there is no other place to say that it was not taken.
+    .when(Boolean(host.part === "tabs" && host.notice?.bad), (list) => list.child(div().w(252).pt(8).px(2).text_size(12).line_height("17px").text_color(t.blocked).child(host.notice.text)))));
 }

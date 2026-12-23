@@ -995,7 +995,7 @@ A bot may work or wait for hours, so little goes on by itself:
 
 - A press on the large picture beside a chat opens the shapes, the colors and "Surprise me". What is chosen is seen at once, and kept. If it cannot be kept, the bot looks as before again, and the list says
   why.
-- The form for a new bot has the same choices, and so has "Set up" where the bots are in a dialog.
+- The form for a new bot has the same choices, and so has "Looks" among what is set up: behind the gear beside a chat, and under "Set up" in a dialog.
 - A bot for which nobody chose looks as its id says, the same in every window, also when there are more shapes later.
 - `shape` in `bot.json` is a word that only the window has a list of, like `color`. One that the window does not know, from a newer version, is kept, and the bot looks as its id says.
 

@@ -2016,7 +2016,7 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
         ("tabs", &bot, "this.menus.open = 'bots-look-noa'; this.notice = { text: 'unknown option --shape', bad: true };".into(), &["Change how Noa looks", "Surprise me", "unknown option --shape"]),
         ("tabs", &room, String::new(), &["Design", "2 bots and you"]),
         ("panel", &bot, beside("about", ""), &["Looks after the tests", "Coding and jobs", "Read the logs", "Grok Build · working", "Routines", "weekdays 09:00", "Suggestions", "Not running", "~/project"]),
-        ("panel", &bot, beside("setup", "this.store.changed.add('noa');"), &["Who it is", "Edits freely", "opus", "Coding work, for all bots", "Done by", "Grok Build", "Skills", "pstack", "Add a project", "notes in"]),
+        ("panel", &bot, beside("setup", "this.store.changed.add('noa');"), &["Who it is", "Change how Noa looks", "Edits freely", "opus", "Coding work, for all bots", "Done by", "Grok Build", "Skills", "pstack", "Add a project", "notes in"]),
         ("panel", &bot, beside("library", library), &["Its own skills", "Ship it", "Push it.", "Edit", "odd is held back", "From the app", "What a bot does day by day.", "Lauren Tan (poteto)", "MIT", "it begins with poteto-mode", "3 skills", "1 more that these lead to", "No patches", "Look."]),
         ("panel", &bot, beside("memory", memory), &["Waiting for you · 1", "gives it another identity", "Accept", "Persona", "Calm.", "deploy", "odd is held back", "History", "Undo"]),
         ("panel", &bot, beside("jobs", "this.page.tasks = this.tasks; this.page.coding = this.page.setup = true;"), &["Hand over a job", "Coding work", "Start coding", "Asks", "Fix the login"]),
