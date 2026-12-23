@@ -381,6 +381,7 @@ impl Service {
                     text: frame(title, &link.name, &message),
                     message_id: Some(received.id.clone()),
                     client_id: None,
+                    trail: None,
                 };
                 store.enqueue(new, now).map(drop).map_err(ServiceError::from)
             }

@@ -668,6 +668,7 @@ impl Service {
                 text,
                 message_id: None,
                 client_id: Some(key),
+                trail: None,
             };
             (Some(store.enqueue(new, now)?.0.message_id), None)
         };
@@ -1011,10 +1012,12 @@ fn job(routine: &Routine, config: &BotConfig, run: &Run, text: String, key: Stri
         harness: config.harness.clone(),
         argv: config.argv()?,
         known_harness: config.command.is_none() && is_known_harness(&config.harness),
+        coding: false,
         working_directory: config.working_directory.clone().unwrap_or(dir),
         outlive_parent: true,
         keep_open: false,
         chain: 0,
+        outside: false,
         state: TaskState::Starting,
         sent: false,
         attempts: 0,

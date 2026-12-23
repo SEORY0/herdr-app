@@ -13,7 +13,7 @@ use crate::paths::BotHome;
 use crate::registry;
 use crate::shell::quoted;
 use crate::skills;
-use crate::store::{Kind, NewMessage, Store};
+use crate::store::{Kind, NewMessage, Store, Trail};
 
 const DEFAULT_CHANGES: usize = 50;
 
@@ -25,7 +25,7 @@ impl Service {
 
     pub(super) fn context(&self, store: &mut Store, config: &BotConfig) -> io::Result<Context> {
         let proposes = config.memory_updates != MemoryUpdates::Off;
-        context::compose(&self.home, store, &config.id, &self.command(), proposes, self.now())
+        context::compose(&self.home, store, &config.id, &self.command(), &self.part(config), proposes, self.now())
     }
 
     /// The words to put before the bot's next message, and the context they
@@ -50,6 +50,8 @@ impl Service {
             return Ok(());
         }
         let text = reflection(&self.command(), &config.id, store.turns(&config.id));
+        // It looks back at all of these turns, not only at the last one.
+        let trail = Trail { outside: store.outside_lately(&config.id), ..store.trail(&config.id) };
         let new = NewMessage {
             bot: config.id.clone(),
             kind: Kind::Reflection,
@@ -57,6 +59,7 @@ impl Service {
             text,
             message_id: None,
             client_id: None,
+            trail: Some(trail),
         };
         store.enqueue(new, self.now()).map(drop)
     }

@@ -15,6 +15,15 @@ Background
   settings set keep-awake <off|working|always>
                             whether the machine may fall asleep by itself: never
                             while a bot works, or not while the daemon runs
+  settings set primary <bot|none>
+                            the bot you talk to first: it knows the others and
+                            passes work on to them
+  settings set coding-agent <claude|codex|grok|none>
+                            who does the coding work that bots hand over
+                            (none: the bot's own program)
+  settings set projects <folder>... | none
+  settings set coding-autonomy <ask|edits|auto>
+                            what it may do in those folders without asking you
   autostart on              start the daemon when you log in, and again if it ends
       [--print]             only print what the system would be told
   autostart off             (a running daemon goes on)
@@ -51,18 +60,44 @@ fn activity_line(item: &Value) -> String {
 }
 
 pub(super) fn settings(context: &mut Context, action: &str, args: Vec<String>) -> Result<()> {
-    let shown = |body: &Value| format!("keep-awake: {}", word(&body["settings"]["keep_awake"]));
+    let shown = |body: &Value| {
+        let (settings, coding) = (&body["settings"], &body["settings"]["coding"]);
+        let or = |value: &Value, none: &str| if value.is_null() { none.to_owned() } else { word(value) };
+        let projects: Vec<_> = items(&coding["projects"]).map(word).collect();
+        let lines = [
+            ("keep-awake", word(&settings["keep_awake"])),
+            ("primary", or(&settings["primary"], "none")),
+            ("coding-agent", or(&coding["agent"], "none (the bot's own program)")),
+            ("projects", or_else(projects, "none").replace('\n', "\n          ")),
+            ("coding-autonomy", word(&coding["autonomy"])),
+        ];
+        lines.map(|(name, value)| format!("{name}: {value}")).join("\n")
+    };
     match action {
         "show" => {
             plain(context, args, [], &[], &[])?;
             context.show(&Request::new("settings.show"), shown)
         }
         "set" => {
-            let ([name, value], _) = plain(context, args, ["name", "value"], &[], &[])?;
-            if name != "keep-awake" {
-                return usage(format!("unknown setting {name:?}; there is keep-awake"));
+            if args.first().is_some_and(|name| name == "projects") {
+                let args = Args::parse(args, &[], &[])?;
+                context.json |= args.switch("json");
+                if args.positional.len() < 2 {
+                    return usage("settings set projects needs folders, or none");
+                }
+                let folders = args.positional[1..].iter().filter(|folder| *folder != "none").map(std::path::absolute);
+                let folders = folders.collect::<std::io::Result<Vec<_>>>().map_err(|e| failed("invalid", e))?;
+                return context.show(&by_caller(Request::new("settings.update").with("projects", json!(folders))), shown);
             }
-            context.show(&by_caller(Request::new("settings.update").with("keep_awake", value)), shown)
+            let ([name, value], _) = plain(context, args, ["name", "value"], &[], &[])?;
+            let (param, value) = match name.as_str() {
+                "keep-awake" => ("keep_awake", Some(value)),
+                "primary" => ("primary", Some(value).filter(|value| value != "none")),
+                "coding-agent" => ("coding_agent", Some(value).filter(|value| value != "none")),
+                "coding-autonomy" => ("coding_autonomy", Some(value)),
+                _ => return usage(format!("unknown setting {name:?}; there are keep-awake, primary, coding-agent, projects and coding-autonomy")),
+            };
+            context.show(&by_caller(Request::new("settings.update").with(param, value)), shown)
         }
         "" => usage("settings needs a subcommand"),
         _ => usage(format!("unknown command \"settings {action}\"")),

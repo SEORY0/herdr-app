@@ -15,6 +15,9 @@ const ASKS_MS: u64 = 10_000;
 /// A program that just started says nothing of itself for a while. Later than
 /// this it more likely asks something first.
 const SILENT_MS: u64 = 45_000;
+/// Grok Build says nothing of itself at all. After so long without its report
+/// somebody had better look.
+const QUIET_MS: u64 = 10 * 60_000;
 /// Before the id of whoever asks, where notices are told apart. No id has it.
 pub(super) const QUESTION: &str = "asks:";
 
@@ -50,6 +53,7 @@ impl Service {
             if !silent && !matches!(terminal.status, Some(Status::Blocked | Status::Error)) {
                 continue;
             }
+            let mut wait = if silent { SILENT_MS } else { ASKS_MS };
             let (key, bot, name) = if let Some(id) = terminal.labels.get(BOT_LABEL) {
                 let Ok(config) = registry::load(&self.home, id) else { continue };
                 // Without messages it has nothing to begin, and a program of the
@@ -61,8 +65,11 @@ impl Service {
                 (format!("{BOT_LABEL}={id}"), config.id, config.name)
             } else if let Some(task) = terminal.labels.get(TASK_LABEL).and_then(|id| store.tasks.find(id)) {
                 // Its harness says nothing before the job is in.
-                if !task.state.open() || silent && (task.sent || !task.known_harness) {
+                if !task.state.open() || silent && !task.at_launch() && (task.sent || !task.known_harness) {
                     continue;
+                }
+                if silent && task.at_launch() {
+                    wait = QUIET_MS;
                 }
                 (format!("{TASK_LABEL}={}", task.id), task.bot.clone(), task.title.clone())
             } else {
@@ -73,9 +80,9 @@ impl Service {
                 // Now it says so itself.
                 *question = Question { since_ms: now, silent, told: question.told };
             }
-            let wait = if silent { SILENT_MS } else { ASKS_MS };
             if !question.told && now.saturating_sub(question.since_ms) >= wait {
                 let text = match silent {
+                    true if wait == QUIET_MS => "It has not reported yet, and does not say whether it still works. It may ask something in its terminal.",
                     true => "It has not begun. Its program may ask something first, such as whether to trust the folder.",
                     false => "It asks something in its terminal, and waits for you.",
                 };

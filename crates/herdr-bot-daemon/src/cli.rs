@@ -53,7 +53,7 @@ Bots
                             wait for you; auto: they are made; off: there are none
       --reflect-every <n>   ask it after so many turns what is worth remembering
                             (default 20; 0: never)
-      --about <text>        what it is for, in a line, for lists
+      --about <text>        what it is for, in a line: for lists and the main bot
       --color <color>       teal, or #rrggbb: what it is shown in
   bot update <id> [the same options]
                             an empty --model, --cwd, --about or --color clears it,
@@ -62,7 +62,7 @@ Bots
   bot list
   bot show <id>
   bot status <id>           its terminal: working, blocked, done, idle, error or unknown
-  bot context <id>          what it is told of its persona, memory and skills
+  bot context <id>          what it is told of its part, persona, memory and skills
   bot start <id>            start its terminal if it has none
       [--restart]           end the running one first
   bot delete <id>           remove its directory, queue and history
@@ -72,6 +72,7 @@ Messages
   send <bot> <text>         queue a message; it is typed once the bot is idle or done
   dm <to> <text> --from <bot>
                             the same, from one bot to another
+      --ask                 the answer comes back to that bot as a message
       --client-id <key>     sending the same key again returns the first message
       --now                 try to deliver at once
                             (text - reads standard input)
@@ -534,7 +535,8 @@ fn bot_list(context: &mut Context, args: Vec<String>) -> Result<()> {
             .map(|b| {
                 let (id, name) = (word(&b["id"]), word(&b["name"]));
                 let queued = &b["queue"]["queued"];
-                format!("{id}\t{name}\t{}\t{queued} queued", word(&b["harness"]))
+                let main = if b["primary"] == true { "\tthe main bot" } else { "" };
+                format!("{id}\t{name}\t{}\t{queued} queued{main}", word(&b["harness"]))
             })
             .collect();
         for problem in items(&body["problems"]) {
@@ -643,11 +645,15 @@ fn send(context: &mut Context, args: Vec<String>) -> Result<()> {
 }
 
 fn dm(context: &mut Context, args: Vec<String>) -> Result<()> {
-    let (request, args) = message(context, args, "dm", "to", &MESSAGE_VALUES, &["now"])?;
+    let (request, args) = message(context, args, "dm", "to", &MESSAGE_VALUES, &["now", "ask"])?;
     let Some(from) = args.value("from") else {
         return usage("dm needs --from <bot>");
     };
-    queue(context, &request.with("from", from), sent)
+    let mut request = request.with("from", from);
+    if args.switch("ask") {
+        request = request.with("ask", true);
+    }
+    queue(context, &request, sent)
 }
 
 fn reply(context: &mut Context, args: Vec<String>) -> Result<()> {

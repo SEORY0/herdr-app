@@ -378,13 +378,49 @@ fn how_far_a_bot_goes_and_the_look_at_everything_from_the_command_line() {
     text(home, &["memory", "propose", "ada", "--add", "CI is slow", "--summary", "CI"]);
     assert_eq!(json(home, &["activity", "--bot", "ada", "--limit", "5"])["activity"], json!([]));
 
-    assert_eq!(text(home, &["settings", "show"]), "keep-awake: off\n");
+    assert!(text(home, &["settings", "show"]).starts_with("keep-awake: off\nprimary: none\ncoding-agent: none"));
     assert_eq!(json(home, &["settings", "set", "volume", "11"])["code"], "usage");
     assert_eq!(json(home, &["settings", "set", "keep-awake", "maybe"])["code"], "invalid");
     if cfg!(any(target_os = "macos", target_os = "linux")) {
-        assert_eq!(text(home, &["settings", "set", "keep-awake", "working"]), "keep-awake: working\n");
+        assert!(text(home, &["settings", "set", "keep-awake", "working"]).starts_with("keep-awake: working\n"));
         assert_eq!(json(home, &["settings", "show"])["settings"]["keep_awake"], "working");
     }
+    text(home, &["settings", "set", "primary", "ada"]);
+    text(home, &["settings", "set", "coding-agent", "grok"]);
+    text(home, &["settings", "set", "coding-autonomy", "edits"]);
+    let shown = text(home, &["settings", "set", "projects", dir, "/nowhere"]);
+    assert!(shown.ends_with(&format!("primary: ada\ncoding-agent: grok\nprojects: {dir}\n          /nowhere\ncoding-autonomy: edits\n")), "{shown}");
+    assert!(text(home, &["bot", "list"]).contains("the main bot"));
+    assert_eq!(json(home, &["settings", "set", "projects", home.to_str().unwrap()])["code"], "invalid");
+    assert_eq!(json(home, &["settings", "set", "primary", "nobody"])["code"], "not_found");
+    assert_eq!(json(home, &["settings", "set", "projects"])["code"], "usage");
+    for name in ["primary", "coding-agent", "projects"] {
+        text(home, &["settings", "set", name, "none"]);
+    }
+    let coding = json(home, &["settings", "show"])["settings"].clone();
+    assert_eq!((&coding["primary"], coding["coding"].get("agent"), &coding["coding"]["projects"]), (&Value::Null, None, &json!([])));
+}
+
+#[test]
+fn bots_ask_each_other_and_hand_over_coding_work_from_the_command_line() {
+    let (tmp, app) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let home = tmp.path();
+    for bot in ["ada", "bob"] {
+        text(home, &["bot", "create", bot]);
+    }
+    let asked = json(home, &["dm", "bob", "Ready?", "--from", "ada", "--ask"])["message"].clone();
+    assert_eq!((&asked["kind"], &asked["trail"]["chain"]), (&json!("question"), &json!(1)));
+    assert_eq!(json(home, &["dm", "bob", "psst", "--from", "ada"])["message"]["kind"], "dm");
+    text(home, &["reply", "bob", "Yes", "--answers", asked["message_id"].as_str().unwrap()]);
+    let back = json(home, &["queue", "list", "--bot", "ada"])["messages"].clone();
+    assert_eq!((back.as_array().unwrap().len(), &back[0]["kind"]), (1, &json!("answer")));
+    assert!(back[0]["text"].as_str().unwrap().contains("\"answer\": \"Yes\""), "{back}");
+
+    text(home, &["settings", "set", "coding-agent", "codex"]);
+    let task = json(home, &["task", "start", "Fix it", "--bot", "ada", "--coding", "--cwd", app.path().to_str().unwrap()])["task"].clone();
+    assert_eq!((&task["harness"], &task["coding"]), (&json!("codex"), &json!(true)));
+    let task = json(home, &["task", "start", "Look", "--bot", "ada"])["task"].clone();
+    assert_eq!((&task["harness"], &task["coding"]), (&json!("claude"), &json!(false)));
 }
 
 /// Never with the real launchctl or systemctl, and never in the real home.

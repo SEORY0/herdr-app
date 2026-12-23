@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::files::write_atomic;
 use crate::mentions;
 use crate::paths::{BotPaths, validate_bot_id};
+use crate::replies::{CLAUDE, CODEX, GROK};
 use crate::tasks::approves_itself;
 
 /// The `bot.json` schema this build writes. Phase 0 files carry no version and read as 0.
@@ -17,6 +18,9 @@ pub const CONFIG_VERSION: u32 = 1;
 pub const DEFAULT_HARNESS: &str = "claude";
 pub const DEFAULT_REFLECT_EVERY: u32 = 20;
 const MAX_ABOUT_CHARS: usize = 200;
+/// Programs that can take a coding job. Only the first two can also be bots:
+/// they report their answers by themselves.
+pub const CODING_AGENTS: [&str; 3] = [CLAUDE, CODEX, GROK];
 /// Labels bots cannot set: the daemon puts them on terminals itself, the
 /// bots' and its own.
 pub const RESERVED_LABELS: [&str; 4] = [
@@ -56,7 +60,8 @@ pub struct BotConfig {
     /// After how many turns the bot is asked what is worth remembering; 0 for never.
     #[serde(default = "default_reflect_every")]
     pub reflect_every: u32,
-    /// What it is for, in a line, for lists. The bot is not told.
+    /// What it is for, in a line: for lists, and for the main bot, which passes
+    /// work on by it. The bot itself is not told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
     /// The color it is shown in: a word the app knows, or `#rrggbb`.
@@ -169,6 +174,17 @@ impl BotConfig {
 
     /// Whether the settings make sense together, before they are written.
     pub fn validate(&self) -> io::Result<()> {
+        if self.command.is_none() && !is_known_harness(&self.harness) {
+            return Err(invalid(format!(
+                "unknown harness {:?}: use claude or codex, or give a command",
+                self.harness
+            )));
+        }
+        self.validate_job()
+    }
+
+    /// The same for a job, which more programs can do.
+    pub fn validate_job(&self) -> io::Result<()> {
         own_id(&self.id)?;
         if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err(invalid("a bot needs a name of printable text"));
@@ -177,14 +193,9 @@ impl BotConfig {
         if program.is_some_and(|program| program.is_none_or(|program| program.is_empty())) {
             return Err(invalid("command needs a program"));
         }
-        if self.command.is_none() && harness_argv(&self.harness).is_none() {
-            return Err(invalid(format!(
-                "unknown harness {:?}: use claude or codex, or give a command",
-                self.harness
-            )));
-        }
+        self.argv()?;
         if self.command.is_some() && self.autonomy != Autonomy::Ask {
-            return Err(invalid("only claude and codex have levels of autonomy; a command brings its own options"));
+            return Err(invalid("a command has no levels of autonomy; it brings its own options"));
         }
         if self.about.as_ref().is_some_and(|about| about.chars().any(char::is_control) || about.chars().count() > MAX_ABOUT_CHARS) {
             return Err(invalid(format!("what a bot is for is one line of at most {MAX_ABOUT_CHARS} characters")));
@@ -220,7 +231,7 @@ impl BotConfig {
             return Ok(command.clone());
         }
         let mut argv = harness_argv(&self.harness)
-            .ok_or_else(|| invalid(format!("unknown harness {:?}", self.harness)))?;
+            .ok_or_else(|| invalid(format!("unknown program {:?}: use {}, or give a command", self.harness, CODING_AGENTS.join(", "))))?;
         if let Some(model) = &self.model {
             argv.extend(["--model".into(), model.clone()]);
         }
@@ -236,10 +247,10 @@ impl BotConfig {
 
 fn autonomy_args(harness: &str, autonomy: Autonomy) -> &'static [&'static str] {
     match (harness, autonomy) {
-        ("claude", Autonomy::Edits) => &["--permission-mode", "acceptEdits"],
-        ("claude", Autonomy::Auto) => &["--permission-mode", "auto"],
-        ("codex", Autonomy::Edits) => &["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
-        ("codex", Autonomy::Auto) => &["--approve-for-me"],
+        (CLAUDE | GROK, Autonomy::Edits) => &["--permission-mode", "acceptEdits"],
+        (CLAUDE | GROK, Autonomy::Auto) => &["--permission-mode", "auto"],
+        (CODEX, Autonomy::Edits) => &["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
+        (CODEX, Autonomy::Auto) => &["--approve-for-me"],
         _ => &[],
     }
 }
@@ -251,16 +262,17 @@ fn is_color(color: &str) -> bool {
     }
 }
 
-/// Whether its options are known, for reporting answers and the like.
+/// Whether it can be told to report its answers by itself, as a bot has to.
 pub fn is_known_harness(harness: &str) -> bool {
-    harness_argv(harness).is_some()
+    [CLAUDE, CODEX].contains(&harness)
 }
 
 /// The same commands as the desktop app's `defaults/programs.json`.
 fn harness_argv(harness: &str) -> Option<Vec<String>> {
     let argv: &[&str] = match harness {
-        "claude" => &["claude"],
-        "codex" => &["codex", "--no-daemon"],
+        CLAUDE => &["claude"],
+        CODEX => &["codex", "--no-daemon"],
+        GROK => &["grok"],
         _ => return None,
     };
     Some(argv.iter().map(|arg| arg.to_string()).collect())
@@ -372,6 +384,11 @@ mod tests {
         assert_eq!(all(&config), "--no-daemon --sandbox workspace-write --ask-for-approval on-request");
         assert!(!approves_itself(&config.argv().unwrap()));
         config.validate().unwrap();
+        // It takes jobs, but cannot be a bot.
+        config.harness = "grok".into();
+        assert_eq!(all(&config), "--permission-mode acceptEdits");
+        assert!(config.validate().is_err());
+        config.validate_job().unwrap();
         // Nobody knows how a program of the person's own is told.
         config.command = Some(vec!["my-agent".into()]);
         assert!(config.validate().is_err());

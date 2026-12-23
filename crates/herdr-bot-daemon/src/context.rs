@@ -15,7 +15,7 @@ use crate::changes::Subject;
 use crate::files::write_atomic;
 use crate::paths::{BotHome, validate_bot_id};
 use crate::registry::Problem;
-use crate::replies::{CLAUDE, CODEX, toml_string};
+use crate::replies::{CLAUDE, CODEX, GROK, toml_string};
 use crate::skills::{self, Skill};
 use crate::store::{Store, create_private_dir};
 
@@ -69,8 +69,9 @@ pub fn skill_list(home: &BotHome, store: &mut Store, bot: &str, now: u64) -> io:
 }
 
 /// `command` is the start of a nightherd-botd command line for this home;
-/// `proposes` says whether the bot may suggest changes.
-pub fn compose(home: &BotHome, store: &mut Store, bot: &str, command: &str, proposes: bool, now: u64) -> io::Result<Context> {
+/// `part` is what the bot is told of its part among the others, and `proposes`
+/// says whether it may suggest changes.
+pub fn compose(home: &BotHome, store: &mut Store, bot: &str, command: &str, part: &str, proposes: bool, now: u64) -> io::Result<Context> {
     let mut context = Context::default();
     let told = |context: &mut Context, store: &mut Store, subject: Subject| -> String {
         match store.changes.trusted(home, bot, &subject, now) {
@@ -95,6 +96,9 @@ pub fn compose(home: &BotHome, store: &mut Store, bot: &str, command: &str, prop
     let mut parts = Vec::new();
     if !soul.is_empty() {
         parts.push(format!("# Who you are\n\n{soul}"));
+    }
+    if !part.is_empty() {
+        parts.push(part.to_owned());
     }
     if !memory.is_empty() {
         parts.push(format!(
@@ -161,6 +165,15 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, text: &str) -> io::
     })
 }
 
+/// The words that give Grok Build a job when it starts. The job is in a file,
+/// since everyone on the machine can see a command line.
+pub fn job_args(home: &BotHome, harness: &str, id: &str, job: &str) -> io::Result<Vec<String>> {
+    if harness != GROK {
+        return Ok(Vec::new());
+    }
+    Ok(vec![format!("Read the file {} and do the job in it.", write(home, id, job)?.display())])
+}
+
 /// Remembers that the program in `terminal` knows `text`.
 pub fn told(home: &BotHome, bot: &str, terminal: &str, text: &str) -> io::Result<()> {
     create_private_dir(&home.state_dir().join("context"))?;
@@ -177,7 +190,7 @@ pub fn preface(home: &BotHome, bot: &str, terminal: &str, text: &str) -> io::Res
         Some(known) if known.text == text => return Ok(None),
         None if text.is_empty() => return Ok(None),
         Some(known) if !known.text.is_empty() => {
-            "[herdr] Your persona, memory or skills changed. This replaces what you were told about them before:"
+            "[herdr] Your persona, memory or skills changed, or who else is there. This replaces what you were told about it before:"
         }
         _ => "[herdr] Who you are, what you remember and which skills you have:",
     };

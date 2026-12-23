@@ -11,30 +11,38 @@ use std::path::PathBuf;
 
 use crate::files::write_atomic;
 use crate::paths::{BotHome, validate_bot_id};
+use crate::shell::quoted;
 use crate::store::{Turn, marked_message};
 
 pub const CLAUDE: &str = "claude";
 pub const CODEX: &str = "codex";
+/// Grok Build. It has no hooks for one start alone, so it takes jobs and is no bot.
+pub const GROK: &str = "grok";
 /// A longer answer is cut: it has to fit in one request to the daemon.
 pub const MAX_REPLY_BYTES: usize = 100_000;
 
-/// Tools of ours that claude need not ask for: they only look, or suggest what the person then decides about.
-/// Without this, a bot stands still at its first look into a skill while nobody is there.
-const HARMLESS: [&str; 7] =
-    ["check_subagent", "list_channels", "list_routines", "post_to_channel", "propose_routine", "read_skill", "remember"];
+/// Tools of ours that claude need not ask for: they only look, ask another bot, or suggest what the person then
+/// decides about. Without this, a bot stands still at its first look into a skill while nobody is there.
+const HARMLESS: [&str; 9] = [
+    "ask_bot", "check_subagent", "list_bots", "list_channels", "list_routines", "post_to_channel", "propose_routine", "read_skill",
+    "remember",
+];
+/// One more, once the person said who does the coding work.
+pub const CODING: &str = "start_coding";
 
 /// What a chat shows when a turn's messages, asked or answered, did not fit on a Windows command line.
 const OMITTED: &str = "(Codex could not pass on this turn: its report was too long. The bot's terminal has it.)";
 
 /// What a harness adds to its command line to report `bot`'s answers.
-/// `program` is this nightherd-botd.
-pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> io::Result<Vec<String>> {
+/// `program` is this nightherd-botd, and `coding` whether the bot hands over
+/// coding work without asking.
+pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str, coding: bool) -> io::Result<Vec<String>> {
     let root = home.root().to_string_lossy().into_owned();
     let hook = ["--home", &root, "hook", harness, bot];
     match harness {
         CLAUDE => {
             let run = json!([{ "hooks": [{ "type": "command", "command": program, "args": hook, "timeout": 30 }] }]);
-            let allow = HARMLESS.map(|tool| format!("mcp__herdr__{tool}"));
+            let allow: Vec<_> = HARMLESS.into_iter().chain(coding.then_some(CODING)).map(|tool| format!("mcp__herdr__{tool}")).collect();
             // The second one runs instead when the turn ends in an API error, the third when one begins.
             let settings = json!({
                 "hooks": { "Stop": run, "StopFailure": run, "UserPromptSubmit": run },
@@ -51,6 +59,11 @@ pub fn launch_args(home: &BotHome, harness: &str, bot: &str, program: &str) -> i
         CODEX => {
             let argv = [program].into_iter().chain(hook).map(toml_string).collect::<Vec<_>>();
             Ok(vec!["-c".into(), format!("notify=[{}]", argv.join(","))])
+        }
+        // It runs this itself, and nobody may be there to allow it.
+        GROK => {
+            let report = [program, "--home", &root, "task", "report", bot].map(quoted).join(" ");
+            Ok(vec!["--allow".into(), format!("Bash({report}:*)")])
         }
         _ => Ok(Vec::new()),
     }
@@ -179,7 +192,7 @@ mod tests {
     #[test]
     fn claude_gets_a_settings_file_with_its_hooks() {
         let (_tmp, home) = home();
-        let args = launch_args(&home, CLAUDE, "ada", "/opt/a b/nightherd-botd").unwrap();
+        let args = launch_args(&home, CLAUDE, "ada", "/opt/a b/nightherd-botd", false).unwrap();
         assert_eq!(args[0], "--settings");
         let settings: Value = serde_json::from_str(&fs::read_to_string(&args[1]).unwrap()).unwrap();
         for event in ["Stop", "StopFailure", "UserPromptSubmit"] {
@@ -189,6 +202,9 @@ mod tests {
         }
         let allowed = settings["permissions"]["allow"].as_array().unwrap();
         assert!(allowed.contains(&json!("mcp__herdr__read_skill")) && !allowed.contains(&json!("mcp__herdr__task")));
+        assert!(!allowed.contains(&json!("mcp__herdr__start_coding")));
+        launch_args(&home, CLAUDE, "ada", "x", true).unwrap();
+        assert!(fs::read_to_string(&args[1]).unwrap().contains("mcp__herdr__start_coding"));
         forget(&home, "ada");
         assert!(!PathBuf::from(&args[1]).exists());
     }
@@ -196,11 +212,11 @@ mod tests {
     #[test]
     fn codex_gets_a_notify_program() {
         let (_tmp, home) = home();
-        let args = launch_args(&home, CODEX, "ada", r"C:\bin\nightherd-botd.exe").unwrap();
+        let args = launch_args(&home, CODEX, "ada", r"C:\bin\nightherd-botd.exe", false).unwrap();
         let root = Value::from(home.root().to_string_lossy()).to_string();
         let notify = format!(r"notify=['C:\bin\nightherd-botd.exe','--home',{root},'hook','codex','ada']");
         assert_eq!(args, ["-c".to_owned(), notify]);
-        assert!(launch_args(&home, "mine", "ada", "x").unwrap().is_empty());
+        assert!(launch_args(&home, "mine", "ada", "x", false).unwrap().is_empty());
     }
 
     #[test]

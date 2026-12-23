@@ -11,6 +11,7 @@ Subagents
       --title <title>       how the lists call it (default: the start of the text)
       --harness <name>, --model <model>, --cwd <dir>
                             instead of the bot's own
+      --coding              coding work, for the coding agent in the settings
       --outlive-parent      go on when the bot's terminal ends
       --keep-open           leave its terminal after the report
       --client-id <key>     starting the same key again returns the first one
@@ -60,7 +61,7 @@ pub(super) fn run(context: &mut Context, action: &str, args: Vec<String>) -> Res
 
 fn start(context: &mut Context, args: Vec<String>) -> Result<()> {
     let values = ["bot", "title", "harness", "model", "cwd", "client-id"];
-    let args = Args::parse(args, &values, &["outlive-parent", "keep-open"])?;
+    let args = Args::parse(args, &values, &["coding", "outlive-parent", "keep-open"])?;
     context.json |= args.switch("json");
     let [text] = args.exactly(["text"])?;
     let mut request = Request::new("task.start").with("text", or_stdin(text)?);
@@ -79,7 +80,7 @@ fn start(context: &mut Context, args: Vec<String>) -> Result<()> {
     if let Some(command) = &args.rest {
         request = request.with("command", json!(command));
     }
-    for (switch, param) in [("outlive-parent", "outlive_parent"), ("keep-open", "keep_open")] {
+    for (switch, param) in [("coding", "coding"), ("outlive-parent", "outlive_parent"), ("keep-open", "keep_open")] {
         if args.switch(switch) {
             request = request.with(param, true);
         }

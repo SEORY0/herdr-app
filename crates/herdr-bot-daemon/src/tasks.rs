@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 use crate::files::{append_line, read_lines, write_atomic};
 use crate::paths::validate_bot_id;
+use crate::replies::GROK;
 use crate::store::{create_private_dir, new_id};
 use crate::time;
 
@@ -59,8 +60,11 @@ pub struct Task {
     pub harness: String,
     /// What runs, without what the daemon adds.
     pub argv: Vec<String>,
-    /// Whether the harness is one whose options are known.
+    /// Whether the harness reports its answers by itself.
     pub known_harness: bool,
+    /// Coding work, for the coding agent the person chose.
+    #[serde(default)]
+    pub coding: bool,
     pub working_directory: PathBuf,
     /// Goes on when the bot's terminal ends.
     pub outlive_parent: bool,
@@ -69,6 +73,9 @@ pub struct Task {
     /// How many reports in a row led to this one (see [`MAX_CHAIN`]).
     #[serde(default)]
     pub chain: u32,
+    /// Somebody outside may have begun it (see `channels`).
+    #[serde(default)]
+    pub outside: bool,
     pub state: TaskState,
     /// The job was typed in.
     #[serde(default)]
@@ -98,6 +105,14 @@ pub struct Task {
     pub cleaned: bool,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl Task {
+    /// Whether it gets its job on the command line: Grok Build does not say
+    /// what it is at, so nobody could tell when it is ready for one.
+    pub fn at_launch(&self) -> bool {
+        self.harness == GROK && self.argv.first().is_some_and(|program| program == GROK)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

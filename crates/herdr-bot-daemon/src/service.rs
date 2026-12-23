@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
@@ -18,7 +18,7 @@ use crate::awake;
 use crate::changes::Subject;
 use crate::channels::Messenger;
 use crate::channels::store::Reader;
-use crate::config::{Autonomy, BotConfig, CONFIG_VERSION, RESERVED_LABELS};
+use crate::config::{Autonomy, BotConfig, CODING_AGENTS, CONFIG_VERSION, RESERVED_LABELS};
 use crate::context;
 use crate::core::{BOT_LABEL, CoreClient, CoreError, Launch, SEEN_LABEL, Status, TASK_LABEL, Terminal, is_bare_shell};
 use crate::ipc::{Endpoint, Request, Response};
@@ -27,15 +27,16 @@ use crate::registry;
 use crate::replies;
 use crate::rooms::{NewRoomMessage, Room, RoomMessage, Target, delivery_key};
 use crate::routines::{RoutineState, RunState};
-use crate::settings::{KeepAwake, Settings};
+use crate::settings::{KeepAwake, Settings, shares};
 use crate::shell::quoted;
 use crate::store::{
-    Event, Kind, Message, NewMessage, NewReply, State, Store, Turn, mark, new_message_id, preview, validate_message_id,
-    validate_text,
+    Event, Kind, Message, NewMessage, NewReply, State, Store, Trail, Turn, mark, new_message_id, preview,
+    validate_message_id, validate_text,
 };
 use crate::tasks;
 use crate::time;
 
+mod assistant;
 mod channels;
 mod knowledge;
 mod overview;
@@ -442,11 +443,14 @@ impl Service {
     fn settings_json(&self) -> Reply {
         let mut settings = to_json(&Settings::load(&self.home)?)?;
         settings["keep_awake_supported"] = json!(awake::SUPPORTED);
+        settings["primary"] = json!(self.primary());
+        settings["coding"]["agents"] = json!(CODING_AGENTS);
         Ok(settings)
     }
 
+    /// Fields left out stay; null clears `primary` and `coding_agent`.
     fn settings_update(&self, params: Params) -> Reply {
-        params.only(&["keep_awake", "caller"])?;
+        params.only(&["keep_awake", "primary", "coding_agent", "coding_autonomy", "projects", "caller"])?;
         self.person_only(&params)?;
         let _store = self.store();
         let mut settings = Settings::load(&self.home)?;
@@ -456,6 +460,20 @@ impl Service {
             }
             settings.keep_awake = keep;
         }
+        if params.has("primary") {
+            settings.primary = params.optional("primary")?;
+            settings.primary.as_ref().map_or(Ok(()), |id| registry::load(&self.home, id).map(drop))?;
+        }
+        if params.has("coding_agent") {
+            settings.coding.agent = params.optional("coding_agent")?;
+        }
+        if let Some(autonomy) = params.optional("coding_autonomy")? {
+            settings.coding.autonomy = autonomy;
+        }
+        if let Some(projects) = params.optional("projects")? {
+            settings.coding.projects = projects;
+        }
+        settings.coding.validate(self.home.root())?;
         settings.save(&self.home)?;
         Ok(json!({ "settings": self.settings_json()? }))
     }
@@ -509,6 +527,7 @@ impl Service {
         bot["soul"] = json!(paths.soul);
         bot["memory"] = json!(paths.memory);
         bot["skills"] = json!(paths.skills);
+        bot["primary"] = json!(self.primary().as_ref() == Some(&config.id));
         Ok(bot)
     }
 
@@ -519,6 +538,7 @@ impl Service {
         let mut config = BotConfig::new(id.clone(), name.unwrap_or(id))?;
         apply_settings(&mut config, &params)?;
         self.may_loosen(&params, Autonomy::Ask)?;
+        self.may_introduce(&params)?;
         self.may_reach(&config)?;
         let mut store = self.store();
         store.finish_deletion(&config.id, self.now())?;
@@ -561,6 +581,7 @@ impl Service {
         let id = params.text("id")?;
         // Before the store is held: core is asked whose terminal the caller's is.
         self.may_loosen(&params, registry::load(&self.home, &id)?.autonomy)?;
+        self.may_introduce(&params)?;
         let store = self.store();
         let mut config = registry::load(&self.home, &id)?;
         if let Some(name) = params.optional::<String>("name")? {
@@ -589,6 +610,21 @@ impl Service {
         Ok(())
     }
 
+    /// The main bot is told the names of the others and what they are for. What
+    /// is written from outside must not get there.
+    fn may_introduce(&self, params: &Params) -> Result<(), ServiceError> {
+        if !params.has("name") && !params.has("about") {
+            return Ok(());
+        }
+        let Some((label, id)) = self.owner(params)? else { return Ok(()) };
+        let store = self.store();
+        let outside = if label == TASK_LABEL { store.tasks.find(&id).is_some_and(|task| task.outside) } else { store.outside(&id) };
+        if outside {
+            return Err(ServiceError::new("not_allowed", "what this comes from was written outside; the person has to say what a bot is called and for"));
+        }
+        Ok(())
+    }
+
     /// What is in the folder of the bots says how far each of them may go, so
     /// one that changes files without asking works somewhere else.
     fn may_reach(&self, config: &BotConfig) -> io::Result<()> {
@@ -599,9 +635,7 @@ impl Service {
         let Some(dir) = &config.working_directory else {
             return invalid("a bot that does things without asking needs a folder to work in".into());
         };
-        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let (real, bots) = (real(dir), real(self.home.root()));
-        if real.starts_with(&bots) || bots.starts_with(&real) {
+        if shares(dir, self.home.root()) {
             let error = format!("{} has the settings of the bots in it; one that does things without asking has to work in another folder", dir.display());
             return invalid(error);
         }
@@ -647,7 +681,16 @@ impl Service {
         }
         self.end_subagents(&id);
         let mut store = self.store();
+        // First: a new bot with this id is not the main one by that.
+        if let Some(mut settings) = Settings::load(&self.home).ok().filter(|settings| settings.primary.as_ref() == Some(&id)) {
+            settings.primary = None;
+            settings.save(&self.home)?;
+        }
         registry::move_to_trash(&self.home, &id)?;
+        let asked: Vec<_> = store.questions().filter(|m| m.bot == id).cloned().collect();
+        for question in asked {
+            self.bring_answer(&mut store, &question, Err("the bot was deleted".into()))?;
+        }
         store.remove_bot(&id, self.now())?;
         registry::empty_trash(&self.home, &id)?;
         replies::forget(&self.home, &id);
@@ -714,7 +757,9 @@ impl Service {
         let mut argv = config.argv().map_err(failed)?;
         let mut told = None;
         if config.command.is_none() {
-            let args = replies::launch_args(&self.home, &config.harness, &config.id, &self.program);
+            // Whoever the person chose for the coding work gets it without another question.
+            let coding = Settings::load(&self.home).is_ok_and(|settings| settings.coding.agent.is_some());
+            let args = replies::launch_args(&self.home, &config.harness, &config.id, &self.program, coding);
             argv.extend(args.map_err(failed)?);
             let tools = replies::tool_args(&self.home, &config.harness, &config.id, &self.program);
             argv.extend(tools.map_err(failed)?);
@@ -775,18 +820,30 @@ impl Service {
 
     fn message_send(&self, params: Params) -> Reply {
         params.only(&["bot", "text", "message_id", "client_id", "deliver"])?;
-        self.enqueue(&params, "bot", Kind::Message, USER.into())
+        self.enqueue(&params, "bot", Kind::Message, USER.into(), None)
     }
 
+    /// With `ask`, the answer comes back to the sender as a message.
     fn dm(&self, params: Params) -> Reply {
-        params.only(&["from", "to", "text", "message_id", "client_id", "deliver"])?;
-        let from = params.text("from")?;
+        params.only(&["from", "to", "text", "message_id", "client_id", "deliver", "ask"])?;
+        let (from, to) = (params.text("from")?, params.text("to")?);
         registry::load(&self.home, &from)?;
-        if from == params.text("to")? {
+        if from == to {
             return Err(ServiceError::new("invalid", "a bot cannot dm itself"));
         }
-        self.may_tell(&self.store(), &from, &registry::load(&self.home, &params.text("to")?)?)?;
-        self.enqueue(&params, "to", Kind::Dm, from)
+        let ask = params.flag("ask")?;
+        let trail = {
+            let store = self.store();
+            self.may_tell(&store, &from, &registry::load(&self.home, &to)?)?;
+            // Sent once more, it is not one more.
+            let known = params.optional::<String>("message_id")?.is_some_and(|id| store.get(&to, &id).is_some());
+            if ask && !known {
+                self.may_ask(&store, &from)?;
+            }
+            let trail = store.trail(&from);
+            Trail { chain: trail.chain + 1, ..trail }
+        };
+        self.enqueue(&params, "to", if ask { Kind::Question } else { Kind::Dm }, from, Some(trail))
     }
 
     /// What a bot answered, for its transcript. Nothing is typed anywhere.
@@ -809,6 +866,7 @@ impl Service {
         let mixed = params.flag("mixed")?;
         let turn = answers.map(|id| Turn { message_id: Some(id).filter(|id| !id.is_empty()), mixed });
         let (id, new) = store.reply(&bot, NewReply { id, text: params.text("text")?, failed, turn, by_routine: false }, self.now())?;
+        self.bring_answers(&mut store);
         self.reflect(&mut store, &config)?;
         Ok(json!({ "bot": bot, "message_id": id, "duplicate": !new }))
     }
@@ -827,7 +885,7 @@ impl Service {
         Ok(json!({ "bot": bot }))
     }
 
-    fn enqueue(&self, params: &Params, to: &str, kind: Kind, from: String) -> Reply {
+    fn enqueue(&self, params: &Params, to: &str, kind: Kind, from: String, trail: Option<Trail>) -> Reply {
         let bot = params.text(to)?;
         let deliver = params.flag("deliver")?;
         let new = NewMessage {
@@ -837,6 +895,7 @@ impl Service {
             text: params.text("text")?,
             message_id: params.optional("message_id")?,
             client_id: params.optional("client_id")?,
+            trail,
         };
         let (mut message, duplicate) = {
             let mut store = self.store();
@@ -1109,6 +1168,7 @@ impl Service {
                 text: store.rooms.prompt(room, message_id, bot, &reply)?,
                 message_id: None,
                 client_id: Some(delivery_key(&definition, message_id, bot)),
+                trail: None,
             };
             match store.enqueue(new, now) {
                 Ok((delivery, _)) => Ok(delivery.message_id),
@@ -1195,7 +1255,7 @@ impl Service {
             self.preface(&mut store, &config, &terminal)
         };
         let (preface, told) = preface.unzip();
-        let text = preface.unwrap_or_default() + &prompt(&message) + &mark(&message);
+        let text = preface.unwrap_or_default() + &self.prompt(&message, &config) + &mark(&message);
         // The store is not locked meanwhile: hc waits for a person to finish typing.
         match self.core.send(&terminal, &text) {
             Ok(()) => {
@@ -1228,6 +1288,15 @@ impl Service {
             }
         }
         Ok(flushed)
+    }
+
+    /// What the bot reads. What another bot wrote says so.
+    fn prompt(&self, message: &Message, config: &BotConfig) -> String {
+        match message.kind {
+            Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
+            Kind::Question => self.question(message, config),
+            Kind::Message | Kind::Room | Kind::Task | Kind::Routine | Kind::Channel | Kind::Reflection | Kind::Answer | Kind::Reply => message.text.clone(),
+        }
     }
 
     /// The bot has no terminal. A program that keeps ending before it is ready
@@ -1318,6 +1387,7 @@ impl Service {
             self.stay_awake();
             self.routines_all(stop);
             self.channels_all();
+            self.answers_all();
             let waiting = self.store().pending_bots();
             for bot in waiting {
                 if self.flushing.taken(&bot) {
@@ -1341,14 +1411,6 @@ impl Service {
         if let Some(hold) = &self.options.awake {
             let _ = hold(false);
         }
-    }
-}
-
-/// What the bot reads. A dm says who wrote it.
-fn prompt(message: &Message) -> String {
-    match message.kind {
-        Kind::Message | Kind::Room | Kind::Task | Kind::Routine | Kind::Channel | Kind::Reflection | Kind::Reply => message.text.clone(),
-        Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
     }
 }
 

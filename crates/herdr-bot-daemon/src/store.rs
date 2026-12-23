@@ -58,6 +58,10 @@ pub enum Kind {
     Message,
     /// From another bot.
     Dm,
+    /// From another bot, which gets the answer back (see `service::assistant`).
+    Question,
+    /// What came of such a question; `from` is the bot that was asked.
+    Answer,
     /// From a room, with its context (see `rooms`).
     Room,
     /// The end of a subagent, with its report; `from` is its id (see `tasks`).
@@ -91,7 +95,7 @@ pub enum Event {
     Revoked,
     /// Found half-delivered after a restart and queued again.
     Recovered,
-    /// This bot wrote a dm to `message.bot`.
+    /// This bot wrote to `message.bot`.
     Sent,
     /// This bot ended a turn with these words, for the person.
     Replied,
@@ -119,6 +123,9 @@ pub struct Message {
     pub next_attempt_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// What led to it, if another bot wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail: Option<Trail>,
     /// The terminal of the last attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
@@ -127,6 +134,16 @@ pub struct Message {
     pub revoked: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// What led to something a bot does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trail {
+    /// So many questions and jobs in a row, without a word from anybody else.
+    pub chain: u32,
+    /// Somebody outside may have begun it (see `channels`).
+    #[serde(default)]
+    pub outside: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +165,8 @@ pub struct NewMessage {
     pub message_id: Option<String>,
     /// The caller's idempotency key, unique per recipient and sender.
     pub client_id: Option<String>,
+    /// For what another bot wrote.
+    pub trail: Option<Trail>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -176,8 +195,10 @@ struct Log {
     next_seq: u64,
     /// Messages to this bot, oldest first.
     messages: Vec<Message>,
-    /// Ids of the dms this bot wrote.
+    /// Ids of what this bot wrote to others.
     sent: HashSet<String>,
+    /// Questions of this bot whose answers are in its queue, or were.
+    told: HashSet<String>,
     /// Ids of what this bot answered.
     replies: HashSet<String>,
     turns: Turns,
@@ -189,6 +210,9 @@ struct Log {
     /// Something is typed in since that turn began. Its answer may still be on
     /// the way, but the next prompt begins another turn.
     turn_over: bool,
+    /// That turn is the first since something was typed in, and the harness
+    /// did not name it. So it may be that.
+    unnamed: bool,
     answers: HashMap<String, Answer>,
     last: Option<Said>,
 }
@@ -400,6 +424,7 @@ impl Store {
                     launches: 0,
                     next_attempt_ms: None,
                     last_error: None,
+                    trail: new.trail,
                     terminal: None,
                     revoked: None,
                     created_at: at.clone(),
@@ -410,7 +435,7 @@ impl Store {
             }
         };
         // Also on a repeat: a crash may have come between the two logs.
-        if message.kind == Kind::Dm
+        if matches!(message.kind, Kind::Dm | Kind::Question)
             && !self
                 .logs
                 .get(&message.from)
@@ -447,6 +472,7 @@ impl Store {
             launches: 0,
             next_attempt_ms: None,
             last_error: None,
+            trail: None,
             terminal: None,
             revoked: None,
             created_at: at.clone(),
@@ -456,29 +482,70 @@ impl Store {
         Ok((id, true))
     }
 
-    /// Whether what the bot does now may come from somebody outside (see
-    /// `channels`): that was the last it was sent, and nothing says that
-    /// something else began the present turn.
-    pub fn outside(&self, bot: &str) -> bool {
-        let Some(log) = self.logs.get(bot) else { return false };
-        if log.turn.as_ref().is_some_and(|turn| turn.message_id.is_none()) {
-            return false;
+    /// The message that began the bot's present turn: the one its harness
+    /// names, or else the last one typed in. None if it was something else,
+    /// such as the person typing.
+    fn began(&self, bot: &str) -> Option<&Message> {
+        let log = self.logs.get(bot)?;
+        match log.turn.as_ref().filter(|_| !log.turn_over && !log.unnamed) {
+            Some(turn) => log.typed().find(|m| Some(&m.message_id) == turn.message_id.as_ref()),
+            None => log.typed().max_by_key(|m| &m.updated_at),
         }
-        let last = log.messages.iter().filter(|m| m.state == State::Delivered).max_by_key(|m| &m.updated_at);
-        last.is_some_and(|m| match m.kind {
+    }
+
+    /// Whether a message may come from somebody outside (see `channels`), also
+    /// through other bots and jobs.
+    fn from_outside(&self, message: &Message) -> bool {
+        match message.kind {
             Kind::Channel => true,
-            Kind::Room => m.client_id.as_ref().is_some_and(|key| self.rooms.from_outside(key)),
-            _ => false,
-        })
+            Kind::Room => message.client_id.as_ref().is_some_and(|key| self.rooms.from_outside(key)),
+            Kind::Task => self.tasks.find(&message.from).is_some_and(|task| task.outside),
+            _ => message.trail.is_some_and(|trail| trail.outside),
+        }
+    }
+
+    /// Whether what the bot does now may.
+    pub fn outside(&self, bot: &str) -> bool {
+        self.began(bot).is_some_and(|message| self.from_outside(message))
+    }
+
+    /// Whether anything did since the bot last looked back at its turns.
+    pub fn outside_lately(&self, bot: &str) -> bool {
+        let Some(log) = self.logs.get(bot) else { return false };
+        let last = log.typed().filter(|m| m.kind == Kind::Reflection).map(|m| &m.updated_at).max();
+        log.typed().any(|m| Some(&m.updated_at) > last && self.from_outside(m))
+    }
+
+    /// What leads to the bot's present turn, as far as the daemon began it.
+    pub fn trail(&self, bot: &str) -> Trail {
+        let Some(began) = self.began(bot) else { return Trail::default() };
+        let chain = match began.kind {
+            // One more than the job it was told about.
+            Kind::Task => self.tasks.find(&began.from).map_or(0, |task| task.chain + 1),
+            _ => began.trail.map_or(0, |trail| trail.chain),
+        };
+        Trail { chain, outside: self.from_outside(began) }
+    }
+
+    /// Questions between bots that the asking one was told nothing of yet.
+    pub fn questions(&self) -> impl Iterator<Item = &Message> {
+        let asked = self.logs.values().flat_map(|log| log.messages.iter().filter(|m| m.kind == Kind::Question));
+        asked.filter(|m| !self.logs.get(&m.from).is_some_and(|log| log.told.contains(&m.message_id)))
     }
 
     /// The harness is about to begin a turn, or was told more during one.
     pub fn prompted(&mut self, bot: &str, message_id: Option<String>) {
         let log = self.logs.entry(bot.to_owned()).or_default();
         let over = std::mem::take(&mut log.turn_over);
+        // Right after a delivery it can only be that one. Another name is part of what somebody wrote.
+        let typed = log.typed().max_by_key(|m| &m.updated_at).map(|m| &m.message_id);
+        let message_id = message_id.filter(|id| !over || Some(id) == typed);
         match &mut log.turn {
-            Some(turn) if !over && turn.message_id.is_some() && message_id.is_none() => turn.mixed = true,
-            turn => *turn = Some(Turn { message_id, mixed: false }),
+            Some(turn) if !over && (turn.message_id.is_some() || log.unnamed) && message_id.is_none() => turn.mixed = true,
+            turn => {
+                log.unnamed = over && message_id.is_none();
+                *turn = Some(Turn { message_id, mixed: false });
+            }
         }
     }
 
@@ -653,6 +720,12 @@ impl Store {
 }
 
 impl Log {
+    /// What the bot has read, and what is being typed in: its turn may begin
+    /// before core says that all of it is there.
+    fn typed(&self) -> impl Iterator<Item = &Message> {
+        self.messages.iter().filter(|m| matches!(m.state, State::Delivering | State::Delivered))
+    }
+
     fn apply(&mut self, bot: &str, entry: HistoryEntry) {
         self.next_seq = entry.seq + 1;
         let mut message = entry.message;
@@ -660,7 +733,7 @@ impl Log {
         self.turns.count(entry.event, message.kind);
         // The rest is between the daemon and the bot, not something somebody said.
         let said = match entry.event {
-            Event::Queued => matches!(message.kind, Kind::Message | Kind::Dm),
+            Event::Queued => matches!(message.kind, Kind::Message | Kind::Dm | Kind::Question),
             Event::Replied => !(reflecting && message.kind == Kind::Reply || says_nothing(&message.text)),
             event => event == Event::Sent,
         };
@@ -674,6 +747,7 @@ impl Log {
             });
         }
         match entry.event {
+            Event::Queued if message.kind == Kind::Answer => self.told.extend(message.client_id.clone()),
             Event::Delivering => self.turn_over = true,
             // Unless the answer was quicker.
             Event::Delivered => self.asked = (marked(message.kind) && !self.answers.contains_key(&message.message_id)).then(|| message.message_id.clone()),
@@ -743,7 +817,7 @@ pub fn preview(text: &str) -> String {
 
 /// Kinds whose answers matter to the daemon.
 fn marked(kind: Kind) -> bool {
-    matches!(kind, Kind::Routine | Kind::Channel)
+    matches!(kind, Kind::Routine | Kind::Channel | Kind::Question)
 }
 
 const MARK: &str = "[herdr message ";
@@ -842,6 +916,7 @@ mod tests {
             text: text.into(),
             message_id: None,
             client_id: client_id.map(Into::into),
+            trail: None,
         }
     }
 
