@@ -1034,6 +1034,19 @@ before: `claude` named only messages with a mark, so that a message from outside
 - Plain dms between bots have no limit in a row, as before.
 - As in Phase 3, the caller is known by its terminal: a program that runs as the same user and sets out to deceive could pass for the person.
 
+## Phase 13: a calm look
+
+Phase 9 had put bots between the spaces and the agents. Now talking to them has a view of its own, and all that is drawn for bots was drawn anew. How it works since then is said where it belongs: the two views
+and the button between them under Phase 9, the chat under Phase 2. This is on what it is made of.
+
+- `look.js` has the shapes that all pages share: cards, rows, round buttons, switches, lists of choices, the place to write. A page only puts them together. Corners are round, and space parts things, not lines.
+- What stands out of a page is mixed from the theme's own `background` and `foreground` (`card`, `edge`, `lit`), so that every theme has it. Color is for faces, for code, and for what needs the person.
+- `night`, nearly black and without a tint, is the default where windows are dark. `graphite`, `ink`, `moss` and `paper` are as they were.
+- A theme can have dark terminals in light windows. Then the pages lie on what the windows are made of (`legible`).
+- The sidebar, the tabs and the menus around the terminals (`sheet-side`, `sheet-tabs`, `menu`) have the same shapes, so that the two views are one window.
+
+In `src/`, for every mod and layout: the gap for a Mac's window buttons is found also where the sidebar is deeper in the layout, and code blocks in a mod's Markdown have round corners.
+
 ## Roadmap
 
 | Phase | Goal |
@@ -1049,6 +1062,7 @@ before: `claude` named only messages with a mark, so that a message from outside
 | **8** | Working while nobody looks: levels of autonomy, starting at login, staying awake, and one look at what was done and what waits. |
 | **9** | Terminals and bots in one window: a view for each, one button between them that follows the work, and a panel beside each chat. |
 | **11** | A main bot that knows the others and asks them, and coding work for the agent the person chose. |
+| **13** | A calm look: talking to bots has a view of its own, and all of it is made of the same few shapes. |
 
 `nightherd-botd` is a program of its own that has to be installed. The window starts it when there are bots (Phase 9), the system does
 at login if the person says so (Phase 8), and `nightherd-botd core ensure` does at any time.
