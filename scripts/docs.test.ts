@@ -33,11 +33,11 @@ describe("CLI examples", () => {
   });
 
   test("reports inline and fenced examples with file and line", () => {
-    expect(checkMarkdown("README.md", "Text `nightherd wat`.\n\n```sh\nherdr-app ls --wat\n```", ref)).toEqual([
+    expect(checkMarkdown("README.md", "Text `nightherd wat`.\n\n```sh\nnightherd ls --wat\n```", ref)).toEqual([
       "README.md:1: unknown command or flag: wat",
       "README.md:4: unknown flag for ls: --wat",
     ]);
-    expect(checkMarkdown("docs/example.md", "~~~sh\nherdr-app do pane.split \\\n  --wat right\n~~~", ref)).toEqual(["docs/example.md:2: unknown flag for do: --wat"]);
+    expect(checkMarkdown("docs/example.md", "~~~sh\nnightherd do pane.split \\\n  --wat right\n~~~", ref)).toEqual(["docs/example.md:2: unknown flag for do: --wat"]);
     expect(checkMarkdown("README.md", "Plain prose nightherd wat is not code.", ref)).toEqual([]);
   });
 });
