@@ -495,6 +495,7 @@ struct LaunchView {
     tab: Option<String>,
     pane: Option<String>,
     block: Option<String>,
+    covered: bool,
 }
 
 pub struct AppWindow {
@@ -2948,6 +2949,7 @@ impl AppWindow {
             tab: self.model.active_tab().map(|tab| tab.id.clone()),
             pane: self.focused_pane.clone(),
             block: self.focused_block.clone(),
+            covered: !self.shown_chrome().covering_tab().is_empty(),
         };
         if view != self.launch_view {
             self.launch_view = view;
@@ -3084,6 +3086,9 @@ impl AppWindow {
         // Follow the launch folder until the first live folder report arrives.
         if !cwd.is_empty() {
             self.cwds.insert(address.to_owned(), cwd);
+        }
+        if focus {
+            self.uncover_tab();
         }
         Ok(result)
     }
@@ -3433,8 +3438,39 @@ impl AppWindow {
         if implicit_close && self.overlays.iter().any(|o| o.kind.modal_keys())
         {
             self.run("overlay.close", json!({}), window, cx);
+        } else if implicit_close && self.uncover_tab() {
+            // The same for a page that covers the tab in a stack.
+            self.sync(window, cx);
         } else {
             self.run(name, args, window, cx);
+        }
+    }
+
+    /// Brings the tab's block forward where another child of a stack (a home
+    /// page) covers it. Returns whether one did.
+    fn uncover_tab(&mut self) -> bool {
+        let covering = self.shown_chrome().covering_tab();
+        for (stack, child) in &covering {
+            self.chrome_mut().select(stack, child);
+        }
+        !covering.is_empty()
+    }
+
+    /// Whether the command just chose what the tab's block shows: whoever
+    /// chooses a space, a tab, a pane or an agent wants to see it.
+    fn chose_tab(&self, name: &str, args: &Value) -> bool {
+        if self.reply.as_ref().is_some_and(|reply| reply.get("error").is_some()) {
+            return false;
+        }
+        match name {
+            "space.select" | "space.next" | "space.prev" | "tab.select" | "tab.next" | "tab.prev"
+            | "pane.focus" | "pane.split" | "terminal.show" | "terminal.keep" => true,
+            "tab.new" => Self::focus(args) == Some(true),
+            // One without a pane shows in an agent block, if anywhere.
+            "agent.focus" | "agent.next" | "agent.prev" | "agent.select" => {
+                self.agent.as_deref().is_some_and(|agent| self.model.pane_of(agent).is_some())
+            }
+            _ => false,
         }
     }
 
@@ -4316,6 +4352,9 @@ impl AppWindow {
                 tracing::warn!("command {other:?} is listed but not handled");
                 return;
             }
+        }
+        if self.chose_tab(name, a) {
+            self.uncover_tab();
         }
         self.sync(window, cx);
     }
@@ -8511,6 +8550,61 @@ export default class extends View {
         assert!(!pane_focused(cx), "hidden, the pane can't hold the keyboard");
         select("main", cx);
         assert!(pane_focused(cx));
+    }
+
+    #[test]
+    fn choosing_a_tab_behind_a_page_shows_it() {
+        in_own_process("tab_chosen_behind_a_page");
+    }
+
+    /// Whoever chooses a space or a tab wants to see it, and a close key means
+    /// the page that shows, not the tab behind it.
+    #[gpui::test]
+    fn tab_chosen_behind_a_page(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_chosen_behind_a_page") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "page", "", json!({
+            "id": "center", "type": "stack", "active": "work", "children": [
+                { "id": "work", "type": "column", "children": [{ "id": "main", "type": "block", "content": { "tab": "active" } }] },
+                { "id": "home", "type": "block", "content": { "mod": "page" } }
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            for (space, tab, pane, terminal) in [("sp1", "tb1", "p1", "t1"), ("sp2", "tb2", "p2", "t2")] {
+                this.model.add_space(space, "", "/tmp", crate::model::Tab::new(tab, "", pane, terminal));
+            }
+            this.sync(window, cx);
+            let shown = |this: &super::AppWindow| this.shown_chrome().active_child().map(|n| n.id.clone()).unwrap();
+            // sp2 is chosen already: choosing it again shows it all the same.
+            for (name, args) in [
+                ("space.select", json!({ "id": "sp2" })), ("space.next", json!({})), ("tab.select", json!({ "index": 1 })),
+                ("tab.next", json!({})), ("pane.focus", json!({ "pane": "p1" })), ("tab.new", json!({ "mod": "page" })),
+            ] {
+                this.run("layout.select", json!({ "stack": "center", "child": "home" }), window, cx);
+                assert_eq!(shown(this), "home");
+                let reply = this.run_as(name, args, true, window, cx);
+                assert!(reply.get("error").is_none(), "{name}: {reply}");
+                assert_eq!(shown(this), "work", "{name} shows what it chose");
+            }
+            this.run("layout.select", json!({ "stack": "center", "child": "home" }), window, cx);
+            for (name, args) in [
+                ("tab.new", json!({ "mod": "page", "focus": false })), ("tab.rename", json!({ "name": "later" })),
+                ("space.move", json!({ "id": "sp2", "index": 1 })), ("space.select", json!({ "id": "gone" })), ("tab.new", json!({ "mod": "gone" })),
+            ] {
+                this.run_as(name, args, false, window, cx);
+                assert_eq!(shown(this), "home", "{name} chooses nothing");
+            }
+            let tabs = |this: &super::AppWindow| this.model.spaces.iter().map(|s| s.tabs.len()).sum::<usize>();
+            let before = tabs(this);
+            for name in ["tab.close", "pane.close"] {
+                this.run("layout.select", json!({ "stack": "center", "child": "home" }), window, cx);
+                this.run_action(name, window, cx);
+                assert_eq!((shown(this).as_str(), tabs(this)), ("work", before), "{name} closes the page");
+            }
+        }));
     }
 
     #[test]

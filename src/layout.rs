@@ -825,6 +825,24 @@ impl Node {
         }
     }
 
+    /// The stacks that show another child than the one the tab's block is in,
+    /// outermost first, each with that child. Empty while a tab's block shows,
+    /// and where one is hidden: no stack brings that back.
+    pub fn covering_tab(&self) -> Vec<(String, String)> {
+        let shows_tab = |n: &&Node| matches!(n.content(), Some(Content::Context { .. }));
+        if self.visible_blocks().iter().any(shows_tab) {
+            return vec![];
+        }
+        let path = self.walk().into_iter().find(shows_tab).and_then(|n| self.path_to(&n.id)).unwrap_or_default();
+        if path.iter().any(|id| self.find(id).is_some_and(|n| n.hidden)) {
+            return vec![];
+        }
+        path.windows(2)
+            .filter(|pair| self.find(&pair[0]).and_then(Node::active_child).is_some_and(|shown| shown.id != pair[1]))
+            .map(|pair| (pair[0].clone(), pair[1].clone()))
+            .collect()
+    }
+
     /// Removes the node `id`. A row/column left with one child is replaced by
     /// that child (which takes its slot's size); stacks are kept even empty.
     pub fn remove(&mut self, id: &str) -> Option<Node> {
@@ -1284,6 +1302,37 @@ mod tests {
         assert_eq!(n.visible_blocks().iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["b"]);
         n.find_mut("b").unwrap().hidden = true;
         assert_eq!(n.active_child().map(|c| c.id.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn stacks_that_cover_the_tab() {
+        let tree = |outer: &str, inner: &str, hidden: bool| -> Node {
+            serde_json::from_value(serde_json::json!({ "id": "root", "type": "row", "children": [
+                { "id": "side", "type": "block", "content": { "mod": "side" } },
+                { "id": "outer", "type": "stack", "active": outer, "children": [
+                    { "id": "work", "type": "column", "hidden": hidden, "children": [
+                        { "id": "inner", "type": "stack", "active": inner, "children": [
+                            { "id": "main", "type": "block", "content": { "tab": "active" } },
+                            { "id": "board", "type": "block", "content": { "mod": "board" } }
+                        ] }
+                    ] },
+                    { "id": "home", "type": "block", "content": { "mod": "home" } }
+                ] }
+            ] })).unwrap()
+        };
+        let pairs = |list: &[(&str, &str)]| list.iter().map(|(s, c)| (s.to_string(), c.to_string())).collect::<Vec<_>>();
+        assert_eq!(tree("work", "main", false).covering_tab(), []);
+        assert_eq!(tree("home", "main", false).covering_tab(), pairs(&[("outer", "work")]));
+        assert_eq!(tree("home", "board", false).covering_tab(), pairs(&[("outer", "work"), ("inner", "main")]));
+        // Hidden, no stack brings it back.
+        assert_eq!(tree("work", "main", true).covering_tab(), []);
+        let mut n = tree("home", "board", false);
+        for (stack, child) in n.covering_tab() {
+            assert!(n.select(&stack, &child));
+        }
+        assert_eq!(n.visible_blocks().iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["side", "main"]);
+        // A layout without a tab's block has nothing to bring forward.
+        assert_eq!(Node::block("a", Content::Terminal { terminal: "t1".into() }).covering_tab(), []);
     }
 
     #[test]
