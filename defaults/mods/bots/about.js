@@ -61,7 +61,7 @@ export class PanelTabs {
     const names = { about: "About", memory: "Memory", library: "Library", jobs: "Jobs", changes: "Changes", files: "Files" };
     const count = { memory: bot?.pending_changes ?? 0, jobs };
     return h_flex().id("bots-tabs").size_full().px(6).items_center().overflow_x_scroll().bg(t.background).border_b(1).border_color(t.border).role("tab_list")
-      .children(Object.entries(names).map(([key, name]) => h_flex().id(`bots-beside-${key}`).flex_none().h(26).px(8).gap(5).items_center().rounded(7).role("tab").text_size(12)
+      .children(Object.entries(names).map(([key, name]) => h_flex().id(`bots-beside-${key}`).flex_none().h(26).px(6).gap(4).items_center().rounded(7).role("tab").text_size(12)
         .text_color(tab === key ? t.foreground : t.muted).when(tab === key, (el) => el.bg(t.selected).font_medium())
         .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => open(key))
         .child(name)
