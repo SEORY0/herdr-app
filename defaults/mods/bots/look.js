@@ -59,7 +59,7 @@ export function pill(ui, t, id, { icon, mark, label, tip, on = false, more = fal
  */
 export function dropdown(ui, t, menus, id, trigger, choices, { width = 250 } = {}) {
   const { div, h_flex, v_flex, svg, Popup } = ui;
-  const close = (cx) => { menus.open = null; menus.closed = Date.now(); cx.notify(); };
+  const close = (cx) => { menus.open = null; menus.closed = { id, at: Date.now() }; cx.notify(); };
   const open = menus.open === id;
   const head = (text) => text ? div().flex_none().px(9).pt(7).pb(3).text_size(11).text_color(t.dim).child(text) : div().flex_none().h(1).mx(9).my(5).bg(t.border);
   const row = (one) => h_flex().id(`${id}-${one.key}`).flex_none().min_h(32).px(9).py(5).gap(9).items_center().rounded(7).role("menu_item").text_color(t.foreground)
@@ -77,7 +77,7 @@ export function dropdown(ui, t, menus, id, trigger, choices, { width = 250 } = {
 
 /** Opens a dropdown, or closes it. */
 export function flip(menus, id, cx) {
-  if (Date.now() - (menus.closed ?? 0) < 250) return;
+  if (menus.closed?.id === id && Date.now() - menus.closed.at < 250) return;
   menus.open = menus.open === id ? null : id;
   cx.notify();
 }
