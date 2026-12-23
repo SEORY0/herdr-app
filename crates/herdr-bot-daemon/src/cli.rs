@@ -16,6 +16,7 @@ use herdr_bot_daemon::store::new_message_id;
 use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, autostart, daemon, ipc, replies, time};
 
 mod background;
+mod choices;
 mod knowledge;
 mod library;
 mod mcp;
@@ -332,7 +333,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     if ["help", "--help", "-h"].contains(&command.as_str())
         || args.iter().take_while(|a| *a != "--").any(asks_help)
     {
-        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n{}\n{}\n{}\n", knowledge::HELP, library::HELP, tasks::HELP, routines::HELP, channels::HELP, background::HELP)));
+        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n", choices::HELP, knowledge::HELP, library::HELP, tasks::HELP, routines::HELP, channels::HELP, background::HELP)));
         return Ok(());
     }
     if ["version", "--version", "-V"].contains(&command.as_str()) {
@@ -355,7 +356,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         json,
         direct: Cell::new(false),
     };
-    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change", "library", "task", "routine", "channel", "settings", "autostart"].contains(&command.as_str());
+    let group = ["bot", "choice", "queue", "room", "core", "soul", "memory", "skill", "change", "library", "task", "routine", "channel", "settings", "autostart"].contains(&command.as_str());
     let action = if group && !args.is_empty() { args.remove(0) } else { String::new() };
     let context = &mut context;
     match (command.as_str(), action.as_str()) {
@@ -373,6 +374,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("bot", "delete") => bot_delete(context, args),
         ("send", _) => send(context, args),
         ("dm", _) => dm(context, args),
+        ("choice", _) => choices::run(context, &action, args),
         ("queue", "list") => queue_list(context, args),
         ("queue", "flush") => queue_flush(context, args),
         ("history", _) => history(context, args),
@@ -672,8 +674,9 @@ fn reply(context: &mut Context, args: Vec<String>) -> Result<()> {
     context.show(&request, |body| word(&body["message_id"]))
 }
 
-/// Run by a harness at the begin and the end of a turn. Whatever goes wrong here must not
-/// trouble it, so this prints nothing and only complains on standard error.
+/// Run by a harness at the begin and the end of a turn, and when it would ask the person something.
+/// Whatever goes wrong here must not trouble it, so this only complains on standard error. It prints
+/// something only when such a question is in the chat instead.
 fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
     let ([harness, bot], input) = match &args[..] {
         [harness, bot] => ([harness, bot], None),
@@ -685,6 +688,7 @@ fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
     let done = input.and_then(|input| replies::parse(harness, &input)).and_then(|report| {
         let request = match report {
             None => return Ok(()),
+            Some(replies::Report::Ask { id, questions }) => choices::ask(bot, questions, id),
             Some(replies::Report::Prompt(id)) => Request::new("bot.prompt").with("bot", bot.as_str()).with("message_id", id),
             Some(replies::Report::Reply(reply)) => {
                 let mut request = Request::new("bot.reply").with("bot", bot.as_str()).with("text", reply.text).with("message_id", reply.id);
@@ -697,12 +701,16 @@ fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
                 request
             }
         };
-        context.ask(&request).map(drop).map_err(|e| match e {
+        let done = context.ask(&request).map_err(|e| match e {
             Failure::Usage(error) | Failure::Failed(_, error) => error,
-        })
+        })?;
+        if done["choices"].is_array() {
+            out(&replies::instead(choices::SHOWN));
+        }
+        Ok(())
     });
     if let Err(error) = done {
-        eprintln!("nightherd-botd: the answer of {bot} was not recorded: {error}");
+        eprintln!("nightherd-botd: what {bot} said was not recorded: {error}");
     }
     Ok(())
 }

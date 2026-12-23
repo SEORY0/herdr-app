@@ -16,7 +16,7 @@ use crate::context;
 use crate::library;
 use crate::core::{BOT_LABEL, CoreError, Launch, SEEN_LABEL, Status, TASK_LABEL};
 use crate::registry;
-use crate::replies;
+use crate::replies::{self, Runs};
 use crate::settings::Settings;
 use crate::store::{Kind, MAX_TEXT_BYTES, NewMessage, Store, validate_message_id, validate_text};
 use crate::tasks::{self, Task, TaskState};
@@ -452,10 +452,10 @@ impl Service {
         let parent = self.core.find(BOT_LABEL, &task.bot)?.map(|t| t.address);
         let mut argv = task.argv.clone();
         if task.at_launch() {
-            argv.extend(replies::launch_args(&self.home, &task.harness, &task.id, &self.program, false)?);
+            argv.extend(replies::launch_args(&self.home, &task.harness, &task.id, &self.program, Runs::Job)?);
             argv.extend(context::job_args(&self.home, &task.harness, &task.id, &job(task, &self.command(), &self.skills_for(task)))?);
         } else if task.known_harness {
-            argv.extend(replies::launch_args(&self.home, &task.harness, &task.id, &self.program, false)?);
+            argv.extend(replies::launch_args(&self.home, &task.harness, &task.id, &self.program, Runs::Job)?);
             if task.run.is_some() {
                 // The bot itself, in a session of its own.
                 let config = registry::load(&self.home, &task.bot)?;

@@ -3,6 +3,7 @@
 
 use super::*;
 use herdr_bot_daemon::config::CODING_AGENTS;
+use herdr_bot_daemon::settings::Settings;
 use std::io::BufRead;
 
 /// The newest protocol this was written against. Older ones differ in nothing used here.
@@ -10,18 +11,20 @@ const PROTOCOL: &str = "2025-06-18";
 
 const INSTRUCTIONS: &str = "Tools of nightherd-botd, the program that runs you as a bot. Use `task` to hand a long or separate \
 job to a subagent and go on; its report reaches you as a message, so do not wait or poll for it. Use `start_coding` the same way \
-for coding work in a project, and `ask_bot` for what another of the person's bots is for. Use `propose_routine` when \
-something should happen again and again, or later; never wait or loop yourself.";
+for coding work in a project, and `ask_bot` for what another of the person's bots is for. Use `ask_person` when only the person can \
+decide and the answer is one of a few: they see it in their chat with you, and nobody may be at your terminal. Use `propose_routine` \
+when something should happen again and again, or later; never wait or loop yourself.";
 
 pub(super) fn run(context: &mut Context, args: Vec<String>) -> Result<()> {
     let ([bot], _) = plain(context, args, ["bot"], &[], &[])?;
+    let coding = Settings::load(&context.home).is_ok_and(|settings| settings.coding.agent.is_some());
     let stdin = std::io::stdin().lock();
     for line in stdin.lines() {
         let line = line.map_err(|e| failed("io", e))?;
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(answer) = answer(&line, |request| context.ask(request), &bot) {
+        if let Some(answer) = answer(&line, |request| context.ask(request), &bot, coding) {
             let mut stdout = std::io::stdout().lock();
             let sent = writeln!(stdout, "{answer}").and_then(|()| stdout.flush());
             if sent.is_err() {
@@ -32,8 +35,8 @@ pub(super) fn run(context: &mut Context, args: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// The answer to one message; none for a notification.
-fn answer(line: &str, ask: impl Fn(&Request) -> Result<Value>, bot: &str) -> Option<Value> {
+/// The answer to one message; none for a notification. `coding` is whether the person said who does the coding work.
+fn answer(line: &str, ask: impl Fn(&Request) -> Result<Value>, bot: &str, coding: bool) -> Option<Value> {
     let error = |id: Value, code: i32, message: String| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } });
     let Ok(message) = serde_json::from_str::<Value>(line) else {
         return Some(error(Value::Null, -32700, "not JSON".into()));
@@ -48,7 +51,7 @@ fn answer(line: &str, ask: impl Fn(&Request) -> Result<Value>, bot: &str) -> Opt
             "instructions": INSTRUCTIONS,
         }),
         Some("ping") => json!({}),
-        Some("tools/list") => json!({ "tools": tools() }),
+        Some("tools/list") => json!({ "tools": tools(coding) }),
         Some("tools/call") => {
             let name = params["name"].as_str().unwrap_or_default();
             let Some(request) = request(name, &params["arguments"], bot) else {
@@ -68,13 +71,18 @@ fn answer(line: &str, ask: impl Fn(&Request) -> Result<Value>, bot: &str) -> Opt
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-fn tools() -> Value {
+fn tools(coding: bool) -> Value {
     let text = |description: &str| json!({ "type": "string", "description": description });
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
-        json!({
+        let mut tool = json!({
             "name": name, "description": description,
             "inputSchema": { "type": "object", "properties": properties, "required": required, "additionalProperties": false },
-        })
+        });
+        if replies::unasked(coding).any(|one| one == name) {
+            // codex stands still and asks before a tool that does not say so.
+            tool["annotations"] = json!({ "destructiveHint": false, "openWorldHint": false });
+        }
+        tool
     };
     let id = text("The subagent's id, as task returned it");
     json!([
@@ -114,6 +122,24 @@ fn tools() -> Value {
              so say all it needs. Returns at once; its answer comes as a message.",
             json!({ "bot": text("Its id, as list_bots has it"), "question": text("The whole question or job") }),
             &["bot", "question"]
+        ),
+        tool(
+            "ask_person",
+            "Ask the person to pick one of a few answers, when you cannot go on well without their decision. They see the question in their \
+             chat with you, with a button for each answer, and may write something else instead. Returns at once; the answer comes as a \
+             message, maybe much later. Not for what you can find out or decide yourself.",
+            json!({
+                "question": text("The whole question, in the person's language, with what depends on it"),
+                "options": {
+                    "type": "array", "minItems": 2, "maxItems": 6, "description": "The answers. If you would pick one, put it first and say so",
+                    "items": {
+                        "type": "object", "required": ["label"], "additionalProperties": false,
+                        "properties": { "label": text("A few words"), "description": text("What it comes down to, if the label does not say it") },
+                    },
+                },
+                "several": { "type": "boolean", "description": "They may pick more than one" },
+            }),
+            &["question", "options"]
         ),
         tool(
             "remember",
@@ -203,6 +229,10 @@ fn request(tool: &str, given: &Value, bot: &str) -> Option<Request> {
             let asked = Request::new("dm").with("from", bot).with("ask", true).with("message_id", new_message_id(time::now_ms()));
             pass(asked, &[("bot", "to"), ("question", "text")])
         }
+        "ask_person" => {
+            let asked = ["question", "options", "several"].into_iter().filter(|key| !given[*key].is_null()).map(|key| (key.to_owned(), given[key].clone()));
+            choices::ask(bot, json!([asked.collect::<Map<_, _>>()]), None)
+        }
         "check_subagent" if given["id"].is_string() => pass(Request::new("task.show"), &[("id", "id")]),
         "check_subagent" => Request::new("task.list").with("bot", bot),
         "stop_subagent" => by_caller(pass(Request::new("task.stop"), &[("id", "id")])),
@@ -237,6 +267,7 @@ fn said(tool: &str, body: &Value, bot: &str) -> String {
             "Asked {}. Its answer will reach you as a message; go on with something else or end your turn.",
             word(&body["message"]["bot"])
         ),
+        "ask_person" => choices::SHOWN.into(),
         "list_bots" => {
             let others = items(&body["bots"]).filter(|other| other["id"] != bot).map(|other| {
                 let more = [("name", "name"), ("about", "is for"), ("working_directory", "works in"), ("primary", "main bot")];
@@ -290,7 +321,7 @@ mod tests {
             "skill.show" => Err(Failure::Failed("not_found".into(), "no such skill".into())),
             _ => Ok(json!({ "op": request.op, "params": request.params })),
         };
-        answer(&message.to_string(), ask, "ada")
+        answer(&message.to_string(), ask, "ada", false)
     }
 
     #[test]
@@ -303,12 +334,26 @@ mod tests {
         assert_eq!(list["id"], "x");
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         let known = [
-            "task", "start_coding", "check_subagent", "stop_subagent", "list_bots", "ask_bot", "remember", "propose_routine", "list_routines",
-            "list_channels", "post_to_channel", "read_skill", "propose_skill",
+            "task", "start_coding", "check_subagent", "stop_subagent", "list_bots", "ask_bot", "ask_person", "remember", "propose_routine",
+            "list_routines", "list_channels", "post_to_channel", "read_skill", "propose_skill",
         ];
         assert_eq!(names, known);
         assert_eq!(call(json!({"id": 1, "method": "resources/list"})).unwrap()["error"]["code"], -32601);
-        assert_eq!(answer("{", |_| Ok(json!({})), "ada").unwrap()["error"]["code"], -32700);
+        assert_eq!(answer("{", |_| Ok(json!({})), "ada", false).unwrap()["error"]["code"], -32700);
+    }
+
+    #[test]
+    fn a_tool_says_when_it_needs_no_question() {
+        let quiet = |coding| {
+            let list = tools(coding);
+            let says = |t: &&Value| t["annotations"] == json!({ "destructiveHint": false, "openWorldHint": false });
+            list.as_array().unwrap().iter().filter(says).map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        let (before, after) = (quiet(false), quiet(true));
+        assert_eq!(before.len(), replies::unasked(false).count());
+        assert!(before.iter().any(|name| name == "ask_person") && !before.iter().any(|name| ["task", "start_coding", "stop_subagent"].contains(&&**name)));
+        // Whoever the person chose for the coding work gets it without another question.
+        assert!(after.iter().any(|name| name == "start_coding") && after.len() == before.len() + 1);
     }
 
     #[test]

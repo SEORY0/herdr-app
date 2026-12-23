@@ -57,6 +57,11 @@ impl Service {
                     "text": preview(text.map_or("", |text| text)), "at": change.created_at,
                 }));
             }
+            for asked in store.open(&bot.id) {
+                all.push(json!({
+                    "kind": "choice", "id": asked.message_id, "bot": bot.id, "title": "", "text": preview(&asked.text), "at": asked.created_at,
+                }));
+            }
         }
         for routine in store.routines.all().filter(|r| r.state == RoutineState::Proposed) {
             all.push(json!({

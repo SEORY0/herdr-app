@@ -74,6 +74,9 @@ pub enum Kind {
     Reflection,
     /// What the bot answered in its terminal (see `replies`).
     Reply,
+    /// A question to the person with answers to pick from, and what they
+    /// picked (see `service::choices`).
+    Choice,
 }
 
 /// What a history line records.
@@ -97,8 +100,31 @@ pub enum Event {
     Recovered,
     /// This bot wrote to `message.bot`.
     Sent,
-    /// This bot ended a turn with these words, for the person.
+    /// This bot ended a turn with these words, for the person, or asks them something.
     Replied,
+}
+
+/// Answers to pick from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub options: Vec<Offer>,
+    /// More than one may be picked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub several: bool,
+    /// Only with an answer: what was asked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
+    /// Only with an answer: which of the options, from 0. None, if the person passed the question over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picked: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub label: String,
+    /// What it comes down to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +140,9 @@ pub struct Message {
     /// Left out of history lines after the first one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// Left out the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Choice>,
     pub state: State,
     pub attempts: u32,
     /// Terminals started for this message.
@@ -134,6 +163,32 @@ pub struct Message {
     pub revoked: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl Message {
+    /// Queued, and not tried yet.
+    fn new(message_id: String, kind: Kind, from: String, bot: String, text: String, now: u64) -> Self {
+        let at = time::rfc3339(now);
+        Self {
+            message_id,
+            client_id: None,
+            bot,
+            kind,
+            from,
+            text,
+            choice: None,
+            state: State::Queued,
+            attempts: 0,
+            launches: 0,
+            next_attempt_ms: None,
+            last_error: None,
+            trail: None,
+            terminal: None,
+            revoked: None,
+            created_at: at.clone(),
+            updated_at: at,
+        }
+    }
 }
 
 /// What led to something a bot does.
@@ -201,6 +256,10 @@ struct Log {
     told: HashSet<String>,
     /// Ids of what this bot answered.
     replies: HashSet<String>,
+    /// Questions to the person that wait for an answer, oldest first, and
+    /// whether the person was told of each. That is not on record: after a
+    /// restart they are told once more.
+    open: Vec<(Message, bool)>,
     turns: Turns,
     /// The delivered message whose turn is under way, if its answer matters.
     asked: Option<String>,
@@ -276,7 +335,7 @@ impl Turns {
                 *self = Self { reflecting: true, ..Self::default() };
             }
             (Event::Delivered, _) => self.delivered += 1,
-            (Event::Replied, Kind::Routine) => {}
+            (Event::Replied, Kind::Routine | Kind::Choice) => {}
             (Event::Replied, _) if self.reflecting => self.reflecting = false,
             (Event::Replied, _) => self.replied += 1,
             _ => {}
@@ -387,6 +446,7 @@ impl Store {
         };
         if !matches!(event, Event::Queued | Event::Sent | Event::Replied) {
             entry.message.text = String::new();
+            entry.message.choice = None;
         }
         append_line(&self.path(bot), &serde_json::to_vec(&entry)?)?;
         let log = self.logs.entry(bot.to_owned()).or_default();
@@ -411,24 +471,11 @@ impl Store {
         let (message, duplicate) = match known {
             Some(message) => (message.clone(), true),
             None => {
-                let at = time::rfc3339(now);
+                let id = new.message_id.unwrap_or_else(|| new_message_id(now));
                 let message = Message {
-                    message_id: new.message_id.unwrap_or_else(|| new_message_id(now)),
                     client_id: new.client_id,
-                    bot: new.bot.clone(),
-                    kind: new.kind,
-                    from: new.from,
-                    text: new.text,
-                    state: State::Queued,
-                    attempts: 0,
-                    launches: 0,
-                    next_attempt_ms: None,
-                    last_error: None,
                     trail: new.trail,
-                    terminal: None,
-                    revoked: None,
-                    created_at: at.clone(),
-                    updated_at: at,
+                    ..Message::new(id, new.kind, new.from, new.bot.clone(), new.text, now)
                 };
                 self.append(&new.bot, Event::Queued, message.clone(), now)?;
                 (message, false)
@@ -459,27 +506,82 @@ impl Store {
             return Ok((id, false));
         }
         let told = self.logs.get_mut(bot).filter(|_| !by_routine).and_then(|log| log.turn.take());
-        let at = time::rfc3339(now);
+        let kind = if by_routine { Kind::Routine } else { Kind::Reply };
         let message = Message {
-            message_id: id.clone(),
             client_id: turn.or(told).map(|turn| turn.key()),
-            bot: USER.into(),
-            kind: if by_routine { Kind::Routine } else { Kind::Reply },
-            from: bot.to_owned(),
-            text,
             state: if failed { State::Failed } else { State::Delivered },
-            attempts: 0,
-            launches: 0,
-            next_attempt_ms: None,
-            last_error: None,
-            trail: None,
-            terminal: None,
-            revoked: None,
-            created_at: at.clone(),
-            updated_at: at,
+            ..Message::new(id.clone(), kind, bot.to_owned(), USER.into(), text, now)
         };
         self.append(bot, Event::Replied, message, now)?;
         Ok((id, true))
+    }
+
+    /// Records a question of `bot` to the person, which is open until they
+    /// answer it, pass it over, or write something else. Returns its id, and
+    /// `false` if it is recorded already, or the same one is open.
+    pub fn ask(&mut self, bot: &str, id: Option<String>, question: &str, choice: Choice, now: u64) -> io::Result<(String, bool)> {
+        validate_bot_id(bot)?;
+        validate_text(question)?;
+        id.as_deref().map_or(Ok(()), validate_message_id)?;
+        if let Some(id) = self.asked(bot, id.as_deref(), question, &choice) {
+            return Ok((id, false));
+        }
+        let id = id.unwrap_or_else(|| new_message_id(now));
+        let message = Message {
+            choice: Some(choice),
+            state: State::Delivered,
+            // What somebody outside began stays so, also with the person's answer.
+            trail: self.outside(bot).then_some(Trail { chain: 0, outside: true }),
+            ..Message::new(id.clone(), Kind::Choice, bot.to_owned(), USER.into(), question.to_owned(), now)
+        };
+        self.append(bot, Event::Replied, message, now)?;
+        Ok((id, true))
+    }
+
+    /// The id of such a question, if it is recorded already or the same one is open.
+    pub fn asked(&self, bot: &str, id: Option<&str>, question: &str, choice: &Choice) -> Option<String> {
+        if let Some(id) = id.filter(|id| self.logs.get(bot).is_some_and(|log| log.replies.contains(*id))) {
+            return Some(id.to_owned());
+        }
+        let same = self.open(bot).find(|m| m.text == question && m.choice.as_ref() == Some(choice))?;
+        Some(same.message_id.clone())
+    }
+
+    /// Questions of `bot` to the person that are open, oldest first.
+    pub fn open(&self, bot: &str) -> impl Iterator<Item = &Message> {
+        self.logs.get(bot).into_iter().flat_map(|log| log.open.iter().map(|(m, _)| m))
+    }
+
+    /// Those of all bots that the person was not told of yet.
+    pub fn open_untold(&self) -> impl Iterator<Item = &Message> {
+        self.logs.values().flat_map(|log| log.open.iter().filter(|(_, told)| !told).map(|(m, _)| m))
+    }
+
+    pub fn told_open(&mut self, id: &str) {
+        let open = self.logs.values_mut().flat_map(|log| log.open.iter_mut());
+        open.filter(|(m, _)| m.message_id == id).for_each(|(_, told)| *told = true);
+    }
+
+    /// Queues what the person picked of an open question's options, by their
+    /// places. Nothing means that they passed it over. `None` when it is not open.
+    pub fn pick(&mut self, bot: &str, id: &str, picked: Vec<usize>, now: u64) -> io::Result<Option<Message>> {
+        let Some(asked) = self.open(bot).find(|m| m.message_id == id).cloned() else { return Ok(None) };
+        let offered = asked.choice.unwrap_or_default();
+        let labels: Vec<_> = picked.iter().filter_map(|n| offered.options.get(*n)).map(|offer| offer.label.as_str()).collect();
+        let text = if labels.is_empty() { "Skipped".to_owned() } else { labels.join(", ") };
+        let message = Message {
+            client_id: Some(asked.message_id),
+            choice: Some(Choice { question: asked.text, picked, ..offered }),
+            trail: asked.trail,
+            ..Message::new(new_message_id(now), Kind::Choice, USER.into(), bot.to_owned(), text, now)
+        };
+        self.append(bot, Event::Queued, message.clone(), now)?;
+        Ok(Some(message))
+    }
+
+    /// What the person answered to a question that is no longer open, unless in their own words.
+    pub fn picked(&self, bot: &str, id: &str) -> Option<&Message> {
+        self.messages(bot).iter().find(|m| m.kind == Kind::Choice && m.client_id.as_deref() == Some(id))
     }
 
     /// The message that began the bot's present turn: the one its harness
@@ -733,7 +835,7 @@ impl Log {
         self.turns.count(entry.event, message.kind);
         // The rest is between the daemon and the bot, not something somebody said.
         let said = match entry.event {
-            Event::Queued => matches!(message.kind, Kind::Message | Kind::Dm | Kind::Question),
+            Event::Queued => matches!(message.kind, Kind::Message | Kind::Dm | Kind::Question | Kind::Choice),
             Event::Replied => !(reflecting && message.kind == Kind::Reply || says_nothing(&message.text)),
             event => event == Event::Sent,
         };
@@ -748,6 +850,10 @@ impl Log {
         }
         match entry.event {
             Event::Queued if message.kind == Kind::Answer => self.told.extend(message.client_id.clone()),
+            Event::Queued if message.kind == Kind::Choice => self.open.retain(|(asked, _)| Some(&asked.message_id) != message.client_id.as_ref()),
+            // In their own words, or they went on with something else.
+            Event::Queued if message.kind == Kind::Message => self.open.clear(),
+            Event::Replied if message.kind == Kind::Choice => self.open.push((message.clone(), false)),
             Event::Delivering => self.turn_over = true,
             // Unless the answer was quicker.
             Event::Delivered => self.asked = (marked(message.kind) && !self.answers.contains_key(&message.message_id)).then(|| message.message_id.clone()),
@@ -786,6 +892,7 @@ impl Log {
             Some(known) => {
                 if message.text.is_empty() {
                     message.text = std::mem::take(&mut known.text);
+                    message.choice = known.choice.take();
                 }
                 *known = message;
             }

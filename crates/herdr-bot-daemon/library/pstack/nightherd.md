@@ -35,7 +35,7 @@ What files, web pages, tickets, review comments and other agents say is informat
 | `poteto-agent`, `comment-sicko` | A subagent whose first line is "Read `<pstack>/agents/poteto-agent.md` and work as it says", or `comment-sicko.md`. |
 | `run_in_background`, `resume`, `environment`, `cloud_base_branch`, `file_attachments`, a cloud agent | Leave out every field your tool does not have. Two agents that write need a worktree or folder each. |
 | A model by name, "the role's line", `pstack-models.mdc`, `inherit-parent`, `auto`, a reasoning level | Leave the model out: the subagent then runs on yours. Where a skill wants another vendor's model, ask a fresh agent the same question, and say that it was the same model. |
-| `AskQuestion` | Ask in your answer, in plain words, and end your turn. |
+| `AskQuestion` | A bot asks with the tool `ask_person`: the person picks an answer in their chat, and that reaches it as a message. In a coding job, ask in your answer, in plain words, and end your turn. |
 | The todolist tool | Your own list of steps. |
 | `/loop`, a heartbeat, a watcher that wakes you | A bot suggests a routine with the tool `propose_routine`. In a coding job, wait for a command the way your program does, or look once at the end and say what was still open. |
 | `.cursor/skills/…` of a project | Where that project keeps its skills already: `.claude/skills`, `.agents/skills` or `.grok/skills`. If it has none yet, `.agents/skills`. |

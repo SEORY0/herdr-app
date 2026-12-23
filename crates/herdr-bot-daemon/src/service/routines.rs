@@ -15,6 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::channels::for_the_person;
+use super::choices::CHOICE;
 use super::questions::QUESTION;
 use super::subagents::{GONE_MS, IDLE_MS, SILENT_MS};
 use super::{Flushing, Params, Reply, Service, ServiceError, to_json};
@@ -380,6 +381,7 @@ impl Service {
             });
             notices.push((out.id.clone(), notice));
         }
+        notices.extend(self.asked(store));
         notices.extend(self.questions(store));
         Ok(notices)
     }
@@ -387,6 +389,8 @@ impl Service {
     fn told(&self, store: &mut Store, id: &str) -> Result<(), ServiceError> {
         if let Some(key) = id.strip_prefix(QUESTION) {
             self.question_told(key);
+        } else if let Some(id) = id.strip_prefix(CHOICE) {
+            store.told_open(id);
         } else if store.routines.find(id).is_some() {
             store.routines.change(id, self.now(), |r| r.told = true)?;
         } else if store.channels.out(id).is_ok() {
@@ -946,7 +950,7 @@ fn run_key(run: &Run) -> String {
 }
 
 /// Without the marks of Markdown: a notification shows them as they are.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let lines = text.lines().map(|line| line.trim_start_matches('#').replace("**", "").replace('`', ""));
     lines.map(|line| line.trim().to_owned()).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
 }

@@ -100,6 +100,8 @@ impl Request {
                 | "change.approve"
                 | "change.reject"
                 | "change.undo"
+                | "choice.answer"
+                | "choice.skip"
         );
         if core || self.params.get("deliver") == Some(&Value::Bool(true)) {
             Duration::from_secs(180)

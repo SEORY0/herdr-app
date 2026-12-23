@@ -25,7 +25,7 @@ use crate::ipc::{Endpoint, Request, Response};
 use crate::library;
 use crate::paths::BotHome;
 use crate::registry;
-use crate::replies;
+use crate::replies::{self, Runs};
 use crate::rooms::{NewRoomMessage, Room, RoomMessage, Target, delivery_key};
 use crate::routines::{RoutineState, RunState};
 use crate::settings::{KeepAwake, Settings, shares};
@@ -39,6 +39,7 @@ use crate::time;
 
 mod assistant;
 mod channels;
+mod choices;
 mod knowledge;
 mod overview;
 mod questions;
@@ -409,6 +410,10 @@ impl Service {
             "channel.outbox" => self.channel_outbox(params),
             "channel.approve" => self.channel_approve(params),
             "channel.reject" => self.channel_reject(params),
+            "choice.ask" => self.choice_ask(params),
+            "choice.list" => self.choice_list(params),
+            "choice.answer" => self.choice_answer(params),
+            "choice.skip" => self.choice_skip(params),
             "queue.list" => self.queue_list(params),
             "queue.flush" => self.queue_flush(params),
             "history.list" => self.history_list(params),
@@ -564,6 +569,7 @@ impl Service {
             bot["message_count"] = json!(store.message_count(&config.id));
             bot["last"] = json!(store.last_said(&config.id));
             bot["pending_changes"] = json!(store.changes.pending(&config.id));
+            bot["open_choices"] = json!(store.open(&config.id).count());
             let proposed = store.routines.of(&config.id).filter(|r| r.state == RoutineState::Proposed);
             bot["proposed_routines"] = json!(proposed.count());
             bots.push(bot);
@@ -579,6 +585,7 @@ impl Service {
         bot["queue"] = json!(store.counts(Some(&id)));
         bot["message_count"] = json!(store.message_count(&id));
         bot["pending_changes"] = json!(store.changes.pending(&id));
+        bot["open_choices"] = json!(store.open(&id).count());
         Ok(json!({ "bot": bot }))
     }
 
@@ -780,7 +787,7 @@ impl Service {
         if config.command.is_none() {
             // Whoever the person chose for the coding work gets it without another question.
             let coding = Settings::load(&self.home).is_ok_and(|settings| settings.coding.agent.is_some());
-            let args = replies::launch_args(&self.home, &config.harness, &config.id, &self.program, coding);
+            let args = replies::launch_args(&self.home, &config.harness, &config.id, &self.program, Runs::Bot { coding });
             argv.extend(args.map_err(failed)?);
             let tools = replies::tool_args(&self.home, &config.harness, &config.id, &self.program);
             argv.extend(tools.map_err(failed)?);
@@ -1318,6 +1325,7 @@ impl Service {
             Kind::Dm => format!("[dm from {}] {}", message.from, message.text),
             Kind::Question => self.question(message, config),
             Kind::Message => self.started(&message.text, config).unwrap_or_else(|| message.text.clone()),
+            Kind::Choice => self.answer(message),
             Kind::Room | Kind::Task | Kind::Routine | Kind::Channel | Kind::Reflection | Kind::Answer | Kind::Reply => message.text.clone(),
         }
     }

@@ -284,6 +284,7 @@ fn drive(home: &Path) {
     assert!(text(home, &["history", "ada"]).contains("user -> ada: hello"));
 
     drive_answers(home);
+    drive_choices(home);
     drive_rooms(home);
     assert_eq!(json(home, &["bot", "delete", "bob"])["deleted"], "bob");
     let bots = json(home, &["bot", "list"]);
@@ -314,6 +315,57 @@ fn drive_answers(home: &Path) {
     // A harness must not fail over it.
     assert!(quiet(run(home, &["hook", "codex", "gone", codex])).contains("not recorded"));
     assert!(quiet(run(home, &["hook", "codex", "ada", "oops"])).contains("not JSON"));
+}
+
+/// As a bot asks, in one way or another, and the person answers. For bob, whose queue nobody looks at.
+fn drive_choices(home: &Path) {
+    let asked = |id: &str| json(home, &["choice", "list", "--bot", "bob"])["choices"].as_array().unwrap().iter().any(|asked| asked["id"] == id);
+    let id = text(home, &["choice", "ask", "bob", "Which name?", "--option", "Noa", "--option=Night Owl"]);
+    let id = id.trim();
+    let list = text(home, &["choice", "list"]);
+    assert_eq!(list, format!("{id}\tbob\tWhich name?\n  A. Noa\n  B. Night Owl\n"));
+    assert!(text(home, &["overview"]).contains("choice\tbob\tWhich name?"));
+    assert_eq!(json(home, &["choice", "answer", id, "C"])["code"], "invalid");
+    assert!(text(home, &["choice", "answer", id, "b"]).contains(" to bob queued"));
+    assert!(text(home, &["choice", "answer", id, "B"]).contains("(sent before)"));
+    assert!(text(home, &["history", "bob"]).contains("user -> bob: Night Owl"));
+
+    let options = json!([{"label": "Red", "description": "loud"}, {"label": "Blue"}]);
+    let given = json!({"question": "Which colors?", "options": options, "several": true});
+    let (shown, failed) = tools(home, "bob", &[("ask_person", given)]).remove(0);
+    assert!(!failed && shown.contains("end your turn"), "{shown}");
+    let list = text(home, &["choice", "list", "--bot=bob"]);
+    assert!(list.contains("(more than one can be picked)\n  A. Red: loud\n  B. Blue\n"), "{list}");
+    let id = list.split('\t').next().unwrap();
+    text(home, &["choice", "answer", id, "a", "b"]);
+    assert!(tools(home, "bob", &[("ask_person", json!({"question": "Which?", "options": ["one"]}))])[0].1);
+
+    // claude's own way to ask. What it prints keeps that out of the terminal; nothing leaves it there.
+    let claude = |bot: &str, options: Value| {
+        let mut hook = bin(home).args(["hook", "claude", bot]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let questions = json!([{"question": "Go on?", "header": "Go", "options": options, "multiSelect": false}]);
+        let input = json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_1", "tool_input": {"questions": questions}});
+        hook.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let output = hook.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap())
+    };
+    for _ in 0..2 {
+        let (said, _) = claude("bob", json!([{"label": "Yes", "description": "now"}, {"label": "No", "description": ""}]));
+        let said = serde_json::from_str::<Value>(&said).unwrap()["hookSpecificOutput"].clone();
+        assert_eq!((&said["hookEventName"], &said["permissionDecision"]), (&json!("PreToolUse"), &json!("deny")));
+        assert!(said["permissionDecisionReason"].as_str().unwrap().contains("reaches you as a message"), "{said}");
+    }
+    assert!(asked("claude-toolu_1"));
+    text(home, &["choice", "skip", "claude-toolu_1", "--bot", "bob"]);
+    assert!(!asked("claude-toolu_1") && text(home, &["choice", "list"]).starts_with("nothing"));
+    for (bot, options) in [("bob", json!([{"label": "Yes"}])), ("gone", json!([{"label": "Yes"}, {"label": "No"}]))] {
+        let (said, complaint) = claude(bot, options);
+        assert!(said.is_empty() && complaint.contains("not recorded"), "{said}{complaint}");
+    }
+    for wrong in [&["choice"][..], &["choice", "ask", "bob"], &["choice", "answer", "x"], &["choice", "answer", "x", "yes"], &["choice", "eat"]] {
+        assert_eq!(run(home, wrong).status.code(), Some(2), "{wrong:?}");
+    }
 }
 
 /// Leaves ada's queue as it was: what the room queued is taken back.
