@@ -67,6 +67,10 @@ pub struct BotConfig {
     /// The color it is shown in: a word the app knows, or `#rrggbb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The shape it is drawn in: a word the app knows. One that it doesn't know
+    /// may come from a newer app, and stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
     /// Which of the app's skills it has beside its own: ids of packs in `library`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packs: Vec<String>,
@@ -132,6 +136,7 @@ impl BotConfig {
             reflect_every: DEFAULT_REFLECT_EVERY,
             about: None,
             color: None,
+            shape: None,
             packs: Vec::new(),
             created_at: None,
             updated_at: None,
@@ -207,6 +212,9 @@ impl BotConfig {
         if self.color.as_ref().is_some_and(|color| !is_color(color)) {
             return Err(invalid("a color is a word such as teal, or #rrggbb"));
         }
+        if self.shape.as_ref().is_some_and(|shape| !is_word(shape)) {
+            return Err(invalid("a shape is a word such as star"));
+        }
         let dir = self.working_directory.as_ref();
         if let Some(dir) = dir.filter(|dir| !dir.is_absolute()) {
             return Err(invalid(format!(
@@ -262,8 +270,13 @@ fn autonomy_args(harness: &str, autonomy: Autonomy) -> &'static [&'static str] {
 fn is_color(color: &str) -> bool {
     match color.strip_prefix('#') {
         Some(hex) => hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        None => (1..=16).contains(&color.len()) && color.bytes().all(|b| b.is_ascii_lowercase()),
+        None => is_word(color),
     }
+}
+
+/// The name of something that only the app has a list of.
+fn is_word(word: &str) -> bool {
+    (1..=16).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase())
 }
 
 /// Whether it can be told to report its answers by itself, as a bot has to.
@@ -403,7 +416,7 @@ mod tests {
     #[test]
     fn bad_settings_are_rejected() {
         let good = BotConfig::new("demo", "Demo").unwrap();
-        let bad: [fn(&mut BotConfig); 9] = [
+        let bad: [fn(&mut BotConfig); 12] = [
             |c| c.name = " ".into(),
             |c| c.command = Some(vec![]),
             |c| c.working_directory = Some("relative/dir".into()),
@@ -413,6 +426,9 @@ mod tests {
             |c| c.about = Some("two\nlines".into()),
             |c| c.color = Some("Teal;".into()),
             |c| c.color = Some("#12345".into()),
+            |c| c.shape = Some("".into()),
+            |c| c.shape = Some("../star".into()),
+            |c| c.shape = Some("#c24f84".into()),
         ];
         for (i, change) in bad.iter().enumerate() {
             let mut config = good.clone();

@@ -57,9 +57,9 @@ pub const HERDR: &str = "[herdr]";
 /// The sender of messages that come from the person.
 pub const USER: &str = crate::mentions::USER;
 /// What `bot.create` and `bot.update` take.
-const SETTINGS: [&str; 14] = [
+const SETTINGS: [&str; 15] = [
     "id", "name", "harness", "command", "model", "autonomy", "working_directory", "labels", "memory_updates", "reflect_every",
-    "about", "color", "packs", "caller",
+    "about", "color", "shape", "packs", "caller",
 ];
 const DEFAULT_HISTORY: usize = 100;
 const PROBE_INTERVAL: Duration = Duration::from_secs(60);
@@ -1509,6 +1509,9 @@ fn apply_settings(config: &mut BotConfig, params: &Params) -> Result<(), Service
     }
     if params.has("color") {
         config.color = params.optional("color")?;
+    }
+    if params.has("shape") {
+        config.shape = params.optional("shape")?;
     }
     if params.has("packs") {
         let packs = params.optional::<Vec<String>>("packs")?.unwrap_or_default();

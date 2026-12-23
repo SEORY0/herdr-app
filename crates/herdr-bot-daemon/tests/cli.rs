@@ -433,6 +433,17 @@ fn how_far_a_bot_goes_and_the_look_at_everything_from_the_command_line() {
     assert!(shown.contains("autonomy: ask") && !shown.contains("about:"), "{shown}");
     assert_eq!(json(home, &["bot", "update", "ada", "--autonomy", "auto", "--cwd", ""])["code"], "invalid");
 
+    // How it looks is the app's: what this build has never heard of is kept, but only a word.
+    text(home, &["bot", "update", "ada", "--shape", "drop"]);
+    assert!(text(home, &["bot", "show", "ada"]).contains("shape: drop"));
+    assert!(std::fs::read_to_string(home.join("ada/bot.json")).unwrap().contains(r#""shape": "drop""#));
+    assert_eq!(json(home, &["bot", "update", "ada", "--shape", "comet"])["bot"]["shape"], "comet");
+    assert_eq!(json(home, &["bot", "update", "ada", "--shape", "../drop"])["code"], "invalid");
+    let cleared = json(home, &["bot", "update", "ada", "--shape", ""]);
+    assert!(cleared["bot"].get("shape").is_none() && cleared["bot"]["color"] == "teal", "{cleared}");
+    assert_eq!(json(home, &["bot", "create", "bob", "--shape", "star"])["bot"]["shape"], "star");
+    text(home, &["bot", "delete", "bob"]);
+
     assert_eq!(text(home, &["overview"]), "ada\tada\tnothing said yet\n");
     text(home, &["send", "ada", "Read the logs"]);
     text(home, &["routine", "propose", "ada", "Look at CI", "--when", "daily 09:00", "--name", "CI"]);

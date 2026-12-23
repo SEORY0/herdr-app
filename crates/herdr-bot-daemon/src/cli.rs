@@ -56,9 +56,11 @@ Bots
                             (default 20; 0: never)
       --about <text>        what it is for, in a line: for lists and the main bot
       --color <color>       teal, or #rrggbb: what it is shown in
+      --shape <shape>       circle, drop, star...: what it looks like in the app
       --packs <pack,...>    skills of the app that it has beside its own: see library
   bot update <id> [the same options]
-                            an empty --model, --cwd, --about, --color or --packs clears it,
+                            an empty --model, --cwd, --about, --color, --shape or
+                            --packs clears it,
                             --label key= removes one,
                             --no-command goes back to the harness's own program
   bot list
@@ -483,7 +485,7 @@ fn core_status(context: &mut Context, args: Vec<String>) -> Result<()> {
 // Bots
 
 fn bot_write(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
-    let values = ["name", "harness", "model", "autonomy", "cwd", "label", "memory-updates", "reflect-every", "about", "color", "packs"];
+    let values = ["name", "harness", "model", "autonomy", "cwd", "label", "memory-updates", "reflect-every", "about", "color", "shape", "packs"];
     let args = Args::parse(args, &values, &["no-command"])?;
     context.json |= args.switch("json");
     let [id] = args.exactly(["id"])?;
@@ -493,7 +495,7 @@ fn bot_write(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
             request = request.with(name, value);
         }
     }
-    for name in ["model", "about", "color"] {
+    for name in ["model", "about", "color", "shape"] {
         if let Some(value) = args.value(name) {
             request = request.with(name, Some(value).filter(|v| !v.is_empty()));
         }
