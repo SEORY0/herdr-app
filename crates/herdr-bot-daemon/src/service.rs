@@ -7,34 +7,38 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::VERSION;
+use crate::awake;
 use crate::changes::Subject;
 use crate::channels::Messenger;
 use crate::channels::store::Reader;
-use crate::config::{BotConfig, CONFIG_VERSION, RESERVED_LABELS};
+use crate::config::{Autonomy, BotConfig, CONFIG_VERSION, RESERVED_LABELS};
 use crate::context;
-use crate::core::{BOT_LABEL, CoreClient, CoreError, Launch, SEEN_LABEL, Status, Terminal};
+use crate::core::{BOT_LABEL, CoreClient, CoreError, Launch, SEEN_LABEL, Status, TASK_LABEL, Terminal, is_bare_shell};
 use crate::ipc::{Endpoint, Request, Response};
 use crate::paths::BotHome;
 use crate::registry;
 use crate::replies;
 use crate::rooms::{NewRoomMessage, Room, RoomMessage, Target, delivery_key};
-use crate::routines::RoutineState;
+use crate::routines::{RoutineState, RunState};
+use crate::settings::{KeepAwake, Settings};
 use crate::shell::quoted;
 use crate::store::{
-    Event, Kind, Message, NewMessage, NewReply, State, Store, Turn, mark, new_message_id, validate_message_id,
+    Event, Kind, Message, NewMessage, NewReply, State, Store, Turn, mark, new_message_id, preview, validate_message_id,
     validate_text,
 };
+use crate::tasks;
 use crate::time;
 
 mod channels;
 mod knowledge;
+mod overview;
 mod routines;
 mod subagents;
 
@@ -49,10 +53,15 @@ pub const HERDR: &str = "[herdr]";
 /// The sender of messages that come from the person.
 pub const USER: &str = crate::mentions::USER;
 /// What `bot.create` and `bot.update` take.
-const SETTINGS: [&str; 9] =
-    ["id", "name", "harness", "command", "model", "working_directory", "labels", "memory_updates", "reflect_every"];
+const SETTINGS: [&str; 13] = [
+    "id", "name", "harness", "command", "model", "autonomy", "working_directory", "labels", "memory_updates", "reflect_every",
+    "about", "color", "caller",
+];
 const DEFAULT_HISTORY: usize = 100;
 const PROBE_INTERVAL: Duration = Duration::from_secs(60);
+/// How often it looks whether something works, and how long the machine then stays awake.
+const AWAKE_LOOK_MS: u64 = 15_000;
+const AWAKE_REST_MS: u64 = 90_000;
 
 /// When to try again after a failed attempt.
 #[derive(Clone, Copy, Debug)]
@@ -99,7 +108,12 @@ pub struct ServiceOptions {
     pub notify: Option<Notify>,
     /// Makes what speaks a messenger's protocol.
     pub adapter: MakeAdapter,
+    /// Keeps the machine from falling asleep, or no longer.
+    pub awake: Option<Hold>,
 }
+
+/// Told the same thing again and again.
+pub type Hold = Box<dyn Fn(bool) -> io::Result<()> + Send + Sync>;
 
 /// Fails when this machine has no way to.
 pub type Notify = Box<dyn Fn(&str, &str) -> io::Result<()> + Send + Sync>;
@@ -114,6 +128,7 @@ impl Default for ServiceOptions {
             delivery_wait: Duration::from_secs(120),
             notify: None,
             adapter: Box::new(Messenger::adapter),
+            awake: None,
         }
     }
 }
@@ -229,6 +244,10 @@ pub struct Service {
     watching: Mutex<Watching>,
     /// Until when a window of the app says what there is to say.
     window_until_ms: AtomicU64,
+    /// When to look again whether something works, and until when that counts.
+    look_awake_ms: AtomicU64,
+    awake_until_ms: AtomicU64,
+    awake_failed: AtomicBool,
     lines: Lines,
     turned: Turned,
     /// This program, for the commands that prompts tell bots to run. Asked for
@@ -271,6 +290,9 @@ impl Service {
             terminals: Mutex::default(),
             watching: Mutex::default(),
             window_until_ms: AtomicU64::new(0),
+            look_awake_ms: AtomicU64::new(0),
+            awake_until_ms: AtomicU64::new(0),
+            awake_failed: AtomicBool::new(false),
             lines: Lines::default(),
             turned: Turned::default(),
             program: program.unwrap_or_else(|_| "nightherd-botd".into()),
@@ -316,6 +338,10 @@ impl Service {
         match request.op.as_str() {
             "ping" => Ok(json!({ "pong": true })),
             "status" => self.status(),
+            "overview" => self.overview(params),
+            "activity" => self.activity(params),
+            "settings.show" => params.only(&[]).and_then(|()| Ok(json!({ "settings": self.settings_json()? }))),
+            "settings.update" => self.settings_update(params),
             "bot.create" => self.bot_create(params),
             "bot.list" => self.bot_list(),
             "bot.show" => self.bot_show(params),
@@ -361,8 +387,8 @@ impl Service {
             "routine.stop" => self.routine_stop(params),
             "routine.preview" => self.routine_preview(params),
             "routine.notices" => self.routine_notices(params),
-            // Whether the caller is somebody who may change the channels.
-            "channel.may" => params.only(&["caller"]).and_then(|()| self.person_only(&params)).map(|()| json!({})),
+            // Whether the caller is somebody who may change what is the person's.
+            "person.may" => params.only(&["caller"]).and_then(|()| self.person_only(&params)).map(|()| json!({})),
             "channel.connect" => self.channel_connect(params),
             "channel.disconnect" => self.channel_disconnect(params),
             "channel.link" => self.channel_link(params),
@@ -408,6 +434,67 @@ impl Service {
         }))
     }
 
+    fn settings_json(&self) -> Reply {
+        let mut settings = to_json(&Settings::load(&self.home)?)?;
+        settings["keep_awake_supported"] = json!(awake::SUPPORTED);
+        Ok(settings)
+    }
+
+    fn settings_update(&self, params: Params) -> Reply {
+        params.only(&["keep_awake", "caller"])?;
+        self.person_only(&params)?;
+        let _store = self.store();
+        let mut settings = Settings::load(&self.home)?;
+        if let Some(keep) = params.optional("keep_awake")? {
+            if keep != KeepAwake::Off && !awake::SUPPORTED {
+                return Err(ServiceError::new("invalid", "keeping the machine awake is not built for this system yet"));
+            }
+            settings.keep_awake = keep;
+        }
+        settings.save(&self.home)?;
+        Ok(json!({ "settings": self.settings_json()? }))
+    }
+
+    /// Lets the machine sleep or not, as the person set it.
+    fn stay_awake(&self) {
+        let Some(hold) = &self.options.awake else { return };
+        let now = self.now();
+        let keep = Settings::load(&self.home).map(|settings| settings.keep_awake).unwrap_or_default();
+        let until = match keep {
+            KeepAwake::Off => 0,
+            KeepAwake::Always => u64::MAX,
+            KeepAwake::Working => {
+                // Asks core for each bot, so not at every look.
+                if now >= self.look_awake_ms.load(Ordering::Relaxed) {
+                    self.look_awake_ms.store(now + AWAKE_LOOK_MS, Ordering::Relaxed);
+                    if self.at_work() {
+                        self.awake_until_ms.store(now + AWAKE_REST_MS, Ordering::Relaxed);
+                    }
+                }
+                self.awake_until_ms.load(Ordering::Relaxed)
+            }
+        };
+        if let Err(e) = hold(now < until)
+            && !self.awake_failed.swap(true, Ordering::Relaxed)
+        {
+            eprintln!("nightherd-botd: cannot keep the machine awake: {e}");
+        }
+    }
+
+    /// Whether a bot or a subagent works now, or is about to. One that waits
+    /// for the person does nothing until they are back.
+    fn at_work(&self) -> bool {
+        let mut all: Vec<_> = registry::list(&self.home).map(|(bots, _)| bots).unwrap_or_default().into_iter().map(|bot| (BOT_LABEL, bot.id)).collect();
+        {
+            let store = self.store();
+            if store.routines.all_runs().any(|run| run.state == RunState::Due) {
+                return true;
+            }
+            all.extend(store.tasks.all().filter(|t| t.state.open()).map(|t| (TASK_LABEL, t.id.clone())));
+        }
+        all.iter().any(|(label, id)| matches!(self.core.find(label, id), Ok(Some(terminal)) if terminal.status == Status::Working))
+    }
+
     // Bots
 
     fn bot_json(&self, config: &BotConfig) -> Reply {
@@ -426,6 +513,8 @@ impl Service {
         let name = params.optional::<String>("name")?;
         let mut config = BotConfig::new(id.clone(), name.unwrap_or(id))?;
         apply_settings(&mut config, &params)?;
+        self.may_loosen(&params, Autonomy::Ask)?;
+        self.may_reach(&config)?;
         let mut store = self.store();
         store.finish_deletion(&config.id, self.now())?;
         let config = registry::create(&self.home, config, self.now())?;
@@ -440,6 +529,7 @@ impl Service {
             let mut bot = self.bot_json(config)?;
             bot["queue"] = json!(store.counts(Some(&config.id)));
             bot["message_count"] = json!(store.message_count(&config.id));
+            bot["last"] = json!(store.last_said(&config.id));
             bot["pending_changes"] = json!(store.changes.pending(&config.id));
             let proposed = store.routines.of(&config.id).filter(|r| r.state == RoutineState::Proposed);
             bot["proposed_routines"] = json!(proposed.count());
@@ -464,15 +554,63 @@ impl Service {
     fn bot_update(&self, params: Params) -> Reply {
         params.only(&SETTINGS)?;
         let id = params.text("id")?;
-        let _store = self.store();
+        // Before the store is held: core is asked whose terminal the caller's is.
+        self.may_loosen(&params, registry::load(&self.home, &id)?.autonomy)?;
+        let store = self.store();
         let mut config = registry::load(&self.home, &id)?;
         if let Some(name) = params.optional::<String>("name")? {
             config.name = name;
         }
         apply_settings(&mut config, &params)?;
+        let link = store.channels.links().find(|(_, link)| link.reader.is(&store, &id));
+        if let Some((_, link)) = link.filter(|_| config.autonomy != Autonomy::Ask) {
+            let error = format!("{id} reads the channel {}, where others write to it, so it has to ask you first", link.name);
+            return Err(ServiceError::new("not_allowed", error));
+        }
+        self.may_reach(&config)?;
         config.version = CONFIG_VERSION;
         let config = registry::update(&self.home, config, self.now())?;
         Ok(json!({ "bot": self.bot_json(&config)? }))
+    }
+
+    /// Only the person lets a bot do things without asking them, and says where.
+    fn may_loosen(&self, params: &Params, before: Autonomy) -> Result<(), ServiceError> {
+        let after = params.optional("autonomy")?.unwrap_or(before);
+        let more = after != Autonomy::Ask && ["autonomy", "harness", "working_directory"].iter().any(|name| params.has(name));
+        let command = params.optional::<Vec<String>>("command")?.unwrap_or_default();
+        if more || tasks::approves_itself(&command) {
+            self.person_only(params)?;
+        }
+        Ok(())
+    }
+
+    /// What is in the folder of the bots says how far each of them may go, so
+    /// one that changes files without asking works somewhere else.
+    fn may_reach(&self, config: &BotConfig) -> io::Result<()> {
+        if config.autonomy == Autonomy::Ask {
+            return Ok(());
+        }
+        let invalid = |error: String| Err(io::Error::new(io::ErrorKind::InvalidInput, error));
+        let Some(dir) = &config.working_directory else {
+            return invalid("a bot that does things without asking needs a folder to work in".into());
+        };
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let (real, bots) = (real(dir), real(self.home.root()));
+        if real.starts_with(&bots) || bots.starts_with(&real) {
+            let error = format!("{} has the settings of the bots in it; one that does things without asking has to work in another folder", dir.display());
+            return invalid(error);
+        }
+        Ok(())
+    }
+
+    /// What is written from outside must not get to a bot that does things
+    /// without asking, also not through another one.
+    fn may_tell(&self, store: &Store, from: &str, to: &BotConfig) -> Result<(), ServiceError> {
+        if to.unasked() && store.outside(from) {
+            let error = format!("{} does things without asking, and {from} was just written to from outside; the person has to pass it on", to.id);
+            return Err(ServiceError::new("not_allowed", error));
+        }
+        Ok(())
     }
 
     /// The bot's terminal keeps running unless `kill_terminal`. A delivery under
@@ -533,7 +671,7 @@ impl Service {
     }
 
     /// Finds the bot's terminal or starts one. `restart` ends a running one
-    /// first, e.g. a shell that core left after a reboot.
+    /// first, e.g. for its new settings.
     fn bot_start(&self, params: Params) -> Reply {
         params.only(&["id", "restart"])?;
         let id = params.text("id")?;
@@ -552,9 +690,13 @@ impl Service {
     pub fn ensure_terminal(&self, config: &BotConfig) -> Result<(Terminal, bool), CoreError> {
         let _launching = self.launching.lock().unwrap();
         if let Some(terminal) = self.find_terminal(&config.id)? {
-            return Ok((terminal, false));
+            if !self.lost_program(config, &terminal)? {
+                return Ok((terminal, false));
+            }
+            self.core.kill(&terminal.address)?;
         }
         let failed = |e: io::Error| CoreError::Failed(e.to_string());
+        self.may_reach(config).map_err(failed)?;
         let mut labels = config.labels.clone();
         // A bot.json edited by hand was not checked for these.
         labels.retain(|key, _| !RESERVED_LABELS.contains(&key.as_str()));
@@ -590,6 +732,16 @@ impl Service {
         }
         let status = Status::Unknown;
         Ok((Terminal { address, status }, true))
+    }
+
+    /// Whether core put a plain shell where the bot's program ran, as it does
+    /// after a reboot. It would never be ready for a message.
+    fn lost_program(&self, config: &BotConfig, terminal: &Terminal) -> Result<bool, CoreError> {
+        // One whose own program is a shell has lost nothing.
+        if terminal.status != Status::Unknown || config.argv().is_ok_and(|argv| is_bare_shell(&argv)) {
+            return Ok(false);
+        }
+        Ok(self.core.get(&terminal.address)?.is_some_and(|record| record.bare_shell))
     }
 
     fn find_terminal(&self, id: &str) -> Result<Option<Terminal>, CoreError> {
@@ -628,6 +780,7 @@ impl Service {
         if from == params.text("to")? {
             return Err(ServiceError::new("invalid", "a bot cannot dm itself"));
         }
+        self.may_tell(&self.store(), &from, &registry::load(&self.home, &params.text("to")?)?)?;
         self.enqueue(&params, "to", Kind::Dm, from)
     }
 
@@ -934,8 +1087,8 @@ impl Service {
         let outcome = if !definition.has(bot) {
             // Since the message was recorded.
             Err("the bot left the room".into())
-        } else if let Err(e) = registry::load(&self.home, bot) {
-            Err(e.to_string())
+        } else if let Err(e) = registry::load(&self.home, bot).map_err(ServiceError::from).and_then(|to| self.may_tell(store, &message.from, &to)) {
+            Err(e.message)
         } else {
             let home = self.home.root().to_string_lossy().into_owned();
             let hop = message.hop.saturating_add(1).to_string();
@@ -1011,6 +1164,10 @@ impl Service {
         };
         flushed.terminal = Some(terminal.clone());
         if !terminal.status.ready() {
+            // When core cannot say, the next look asks again.
+            if self.lost_program(&config, &terminal).unwrap_or(false) {
+                return self.start_for(&config, &message, flushed);
+            }
             flushed.outcome = Outcome::NotReady;
             return Ok(flushed);
         }
@@ -1153,6 +1310,7 @@ impl Service {
                 probed = Some(Instant::now());
             }
             self.tend_all();
+            self.stay_awake();
             self.routines_all(stop);
             self.channels_all();
             let waiting = self.store().pending_bots();
@@ -1175,6 +1333,9 @@ impl Service {
             }
         }
         self.hang_up_all();
+        if let Some(hold) = &self.options.awake {
+            let _ = hold(false);
+        }
     }
 }
 
@@ -1250,6 +1411,15 @@ fn apply_settings(config: &mut BotConfig, params: &Params) -> Result<(), Service
     if params.has("model") {
         config.model = params.optional("model")?;
     }
+    if let Some(autonomy) = params.optional("autonomy")? {
+        config.autonomy = autonomy;
+    }
+    if params.has("about") {
+        config.about = params.optional::<String>("about")?.map(|about| about.trim().to_owned()).filter(|about| !about.is_empty());
+    }
+    if params.has("color") {
+        config.color = params.optional("color")?;
+    }
     if let Some(updates) = params.optional("memory_updates")? {
         config.memory_updates = updates;
     }
@@ -1292,6 +1462,7 @@ fn room_json(store: &Store, room: &Room) -> Reply {
     let messages = store.rooms.messages(&room.id)?;
     json["message_count"] = json!(messages.len());
     json["last_message_at"] = json!(messages.last().map(|m| &m.created_at));
+    json["last"] = json!(messages.last().map(|m| json!({ "from": m.from, "text": preview(&m.text), "at": m.created_at })));
     Ok(json)
 }
 

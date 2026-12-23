@@ -119,7 +119,7 @@ fn connect(context: &mut Context, args: Vec<String>) -> Result<()> {
     let secrets = Secrets::new(kind, tokens).map_err(bad)?;
     let asked = by_caller(Request::new("channel.connect").with("id", id.as_str()).with("messenger", messenger.as_str()));
     // A bot is refused before it can replace the tokens.
-    context.ask(&by_caller(Request::new("channel.may")))?;
+    context.ask(&by_caller(Request::new("person.may")))?;
     secrets.save(&context.home, id).map_err(bad)?;
     context.show(&asked, |body| {
         let id = word(&body["connection"]["id"]);

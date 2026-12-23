@@ -181,6 +181,7 @@ fn open_when_free(
         let options = ServiceOptions {
             lock_wait: Duration::from_secs(1).min(wait),
             notify: Some(Box::new(crate::notify::show)),
+            awake: Some(keep_awake()),
             ..Default::default()
         };
         match Service::open(home, core.clone(), options) {
@@ -217,6 +218,11 @@ pub fn serve_service(service: Arc<Service>, stop: Arc<AtomicBool>) -> io::Result
 
 pub fn daemon_running(home: &BotHome) -> bool {
     call(home, &Request::new("ping")).is_ok()
+}
+
+fn keep_awake() -> crate::service::Hold {
+    let awake = crate::awake::Awake::default();
+    Box::new(move |on| awake.hold(on))
 }
 
 fn already_serving(home: &BotHome) -> io::Error {

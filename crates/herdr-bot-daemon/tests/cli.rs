@@ -357,6 +357,78 @@ fn routines_from_the_command_line() {
 }
 
 #[test]
+fn how_far_a_bot_goes_and_the_look_at_everything_from_the_command_line() {
+    let (tmp, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let home = tmp.path();
+    let dir = work.path().to_str().unwrap();
+    text(home, &["bot", "create", "ada", "--autonomy", "edits", "--cwd", dir, "--about", "Reads the logs", "--color", "teal"]);
+    let shown = text(home, &["bot", "show", "ada"]);
+    assert!(shown.contains("autonomy: edits") && shown.contains("about: Reads the logs") && shown.contains("color: teal"), "{shown}");
+    text(home, &["bot", "update", "ada", "--autonomy", "ask", "--about", ""]);
+    let shown = text(home, &["bot", "show", "ada"]);
+    assert!(shown.contains("autonomy: ask") && !shown.contains("about:"), "{shown}");
+    assert_eq!(json(home, &["bot", "update", "ada", "--autonomy", "auto", "--cwd", ""])["code"], "invalid");
+
+    assert_eq!(text(home, &["overview"]), "ada\tada\tnothing said yet\n");
+    text(home, &["send", "ada", "Read the logs"]);
+    text(home, &["routine", "propose", "ada", "Look at CI", "--when", "daily 09:00", "--name", "CI"]);
+    let look = text(home, &["overview"]);
+    assert!(look.starts_with("ada\tada\tuser: Read the logs\n") && look.contains("\nwaits for you\t") && look.contains("\troutine\tada\tCI\tLook at CI"), "{look}");
+    assert_eq!(text(home, &["activity"]), "nothing yet\n");
+    text(home, &["memory", "propose", "ada", "--add", "CI is slow", "--summary", "CI"]);
+    assert_eq!(json(home, &["activity", "--bot", "ada", "--limit", "5"])["activity"], json!([]));
+
+    assert_eq!(text(home, &["settings", "show"]), "keep-awake: off\n");
+    assert_eq!(json(home, &["settings", "set", "volume", "11"])["code"], "usage");
+    assert_eq!(json(home, &["settings", "set", "keep-awake", "maybe"])["code"], "invalid");
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        assert_eq!(text(home, &["settings", "set", "keep-awake", "working"]), "keep-awake: working\n");
+        assert_eq!(json(home, &["settings", "show"])["settings"]["keep_awake"], "working");
+    }
+}
+
+/// Never with the real launchctl or systemctl, and never in the real home.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn autostart_tells_the_system_and_takes_it_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let tool = home.join("tool");
+    std::fs::write(&tool, "#!/bin/sh\necho \"$*\" >>\"$(dirname \"$0\")/told\"\n[ ! -e \"$(dirname \"$0\")/broken\" ] || { echo 'Bootstrap failed: 5' >&2; exit 5; }\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| {
+        let mut command = bin(home);
+        command.env("HOME", home).env_remove("XDG_CONFIG_HOME").env("HERDR_BOT_SERVICE_TOOL", &tool).env("HC_SESSION", "test");
+        let output = command.arg("--json").args(args).output().unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let status = |answer: &Value| answer["autostart"]["enabled"].clone();
+    assert_eq!(status(&run(&["autostart", "status"])), false);
+    let printed = run(&["autostart", "on", "--print"]);
+    let (path, text) = (printed["files"][0]["path"].as_str().unwrap(), printed["files"].to_string());
+    assert!(text.contains("ensure") && text.contains("HC_SESSION") && text.contains("PATH"), "{text}");
+    assert!(!Path::new(path).exists() && !home.join("told").exists(), "only printed");
+
+    std::fs::write(home.join("broken"), "").unwrap();
+    let failed = run(&["autostart", "on"]);
+    assert!(failed["error"].as_str().unwrap().contains("Bootstrap failed: 5"), "{failed}");
+    assert_eq!(status(&run(&["autostart", "status"])), false);
+    std::fs::remove_file(home.join("broken")).unwrap();
+
+    assert_eq!(status(&run(&["autostart", "on"])), true);
+    // Again, e.g. after an update moved the program.
+    assert_eq!(status(&run(&["autostart", "on"])), true);
+    assert!(Path::new(path).starts_with(home) && Path::new(path).is_file(), "{path}");
+    assert_eq!(run(&["overview"])["autostart"]["enabled"], true);
+    assert_eq!(status(&run(&["autostart", "off"])), false);
+    assert_eq!(status(&run(&["autostart", "off"])), false);
+    let told = std::fs::read_to_string(home.join("told")).unwrap();
+    let on = if cfg!(target_os = "macos") { "bootstrap gui/" } else { "--user enable --now " };
+    assert!(told.contains(on) && told.contains("dev.nightherd.botd-"), "{told}");
+}
+
+#[test]
 fn text_can_come_from_standard_input() {
     let tmp = tempfile::tempdir().unwrap();
     text(tmp.path(), &["bot", "create", "ada"]);

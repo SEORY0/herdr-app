@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-use super::{CoreClient, CoreError, CoreEvent, CoreInfo, Launch, Status, Terminal, TerminalRecord};
+use super::{CoreClient, CoreError, CoreEvent, CoreInfo, Launch, Status, Terminal, TerminalRecord, is_bare_shell};
 
 #[derive(Default)]
 pub struct MemoryCore {
@@ -38,6 +38,14 @@ impl MemoryCore {
 
     pub fn set_status(&self, address: &str, status: Status) {
         self.state().terminals.get_mut(address).unwrap().status = status;
+    }
+
+    /// What a reboot does to a kept terminal: a shell is there instead of the program.
+    pub fn lose_program(&self, address: &str) {
+        let mut state = self.state();
+        let terminal = state.terminals.get_mut(address).unwrap();
+        terminal.launch.argv = vec!["/bin/zsh".into(), "-l".into()];
+        terminal.status = Status::Unknown;
     }
 
     pub fn received(&self, address: &str) -> Vec<String> {
@@ -78,6 +86,7 @@ impl CoreClient for MemoryCore {
         Ok(state.terminals.get(address).map(|t| TerminalRecord {
             labels: t.launch.labels.clone(),
             parent: t.parent.clone(),
+            bare_shell: is_bare_shell(&t.launch.argv),
         }))
     }
 

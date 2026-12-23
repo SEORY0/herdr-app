@@ -6,12 +6,12 @@
 
 use serde_json::{Value, json};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
 use super::{Flushing, Params, Reply, Service, ServiceError, to_json};
-use crate::config::{BotConfig, is_known_harness};
+use crate::config::{Autonomy, BotConfig, is_known_harness};
 use crate::context;
 use crate::core::{BOT_LABEL, CoreError, Launch, SEEN_LABEL, Status, TASK_LABEL};
 use crate::registry;
@@ -67,16 +67,26 @@ impl Service {
         config.harness = bot_config.harness.clone();
         config.command = bot_config.command.clone();
         config.model = bot_config.model.clone();
+        config.autonomy = bot_config.autonomy;
         if params.has("harness") || params.has("command") {
             config.harness = params.optional("harness")?.unwrap_or(config.harness);
             config.command = params.optional("command")?;
             config.model = None;
+            if config.command.is_some() {
+                config.autonomy = Autonomy::Ask;
+            }
         }
         if params.has("model") {
             config.model = params.optional("model")?;
         }
-        config.working_directory = params.optional::<PathBuf>("working_directory")?.or(bot_config.working_directory);
+        let bots = bot_config.working_directory;
+        config.working_directory = params.optional::<PathBuf>("working_directory")?.or(bots.clone());
+        // The person said where the bot need not ask. Elsewhere its subagents do.
+        if config.autonomy != Autonomy::Ask && !inside(config.working_directory.as_deref(), bots.as_deref()) {
+            config.autonomy = Autonomy::Ask;
+        }
         config.validate()?;
+        self.may_reach(&config)?;
         let argv = config.argv()?;
         if tasks::approves_itself(&argv) {
             return Err(ServiceError::new("not_allowed", "a subagent has to ask the person for approval; leave out options that skip it"));
@@ -539,6 +549,12 @@ fn chain(store: &Store, bot: &str) -> u32 {
     let last = typed.max_by_key(|m| &m.updated_at);
     let report = last.filter(|m| m.kind == Kind::Task).and_then(|m| store.tasks.find(&m.from));
     report.map_or(0, |task| task.chain + 1)
+}
+
+/// Whether a folder is another one, or in it.
+fn inside(dir: Option<&Path>, other: Option<&Path>) -> bool {
+    let real = |dir: Option<&Path>| dir.and_then(|dir| dir.canonicalize().ok());
+    real(dir).zip(real(other)).is_some_and(|(dir, other)| dir.starts_with(other))
 }
 
 fn task_json(task: &Task) -> Reply {

@@ -18,18 +18,16 @@ use super::channels::for_the_person;
 use super::subagents::{GONE_MS, IDLE_MS, SILENT_MS};
 use super::{Flushing, Params, Reply, Service, ServiceError, to_json};
 use crate::config::{BotConfig, is_known_harness};
-use crate::core::{BOT_LABEL, CoreEvent, DAEMON_LABEL, Seen, Status, TASK_LABEL};
+use crate::core::{BOT_LABEL, CoreEvent, DAEMON_LABEL, Seen, Status, TASK_LABEL, Terminal};
 use crate::guard;
 use crate::process;
 use crate::registry;
-use crate::routines::{Cause, Routine, RoutineState, Run, RunState};
+use crate::routines::{Cause, NOTHING_NEW, Routine, RoutineState, Run, RunState, says_nothing};
 use crate::schedule::{self, Due, On, Trigger, When};
 use crate::store::{Event, Kind, MAX_TEXT_BYTES, NewMessage, NewReply, State, Store};
 use crate::tasks::{self, Task, TaskState};
 use crate::time;
 
-/// What the bot answers when it has nothing to say.
-pub const NOTHING_NEW: &str = "NOTHING_NEW";
 /// Checks run on the person's machine, without an agent.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_CHECK_OUTPUT: usize = 4_000;
@@ -641,7 +639,7 @@ impl Service {
         let key = run_key(&run);
         let (message_id, task) = if routine.fresh {
             // The bot may have been changed since the routine was made.
-            if let Err(e) = runs_alone(routine, &config) {
+            if let Err(e) = runs_alone(routine, &config).and_then(|()| Ok(self.may_reach(&config)?)) {
                 drop(store);
                 return self.run_failed(routine, &run, &e.message);
             }
@@ -744,7 +742,14 @@ impl Service {
             self.change_open(run, |run| run.state = RunState::Running)?;
         }
         // Its harness reports the answer. If it does not, the turn is over once the bot is idle for a while.
-        let Some(terminal) = self.core.find(BOT_LABEL, &run.bot)? else {
+        let config = registry::load(&self.home, &run.bot)?;
+        // A program started since knows nothing of it, and after a reboot core has only the terminal left.
+        let same = |t: &Terminal| message.terminal.as_ref().is_none_or(|had| *had == t.address);
+        let terminal = match self.core.find(BOT_LABEL, &run.bot)?.filter(same) {
+            Some(terminal) if self.lost_program(&config, &terminal)? => None,
+            found => found,
+        };
+        let Some(terminal) = terminal else {
             // Its answer may still be on its way.
             return if self.lasted(&run.id, "gone", GONE_MS) { self.run_failed(routine, run, "the bot's program ended") } else { Ok(()) };
         };
@@ -752,7 +757,6 @@ impl Service {
             self.since.lock().unwrap().remove(&run.id);
             return Ok(());
         }
-        let config = registry::load(&self.home, &run.bot)?;
         let limit = if config.command.is_none() && is_known_harness(&config.harness) { SILENT_MS } else { IDLE_MS };
         if self.lasted(&run.id, "idle", limit) { self.run_done(routine, run, None, false) } else { Ok(()) }
     }
@@ -940,10 +944,6 @@ fn run_key(run: &Run) -> String {
 fn plain(text: &str) -> String {
     let lines = text.lines().map(|line| line.trim_start_matches('#').replace("**", "").replace('`', ""));
     lines.map(|line| line.trim().to_owned()).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
-}
-
-fn says_nothing(answer: &str) -> bool {
-    answer.trim_matches(|c: char| !c.is_alphanumeric()) == NOTHING_NEW
 }
 
 /// What the bot reads when a routine is due. What the check printed and what

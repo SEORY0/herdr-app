@@ -13,8 +13,9 @@ use herdr_bot_daemon::core::hc::{HcCli, run_args};
 use herdr_bot_daemon::service::{ServiceError, ServiceOptions};
 use herdr_bot_daemon::shell::quoted;
 use herdr_bot_daemon::store::new_message_id;
-use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, daemon, ipc, replies, time};
+use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, autostart, daemon, ipc, replies, time};
 
+mod background;
 mod knowledge;
 mod mcp;
 mod channels;
@@ -30,7 +31,7 @@ Daemon
   serve                     listen on the local control endpoint and deliver messages
   status                    ask a running daemon for status
   core ensure               run `nightherd-botd serve` in a kept herdr-core terminal,
-                            unless it is up; run it again after a reboot
+                            unless it is up; `autostart on` has it run at login
       [--restart]           replace a running one, e.g. after an update
       [--print]             only print the hc command
   core status               whether herdr-core can be reached
@@ -41,6 +42,10 @@ Bots
       --name <name>         shown name (default: the id)
       --harness <name>      claude (default), codex, or any name with a program after --
       --model <model>       for claude and codex
+      --autonomy <how>      ask (default): it asks as claude or codex does by itself;
+                            edits: it changes files where it works, and asks for the
+                            rest; auto: claude's or codex's own reviewer decides what
+                            you have to see. From its next start on.
       --cwd <dir>           where it works (default: the bot's own directory)
       --label <key=value>   extra terminal label (repeatable)
       --memory-updates <how>
@@ -48,8 +53,11 @@ Bots
                             wait for you; auto: they are made; off: there are none
       --reflect-every <n>   ask it after so many turns what is worth remembering
                             (default 20; 0: never)
+      --about <text>        what it is for, in a line, for lists
+      --color <color>       teal, or #rrggbb: what it is shown in
   bot update <id> [the same options]
-                            an empty --model or --cwd clears it, --label key= removes one,
+                            an empty --model, --cwd, --about or --color clears it,
+                            --label key= removes one,
                             --no-command goes back to the harness's own program
   bot list
   bot show <id>
@@ -321,7 +329,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     if ["help", "--help", "-h"].contains(&command.as_str())
         || args.iter().take_while(|a| *a != "--").any(asks_help)
     {
-        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n{}\n", knowledge::HELP, tasks::HELP, routines::HELP, channels::HELP)));
+        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n{}\n{}\n", knowledge::HELP, tasks::HELP, routines::HELP, channels::HELP, background::HELP)));
         return Ok(());
     }
     if ["version", "--version", "-V"].contains(&command.as_str()) {
@@ -344,7 +352,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         json,
         direct: Cell::new(false),
     };
-    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change", "task", "routine", "channel"].contains(&command.as_str());
+    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change", "task", "routine", "channel", "settings", "autostart"].contains(&command.as_str());
     let action = if group && !args.is_empty() { args.remove(0) } else { String::new() };
     let context = &mut context;
     match (command.as_str(), action.as_str()) {
@@ -381,6 +389,10 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("task", _) => tasks::run(context, &action, args),
         ("routine", _) => routines::run(context, &action, args),
         ("channel", _) => channels::run(context, &action, args),
+        ("overview", _) => background::overview(context, args),
+        ("activity", _) => background::activity(context, args),
+        ("settings", _) => background::settings(context, &action, args),
+        ("autostart", _) => background::autostart(context, &action, args),
         ("mcp", _) => mcp::run(context, args),
         (_, "") if group => usage(format!("{command} needs a subcommand")),
         _ if group => usage(format!("unknown command \"{command} {action}\"")),
@@ -467,18 +479,20 @@ fn core_status(context: &mut Context, args: Vec<String>) -> Result<()> {
 // Bots
 
 fn bot_write(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
-    let values = ["name", "harness", "model", "cwd", "label", "memory-updates", "reflect-every"];
+    let values = ["name", "harness", "model", "autonomy", "cwd", "label", "memory-updates", "reflect-every", "about", "color"];
     let args = Args::parse(args, &values, &["no-command"])?;
     context.json |= args.switch("json");
     let [id] = args.exactly(["id"])?;
-    let mut request = Request::new(op).with("id", id);
-    for name in ["name", "harness"] {
+    let mut request = by_caller(Request::new(op).with("id", id));
+    for name in ["name", "harness", "autonomy"] {
         if let Some(value) = args.value(name) {
             request = request.with(name, value);
         }
     }
-    if let Some(model) = args.value("model") {
-        request = request.with("model", Some(model).filter(|m| !m.is_empty()));
+    for name in ["model", "about", "color"] {
+        if let Some(value) = args.value(name) {
+            request = request.with(name, Some(value).filter(|v| !v.is_empty()));
+        }
     }
     if let Some(cwd) = args.value("cwd") {
         // The daemon runs elsewhere: a relative folder is relative to here.

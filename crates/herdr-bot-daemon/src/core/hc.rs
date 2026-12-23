@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::{CoreClient, CoreError, CoreEvent, CoreInfo, Launch, Seen, Status, Terminal, TerminalRecord};
+use super::{CoreClient, CoreError, CoreEvent, CoreInfo, Launch, Seen, Status, Terminal, TerminalRecord, is_bare_shell};
 use crate::process::{self, Output};
 
 /// Long enough for hc to start a stopped core.
@@ -203,9 +203,12 @@ fn first_terminal(list: &Value) -> Option<Terminal> {
 /// The parts of `hc get --json` that say whose a terminal is.
 fn record(terminal: &Value) -> TerminalRecord {
     let labels = terminal["labels"].as_object().into_iter().flatten();
+    let argv = terminal["argv"].as_array().into_iter().flatten();
+    let argv: Vec<_> = argv.filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
     TerminalRecord {
         labels: labels.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect(),
         parent: terminal["parent"].as_str().map(str::to_owned),
+        bare_shell: is_bare_shell(&argv) && terminal["foreground"]["pid"] == terminal["pid"],
     }
 }
 
@@ -232,11 +235,21 @@ fn refusal(stderr: &str) -> CoreError {
 
 /// Where the desktop app looks too (src/core_bin.rs).
 fn candidates() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = env::var_os("PATH")
-        .map(|path| env::split_paths(&path).collect())
-        .unwrap_or_default();
+    let path = env::var_os("PATH").unwrap_or_default();
+    let names = ["herdr-core", "hc"].map(|name| format!("{name}{}", env::consts::EXE_SUFFIX));
+    env::split_paths(&path)
+        .chain(usual_dirs())
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| names.each_ref().map(|name| dir.join(name)))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// Where a person's programs get installed, besides the system's folders.
+fn usual_dirs() -> Vec<PathBuf> {
     let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"));
     let home = home.map(PathBuf::from).unwrap_or_default();
+    let mut dirs = Vec::new();
     if cfg!(windows) {
         let local = env::var_os("LOCALAPPDATA").map(PathBuf::from);
         let local = local.unwrap_or_else(|| home.join("AppData/Local"));
@@ -255,12 +268,18 @@ fn candidates() -> Vec<PathBuf> {
         }
     }
     dirs.push(home.join(".cargo/bin"));
-    let names = ["herdr-core", "hc"].map(|name| format!("{name}{}", env::consts::EXE_SUFFIX));
-    dirs.iter()
-        .filter(|dir| dir.is_absolute())
-        .flat_map(|dir| names.iter().map(|name| dir.join(name)))
-        .filter(|path| path.is_file())
-        .collect()
+    dirs
+}
+
+/// `path` with those of `dirs` after it that are there and not on it yet.
+fn longer_path(path: &OsStr, dirs: Vec<PathBuf>) -> Option<OsString> {
+    let mut all: Vec<PathBuf> = env::split_paths(path).collect();
+    for dir in dirs {
+        if dir.is_absolute() && !all.contains(&dir) && dir.is_dir() {
+            all.push(dir);
+        }
+    }
+    env::join_paths(all).ok()
 }
 
 /// Runs hc to its end, or ends it after `timeout`.
@@ -272,6 +291,11 @@ fn command(hc: &Path, args: &[OsString]) -> Command {
     let mut command = Command::new(hc);
     // Inside a core terminal hc would tag messages as coming from the daemon's.
     command.args(args).env_remove("HC_TERMINAL_ID");
+    // A core that this starts gives every terminal its PATH, which at login is
+    // little more than the system's folders: claude and codex are not in those.
+    if let Some(path) = longer_path(&env::var_os("PATH").unwrap_or_default(), usual_dirs()) {
+        command.env("PATH", path);
+    }
     command
 }
 
@@ -327,6 +351,16 @@ mod tests {
     }
 
     #[test]
+    fn a_short_path_gets_the_usual_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [first, there, missing] = ["first", "there", "missing"].map(|name| tmp.path().join(name));
+        std::fs::create_dir(&there).unwrap();
+        let path = env::join_paths([&first]).unwrap();
+        let longer = longer_path(&path, vec![there.clone(), first.clone(), missing, "relative".into()]).unwrap();
+        assert_eq!(env::split_paths(&longer).collect::<Vec<_>>(), [first, there]);
+    }
+
+    #[test]
     fn events_are_read_as_hc_writes_them() {
         let snapshot = r#"{"seq":3,"terminals":[{"address":"t1","state":"live","status":{"state":"working"},"labels":{"ci":"main"}},{"address":"t2","state":"finished"}]}"#;
         let t1 = Seen { address: "t1".into(), status: Status::Working, labels: [("ci".to_owned(), "main".to_owned())].into() };
@@ -346,6 +380,18 @@ mod tests {
         let started = Seen { address: address(), status: Status::Unknown, labels: BTreeMap::new() };
         assert_eq!(of("created", r#"{"address":"t1","state":"live"}"#), Some(CoreEvent::Started(started)));
         assert_eq!((of("title", "{}"), event(r#"{"method":"heartbeat","params":{"seq":4}}"#), event("oops")), (None, None, None));
+    }
+
+    #[test]
+    fn a_shell_in_place_of_a_lost_program_is_told_from_one_at_work() {
+        let bare = |argv: &[&str], foreground: u32| {
+            record(&json!({"argv": argv, "pid": 7, "foreground": {"argv": argv, "pid": foreground}, "labels": {"herdr.bot": "a"}})).bare_shell
+        };
+        // As hc shows a kept terminal after a restart.
+        assert!(bare(&["/bin/zsh", "-l"], 7));
+        assert!(bare(&["-zsh"], 7) && bare(&["C:\\Windows\\System32\\cmd.exe"], 7));
+        assert!(!bare(&["/bin/zsh", "-l"], 8), "something runs in it");
+        assert!(!bare(&["claude"], 7) && !bare(&["bash", "agent.sh"], 7) && !bare(&[], 7));
     }
 
     #[test]

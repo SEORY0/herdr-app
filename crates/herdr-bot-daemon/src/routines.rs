@@ -22,6 +22,8 @@ use crate::store::{create_private_dir, new_id};
 use crate::tasks;
 use crate::time;
 
+/// What a bot answers when it has nothing to say.
+pub const NOTHING_NEW: &str = "NOTHING_NEW";
 /// Routines one bot can have, proposed ones included.
 pub const MAX_ROUTINES: usize = 50;
 /// Proposals of one bot that wait for the person.
@@ -34,6 +36,10 @@ const MAX_COOLDOWN_S: u64 = 7 * 86_400;
 const MAX_PER_DAY: u32 = 1_440;
 /// Runs kept for each routine.
 const KEPT_RUNS: usize = 100;
+
+pub fn says_nothing(answer: &str) -> bool {
+    answer.trim_matches(|c: char| !c.is_alphanumeric()) == NOTHING_NEW
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

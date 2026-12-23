@@ -64,17 +64,19 @@ $HERDR_BOT_HOME/
     channels/<id>.jsonl what came in and what goes out there (Phase 6)
     secrets/<id>.json   its tokens, for your account only (Phase 6)
     harness/<id>.json   settings a claude bot is started with, to report its answers (Phase 2)
+    settings.json       what is set for the daemon itself (Phase 8)
     index.json          a summary of the bots, derived, for outside readers
     trash/              deletions in progress
 ```
 
 `bot.json` has `version` (now 1), `id`, `name`, `harness`, `command`, `model`,
-`working_directory`, `labels`, `memory_updates`, `reflect_every` (both Phase 3), `created_at` and `updated_at` (RFC 3339 UTC).
+`working_directory`, `labels`, `memory_updates`, `reflect_every` (both Phase 3), `autonomy`, `about`, `color` (Phase 8), `created_at`
+and `updated_at` (RFC 3339 UTC).
 Phase 0 files have no version: they load with defaults and are upgraded on the next save.
 Unknown fields are kept. A newer version is refused, and `bot list` shows such a bot under `problems`.
 
 - `harness` is `claude` or `codex` (run as `codex --no-daemon`); `model` becomes `--model`.
-- `command` is an argv used exactly as given, for any harness; `model` is not added to it.
+- `command` is an argv used exactly as given, for any harness; `model` and `autonomy` are not added to it.
 - `working_directory` is absolute; unset means the bot's own directory.
 - Changed settings reach a running terminal only after `bot start <id> --restart`.
 
@@ -141,8 +143,11 @@ The `core` path in the app's `settings.json` is not read. Like any hc command, l
 
 `nightherd-botd core ensure` runs `nightherd-botd serve` in a kept terminal labelled `herdr.botd=<home>`.
 `--keep` brings a terminal back after a crash or reboot, but usually with a plain shell in it.
-So run `core ensure` again then: it replaces the terminal if no daemon answers. For a bot in
-that state (`unknown`), use `bot start <id> --restart`.
+So run `core ensure` again then, or have the system do it (Phase 8): it replaces the terminal if no daemon answers.
+A bot in that state (`unknown`) is started again by its next message, or by `bot start <id>`.
+
+Core gives every terminal the PATH it was started with. So that `claude` and `codex` are found in a core that the
+daemon started at login, hc is always run with the folders where programs usually get installed (`~/.local/bin`, Homebrew and so on) added to PATH.
 
 ### IPC
 
@@ -153,7 +158,7 @@ failure `{"ok":false,"error":"…","code":"not_found"}`. Unknown parameters are 
 | --- | --- | --- |
 | `ping` | | `pong` |
 | `status` | | `version`, `pid`, `home`, `endpoint`, `bots`, `rooms`, `problems`, `queue`, `core` |
-| `bot.create`, `bot.update` | `id`, `name`, `harness`, `command`, `model`, `working_directory`, `labels`, `memory_updates`, `reflect_every` | `bot` |
+| `bot.create`, `bot.update` | `id`, `name`, `harness`, `command`, `model`, `autonomy`, `working_directory`, `labels`, `memory_updates`, `reflect_every`, `about`, `color`, `caller` | `bot` |
 | `bot.list` | | `bots`, `problems` |
 | `bot.show` | `id` | `bot` |
 | `bot.delete` | `id`, `kill_terminal` | `deleted`, `killed_terminal` |
@@ -166,7 +171,7 @@ failure `{"ok":false,"error":"…","code":"not_found"}`. Unknown parameters are 
 | `history.list` | `bot`, `limit` (100), `before` (a `seq`) | `bot`, `entries` |
 | `core.status` | | `core` |
 
-Bots in answers also have `message_count`, `pending_changes` and their `queue` counts. Room ops are under Phase 2.
+Bots in answers also have `message_count`, `pending_changes` and their `queue` counts, and in `bot.list` `last` (Phase 8). Room ops are under Phase 2.
 
 A dm is typed as `[dm from <id>] <text>` and is in both bots' transcripts. In history, only
 the first entry of a message (`queued` or `sent`) carries its text. A message has at most 24,000 bytes, since hc takes
@@ -779,6 +784,86 @@ As in Phase 3, the caller is known by its terminal, which stops a bot that means
 Implement `Adapter` in `src/channels/<name>.rs`, and add it to `Messenger` with its tokens. `listen` gives each message to the `Sink` and acknowledges it
 only once `take` returned; `send` says whether a failure was `Refused`, may be tried `Later`, or is `Unsure`. The rest needs no change.
 
+## Phase 8: working while nobody looks
+
+With routines and channels, bots work by themselves. This phase is about that going on without somebody at the machine: after a reboot,
+when the machine would fall asleep, and at the next question. And about seeing later, at one look, what was done and what waits.
+
+### How far a bot goes before it asks
+
+`autonomy` in `bot.json` says it in the harness's own terms. The daemon still answers no prompt for the person.
+
+| `--autonomy` | What the bot does without asking | `claude` | `codex` |
+| --- | --- | --- | --- |
+| `ask` (default) | what its harness does by itself | | |
+| `edits` | changes files where it works | `--permission-mode acceptEdits` | `--sandbox workspace-write --ask-for-approval on-request` |
+| `auto` | what the harness's own reviewer lets pass | `--permission-mode auto` | `--approve-for-me` |
+
+A `command` of the person's own brings its own options and stays at `ask`. A bot that does things without asking is kept apart from what others write, and from what decides over it:
+
+- Only the person raises `autonomy`, or changes where such a bot works and with which harness. A bot can only put it back to `ask`.
+- It needs a `working_directory` of its own that neither has the bots' home in it nor lies in there: `bot.json` there says how far each bot may go.
+- It cannot read a channel, and a bot that reads one cannot be raised. A dm or a room message from a bot whose turn was begun from
+  outside does not reach it (`not_allowed`; in a room, that target is `lost`).
+- Its subagents do the same, but only in the bot's folder and with its harness's own options. Anywhere else they ask.
+
+### After a reboot
+
+`nightherd-botd autostart on` has the system run `core ensure` when the person logs in and every 5 minutes, which does nothing while the daemon is up.
+
+| System | What it writes |
+| --- | --- |
+| macOS | `~/Library/LaunchAgents/dev.nightherd.botd-<home>.plist`, loaded with `launchctl bootstrap` |
+| Linux | `dev.nightherd.botd-<home>.timer` and `.service` in `~/.config/systemd/user`, turned on with `systemctl --user enable --now` |
+| Windows | not built; put `nightherd-botd core ensure` into the startup folder |
+
+`--print` shows it without telling the system. The PATH, `HC_SESSION`, `XDG_STATE_HOME` and `HERDR_BOT_HC` of the moment go with it. `autostart off` takes it away and leaves a running daemon alone.
+
+What core brings back in a bot's terminal is a shell. When a message or a routine is there for the bot, the daemon ends that shell and
+starts the bot's program again, with its persona, memory and skills. A run that was cut off ends as failed, and the routine goes on with its next time.
+
+### Staying awake
+
+`nightherd-botd settings set keep-awake working` keeps the machine from falling asleep while a bot or a subagent works, and for 90 seconds
+after that; `always` does so while the daemon runs, for routines at night; `off` is the default. It uses `caffeinate` on macOS and
+`systemd-inhibit` on Linux, and the tool ends with the daemon. A bot that waits for the person keeps nothing awake.
+
+### At one look
+
+`overview` has everything a window shows, in one answer that hangs together: the lists that also have an op of their own, and
+
+- `waiting`: what only the person can decide, the oldest first. Suggested changes (`change`), suggested routines (`routine`), posts for a channel (`outgoing`), and subagents that ask something (`task`).
+- `settings` and `autostart`.
+
+A bot that asks something in its own terminal is not in `waiting`; the app knows that from the terminal's status.
+
+`activity` is what was done, the latest first: runs of routines, jobs of subagents, changes that bots made to what they know, and what went to a channel. `done` and `failed` count
+the runs and jobs, also those past `limit`.
+
+`bot.list` and `room.list` say in `last` who spoke last and what, in a line without Markdown. Answers about what is worth remembering, and those of routines that found nothing new, are left out.
+`about` (a line on what the bot is for) and `color` (a word such as `teal`, or `#rrggbb`) are for the window; the bot is not told.
+
+### IPC and command line
+
+| Command | Op | Parameters | Answer |
+| --- | --- | --- | --- |
+| `overview` | `overview` | | `daemon`, `problems`, `bots`, `rooms`, `routines`, `tasks`, `channels`, `waiting`, `settings`, `autostart` |
+| `activity [--bot <id>] [--since <time>] [--limit <n>]` | `activity` | `bot`, `since`, `limit` (50) | `activity`, `done`, `failed`, `more` |
+| `settings show` | `settings.show` | | `settings` |
+| `settings set keep-awake <off\|working\|always>` | `settings.update` | `keep_awake`, `caller` | `settings` |
+| `autostart on [--print]`, `autostart off`, `autostart status` | `person.may` | `caller` | |
+| `bot create`, `bot update` with `--autonomy`, `--about`, `--color` | `bot.create`, `bot.update` | | `bot` |
+
+As in Phase 3, the caller is known by its terminal, which stops a bot that means well and not one that sets out to deceive.
+
+### Limits
+
+- A bot that comes back has a new conversation. `claude` could take up the old one, but asks first when that is long and old, and nobody would be there to answer.
+- What a bot was doing when the machine went down is not taken up again by itself.
+- Closing the lid puts a laptop to sleep whatever is set.
+- On Windows neither starting at login nor staying awake is built.
+- `codex` has its model name each new conversation and reports that turn like any other. The daemon leaves it out by how its prompt begins (codex 0.179), so a codex that words it differently adds the name to the bot's answers.
+
 ## Roadmap
 
 | Phase | Goal |
@@ -790,5 +875,7 @@ only once `take` returned; `send` says whether a failure was `Refused`, may be t
 | **4** | Background subagents with reports to the bot's queue; the daemon's tools over MCP. |
 | **5** | Routines: what bots do by themselves at a time or after an event, with checks, limits, history and notifications. |
 | **6** | Channels: bots and rooms answer allowed people in a messenger, Slack by Socket Mode first, with the rest waiting for the person. |
+| **7** | The fork's own name, command, home and icon: Nightherd. |
+| **8** | Working while nobody looks: levels of autonomy, starting at login, staying awake, and one look at what was done and what waits. |
 
 The desktop app does not start `nightherd-botd` by itself; `nightherd-botd core ensure` does, also from the `bots` mod.

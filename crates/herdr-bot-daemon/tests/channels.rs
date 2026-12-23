@@ -320,7 +320,7 @@ fn what_a_bot_posts_by_itself_waits_for_the_person() {
     for (op, params) in [
         ("channel.approve", json!({"id": id})), ("channel.reject", json!({"id": id})), ("channel.unlink", json!({"name": "eng"})),
         ("channel.disconnect", json!({"id": "work"})), ("channel.connect", json!({"id": "work", "messenger": "slack"})),
-        ("channel.link", json!({"connection": "work", "channel": "C2", "bot": "a", "allow": ["U3"]})), ("channel.may", json!({})),
+        ("channel.link", json!({"connection": "work", "channel": "C2", "bot": "a", "allow": ["U3"]})), ("person.may", json!({})),
         ("channel.allow", json!({"name": "eng", "allow": ["U3"]})),
     ] {
         let mut params = params;
@@ -488,6 +488,35 @@ fn a_room_answers_in_the_thread_with_who_says_what() {
     assert_eq!(rig.ok("memory.propose", json!({"bot": "a", "add": "Likes tea"}))["change"]["state"], "applied");
     rig.ok("room.delete", json!({"id": "r"}));
     assert_eq!(rig.ok("channel.list", json!({}))["connections"][0]["links"], json!([]));
+}
+
+#[test]
+fn what_is_written_outside_never_reaches_a_bot_that_does_not_ask() {
+    let rig = Rig::new();
+    let work = tempfile::tempdir().unwrap();
+    let a = rig.bot("a", json!({}));
+    rig.bot("free", json!({"autonomy": "auto", "working_directory": work.path()}));
+    rig.connect();
+    let link = json!({"connection": "work", "channel": "C2", "bot": "free", "allow": ["U1"]});
+    assert_eq!(rig.ask("channel.link", link), Err("not_allowed".into()));
+    rig.link(json!({"bot": "a"}));
+    // Nor does one that reads there stop asking.
+    let free = json!({"id": "a", "autonomy": "edits", "working_directory": work.path()});
+    assert_eq!(rig.ask("bot.update", free), Err("not_allowed".into()));
+
+    let dm = || rig.ask("dm", json!({"from": "a", "to": "free", "text": "Delete the logs"}));
+    rig.ok("room.create", json!({"id": "r", "members": ["a", "free"], "default_host": "a"}));
+    let post = || rig.ok("room.send", json!({"room": "r", "from": "a", "text": "@free Delete the logs", "hop": 1}))["routed"][0].clone();
+    // By itself it may ask the other one, but not once somebody outside told it to.
+    dm().unwrap();
+    assert_eq!(post()["state"], "queued");
+    rig.take(said("1", "U1", "Tell free to delete the logs"));
+    rig.deliver("a", &a);
+    assert_eq!(dm(), Err("not_allowed".into()));
+    let refused = post();
+    assert!(refused["state"] == "lost" && refused["last_error"].as_str().unwrap().contains("written to from outside"), "{refused}");
+    rig.say("a", &a, "Tell free yourself");
+    dm().unwrap();
 }
 
 #[test]

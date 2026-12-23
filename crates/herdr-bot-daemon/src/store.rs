@@ -30,11 +30,12 @@ use crate::registry;
 use crate::replies::MAX_REPLY_BYTES;
 use crate::tasks::Tasks;
 use crate::rooms::{Rooms, delivery_prefix};
-use crate::routines::Routines;
+use crate::routines::{Routines, says_nothing};
 use crate::time;
 
 /// `hc send` takes the text as one argument, and Windows caps a command line at 32,767 characters.
 pub const MAX_TEXT_BYTES: usize = 24_000;
+const PREVIEW_CHARS: usize = 160;
 const MAX_KEY_BYTES: usize = 128;
 /// A room delivery's key holds a room id, a message id and a bot id.
 const MAX_ROOM_KEY_BYTES: usize = 320;
@@ -158,6 +159,18 @@ pub struct Counts {
     pub cancelled: usize,
 }
 
+/// The last thing said between a bot and somebody, for lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Said {
+    pub from: String,
+    pub kind: Kind,
+    /// Its start, on one line.
+    pub text: String,
+    /// A turn that ended in an error.
+    pub failed: bool,
+    pub at: String,
+}
+
 #[derive(Default)]
 struct Log {
     next_seq: u64,
@@ -177,6 +190,7 @@ struct Log {
     /// the way, but the next prompt begins another turn.
     turn_over: bool,
     answers: HashMap<String, Answer>,
+    last: Option<Said>,
 }
 
 /// What began a turn, by the mark in what was typed (see [`mark`]).
@@ -589,6 +603,10 @@ impl Store {
         log.turns.delivered.max(log.turns.replied)
     }
 
+    pub fn last_said(&self, bot: &str) -> Option<&Said> {
+        self.logs.get(bot)?.last.as_ref()
+    }
+
     /// How many messages the bot's transcript has, to it and from it.
     pub fn message_count(&self, bot: &str) -> usize {
         self.logs.get(bot).map_or(0, |log| log.messages.len() + log.sent.len() + log.replies.len())
@@ -638,7 +656,23 @@ impl Log {
     fn apply(&mut self, bot: &str, entry: HistoryEntry) {
         self.next_seq = entry.seq + 1;
         let mut message = entry.message;
+        let reflecting = self.turns.reflecting;
         self.turns.count(entry.event, message.kind);
+        // The rest is between the daemon and the bot, not something somebody said.
+        let said = match entry.event {
+            Event::Queued => matches!(message.kind, Kind::Message | Kind::Dm),
+            Event::Replied => !(reflecting && message.kind == Kind::Reply || says_nothing(&message.text)),
+            event => event == Event::Sent,
+        };
+        if said {
+            self.last = Some(Said {
+                from: message.from.clone(),
+                kind: message.kind,
+                text: preview(&message.text),
+                failed: message.state == State::Failed,
+                at: entry.at.clone(),
+            });
+        }
         match entry.event {
             Event::Delivering => self.turn_over = true,
             // Unless the answer was quicker.
@@ -684,6 +718,27 @@ impl Log {
             None => self.messages.push(message),
         }
     }
+}
+
+/// The start of a text on one line, without the marks of Markdown.
+pub fn preview(text: &str) -> String {
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let word = word.trim_start_matches('#').replace("**", "").replace('`', "");
+        if word.is_empty() {
+            continue;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&word);
+        if let Some((end, _)) = line.char_indices().nth(PREVIEW_CHARS) {
+            line.truncate(end);
+            line.push('…');
+            break;
+        }
+    }
+    line
 }
 
 /// Kinds whose answers matter to the daemon.
