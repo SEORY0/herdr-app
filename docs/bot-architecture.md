@@ -70,7 +70,7 @@ $HERDR_BOT_HOME/
 ```
 
 `bot.json` has `version` (now 1), `id`, `name`, `harness`, `command`, `model`,
-`working_directory`, `labels`, `memory_updates`, `reflect_every` (both Phase 3), `autonomy`, `about`, `color` (Phase 8), `created_at`
+`working_directory`, `labels`, `memory_updates`, `reflect_every` (both Phase 3), `autonomy`, `about`, `color` (Phase 8), `shape` (Phase 10), `created_at`
 and `updated_at` (RFC 3339 UTC).
 Phase 0 files have no version: they load with defaults and are upgraded on the next save.
 Unknown fields are kept. A newer version is refused, and `bot list` shows such a bot under `problems`.
@@ -158,7 +158,7 @@ failure `{"ok":false,"error":"…","code":"not_found"}`. Unknown parameters are 
 | --- | --- | --- |
 | `ping` | | `pong` |
 | `status` | | `version`, `pid`, `home`, `endpoint`, `bots`, `rooms`, `problems`, `queue`, `core` |
-| `bot.create`, `bot.update` | `id`, `name`, `harness`, `command`, `model`, `autonomy`, `working_directory`, `labels`, `memory_updates`, `reflect_every`, `about`, `color`, `caller` | `bot` |
+| `bot.create`, `bot.update` | `id`, `name`, `harness`, `command`, `model`, `autonomy`, `working_directory`, `labels`, `memory_updates`, `reflect_every`, `about`, `color`, `shape`, `caller` | `bot` |
 | `bot.list` | | `bots`, `problems` |
 | `bot.show` | `id` | `bot` |
 | `bot.delete` | `id`, `kill_terminal` | `deleted`, `killed_terminal` |
@@ -315,7 +315,8 @@ nightherd-botd room stop design bob
 | `memory.js`, `subagents.js`, `routines.js`, `coding.js` | a bot's pages for its memory (Phase 3), subagents (Phase 4) and routines (Phase 5), and who does coding work and where (Phase 11) |
 | `library.js` | the skills a bot can use, its own and those of the app, and the list after a `/` (Phase 12) |
 | `work.js` | in the view of the terminals: what bots have under way, the row over a terminal of theirs, and what came of a job whose terminal is gone |
-| `look.js` | the shapes they are all made of: the sheep, switches, lists of choices, the place to write |
+| `characters.js`, `shapes/` | what a bot looks like, and what the person chooses that from (Phase 10) |
+| `look.js` | the shapes the pages are all made of: cards, switches, lists of choices, the place to write |
 | `transcript.js`, `diff.js` | what is shown for a log, and for a change; pure functions |
 
 Mods cannot open sockets, so the mod runs the CLI. It looks for `nightherd-botd` on PATH, then in
@@ -958,6 +959,65 @@ terminals in one child and not for bots.
 - What a program on the overview was told to do is in its tab, not in a bot's history.
 - The interface is in English.
 
+## Phase 10: characters
+
+Every bot has a character: a plain shape in one color, and two eyes. As with Grok Bot, the picture says what the bot is at and reacts to the person. The shapes and eyes
+were drawn for Nightherd, nothing in them is xAI's. All of it is in `defaults/mods/bots/characters.js`, with an SVG file for each shape in `shapes/`; the pages draw it with
+`avatar` from `look.js`. Other mods cannot, and have one picture that stands for all bots, `awake.svg`.
+
+| The bot | Its eyes |
+| --- | --- |
+| is at work | go along the lines of what it reads. All of it bobs a little, and the dot beside it fades in and out |
+| asks something | one of them is wide open |
+| is done, and nobody looked yet | two happy arcs |
+| starts | one is open already |
+| is idle | calm |
+| has not said what it is at | look up, to a side |
+| has no terminal, or the daemon does not run | closed, and its color fades |
+
+Where it is 30 px or larger, as in the sidebar and beside a chat, it is alive as well:
+
+- It looks around now and then, and blinks. One that asks something hops every few seconds.
+- While the pointer is on it, its eyes follow it and are a little bigger, and one at work looks up. Where else in the window the pointer goes is nothing to it.
+- A press makes it hop and be glad for a moment. It nods at a message from the person, and hops when it begins, asks something or is done.
+
+### What it costs
+
+A bot may work or wait for hours, so little goes on by itself:
+
+- One at work bobs and reads, by loops of a position. They have its view built again 30 times a second, without the mod: a window with one bot at work in five places took 6 % of one core, and 4 % when it
+  did not bob (an optimized build, on a recent Mac). A window that is covered is not drawn, and took next to nothing.
+- The dot fades in the scene alone, without the view.
+- Glances, blinks and hops begin when the view is drawn anyway, about every 3 seconds, and are over in less than half a second.
+- A pointer on a bot has the view drawn again only when the eyes go elsewhere, one of 16 directions, and at most once in 80 ms.
+
+### Choosing
+
+- A press on the large picture beside a chat opens the shapes, the colors and "Surprise me". What is chosen is seen at once, and kept. If it cannot be kept, the bot looks as before again, and the list says
+  why.
+- The form for a new bot has the same choices, and so has "Set up" where the bots are in a dialog.
+- A bot for which nobody chose looks as its id says, the same in every window, also when there are more shapes later.
+- `shape` in `bot.json` is a word that only the window has a list of, like `color`. One that the window does not know, from a newer version, is kept, and the bot looks as its id says.
+
+| Command | Op | Parameters | Answer |
+| --- | --- | --- | --- |
+| `bot create\|update <bot> --shape <shape>` | `bot.create`, `bot.update` | `shape` | `bot` |
+
+```sh
+nightherd-botd bot update ada --shape star --color red
+nightherd-botd bot update ada --shape "" --color ""    # as its id says again
+```
+
+The shapes are `circle`, `square`, `pill`, `egg`, `triangle`, `diamond`, `drop`, `leaf`, `dome`, `clover`, `star` and `heart`; the colors `cyan`, `orange`, `blue`, `purple`, `green`, `pink`, `red`, `brown`,
+`yellow`, `grey` and `white`, or any `#rrggbb`. A new shape is an SVG file and a line in `SHAPES` that says where its eyes are.
+
+`bun test scripts/bot-characters.test.ts` tests it.
+
+### Limits
+
+- In the window a look can be changed but not given back to the id; an empty `--shape` and `--color` do that.
+- It was looked at on a Mac only.
+
 ## Phase 11: a main bot, and coding work
 
 Grok Bot has one bot that the person talks to and that passes work on: to the other bots, which each do one thing, and coding work to Grok Build. This
@@ -1126,6 +1186,7 @@ In `src/`, for every mod and layout: the gap for a Mac's window buttons is found
 | **7** | The fork's own name, command, home and icon: Nightherd. |
 | **8** | Working while nobody looks: levels of autonomy, starting at login, staying awake, and one look at what was done and what waits. |
 | **9** | Terminals and bots in one window: a view for each, one button between them that follows the work, and a panel beside each chat. |
+| **10** | Characters: a shape, a color and eyes for each bot that show what it is at, react, and can be chosen. |
 | **11** | A main bot that knows the others and asks them, and coding work for the agent the person chose. |
 | **12** | Skills that come with the app, in packs that the person switches on for bots and for coding work: everyday ones, pstack, and two after Grok Build. |
 | **13** | A calm look: talking to bots has a view of its own, and all of it is made of the same few shapes. |
