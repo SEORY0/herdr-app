@@ -1202,6 +1202,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   One bot can be the main one, on top: it knows the others, asks them, and hands coding work to
   Claude Code, Codex or Grok Build in the folders the person chose
   (`nightherd-botd settings set primary|coding-agent|projects|coding-autonomy`, or beside its chat).
+  Once the person allows it (`settings set coding-cloud on`), bots can also send such work to a cloud session of
+  Claude Code, which goes on while the machine is off (`nightherd-botd task start <job> --bot <bot> --cloud --cwd <folder>`).
   In another layout the palette's Bots and `mod.open {"name": "bots"}` open the
   same as a dialog, or take a block with props `{bot}`, `{room}` or `{page: "home" | "automations"}`.
   Props `{part: "side" | "head" | "page" | "tabs" | "panel"}` draw one part of it for a layout of your own.

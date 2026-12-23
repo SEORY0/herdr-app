@@ -1013,6 +1013,7 @@ fn job(routine: &Routine, config: &BotConfig, run: &Run, text: String, key: Stri
         argv: config.argv()?,
         known_harness: config.command.is_none() && is_known_harness(&config.harness),
         coding: false,
+        cloud: None,
         working_directory: config.working_directory.clone().unwrap_or(dir),
         outlive_parent: true,
         keep_open: false,

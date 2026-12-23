@@ -287,7 +287,7 @@ fn coding_work_goes_to_the_agent_that_the_person_chose() {
         assert_eq!(rig.ask("settings.update", settings.clone()), Err(code.into()), "{settings}");
     }
     let settings = rig.ok("settings.show", json!({}))["settings"]["coding"].clone();
-    assert_eq!(settings, json!({"agent": "codex", "autonomy": "edits", "projects": [app.path()], "agents": ["claude", "codex", "grok"]}));
+    assert_eq!(settings, json!({"agent": "codex", "autonomy": "edits", "projects": [app.path()], "cloud": false, "agents": ["claude", "codex", "grok"]}));
     rig.set(json!({"coding_agent": null}));
     assert_eq!(rig.ok("settings.show", json!({}))["settings"]["coding"].get("agent"), None);
 }

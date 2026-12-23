@@ -48,6 +48,8 @@ impl Rig {
             retry: RetryPolicy { max_attempts: 3, base_ms: 100, max_ms: 150, defer_ms: 50 },
             flush_interval: Duration::from_millis(10),
             clock: Box::new(move || clock.load(Ordering::Relaxed)),
+            // The tests' GitHub is a folder.
+            cloud_remote: Box::new(|url| std::path::Path::new(url).is_dir()),
             ..Default::default()
         }
     }

@@ -24,6 +24,10 @@ Background
   settings set projects <folder>... | none
   settings set coding-autonomy <ask|edits|auto>
                             what it may do in those folders without asking you
+  settings set coding-cloud <on|off>
+                            whether bots may send work in those folders to a cloud
+                            session of Claude Code, which goes on while this
+                            machine is off
   autostart on              start the daemon when you log in, and again if it ends
       [--print]             only print what the system would be told
   autostart off             (a running daemon goes on)
@@ -70,6 +74,7 @@ pub(super) fn settings(context: &mut Context, action: &str, args: Vec<String>) -
             ("coding-agent", or(&coding["agent"], "none (the bot's own program)")),
             ("projects", or_else(projects, "none").replace('\n', "\n          ")),
             ("coding-autonomy", word(&coding["autonomy"])),
+            ("coding-cloud", if coding["cloud"] == true { "on" } else { "off" }.into()),
         ];
         lines.map(|(name, value)| format!("{name}: {value}")).join("\n")
     };
@@ -90,12 +95,20 @@ pub(super) fn settings(context: &mut Context, action: &str, args: Vec<String>) -
                 return context.show(&by_caller(Request::new("settings.update").with("projects", json!(folders))), shown);
             }
             let ([name, value], _) = plain(context, args, ["name", "value"], &[], &[])?;
+            if name == "coding-cloud" {
+                let on = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return usage("settings set coding-cloud needs on or off"),
+                };
+                return context.show(&by_caller(Request::new("settings.update").with("coding_cloud", on)), shown);
+            }
             let (param, value) = match name.as_str() {
                 "keep-awake" => ("keep_awake", Some(value)),
                 "primary" => ("primary", Some(value).filter(|value| value != "none")),
                 "coding-agent" => ("coding_agent", Some(value).filter(|value| value != "none")),
                 "coding-autonomy" => ("coding_autonomy", Some(value)),
-                _ => return usage(format!("unknown setting {name:?}; there are keep-awake, primary, coding-agent, projects and coding-autonomy")),
+                _ => return usage(format!("unknown setting {name:?}; there are keep-awake, primary, coding-agent, projects, coding-autonomy and coding-cloud")),
             };
             context.show(&by_caller(Request::new("settings.update").with(param, value)), shown)
         }
