@@ -89,7 +89,7 @@ export class Head {
 
   /** Whose chat it is. A press shows or hides what is known of the bot. */
   whose(t, { kind, one }, panel) {
-    const { div, h_flex } = this.ui, { host } = this, word = kind === "bot" ? host.status(one.id) : "idle";
+    const { div, h_flex } = this.ui, { host } = this, word = kind === "bot" ? host.mood(one.id) : "idle";
     const face = kind === "bot" ? avatar(this.ui, t, one, word, 24, card(t)) : herd(this.ui, t, host.bots.filter((bot) => one.members.includes(bot.id)), 24, card(t));
     return h_flex().id("bots-whose").flex_initial().min_w(0).max_w(340).h(36).pl(7).pr(15).gap(9).items_center().rounded(18).bg(card(t)).border_1().border_color(edge(t)).shadow_sm()
       .cursor_pointer().hover((s) => s.bg(lit(t))).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).tooltip(panel ? "Hide details" : "Show details")

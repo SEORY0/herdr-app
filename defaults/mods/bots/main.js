@@ -541,6 +541,12 @@ export default class Bots extends View {
   /** The last question of a bot that waits for the person, with options to pick from. */
   asks(bot) { return this.waiting.filter((one) => one.kind === "choice" && one.bot === bot).at(-1) ?? null; }
 
+  /** What a bot's picture shows: the state of its terminal, unless it waits for an answer in its chat. */
+  mood(bot) {
+    const word = this.status(bot);
+    return ["idle", "done", "off"].includes(word) && this.asks(bot) ? "blocked" : word;
+  }
+
   /** The button that leads back to the bots is another mod's, and says how many things wait there. */
   mind() {
     const needs = this.needs().length;

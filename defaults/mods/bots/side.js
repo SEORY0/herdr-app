@@ -84,7 +84,7 @@ export class SideList {
 
   face(t, { kind, one }, size, on) {
     const under = on ? lit(t) : t.canvas;
-    if (kind === "bot") return avatar(this.ui, t, one, this.host.status(one.id), size, under);
+    if (kind === "bot") return avatar(this.ui, t, one, this.host.mood(one.id), size, under);
     return herd(this.ui, t, this.host.bots.filter((bot) => one.members.includes(bot.id)), size, under);
   }
 

@@ -154,7 +154,7 @@ export class Chat {
   greeting(t, bot) {
     const { div, v_flex } = this.ui, { host } = this;
     return v_flex().flex_none().w_full().items_center().gap(6).pt(70)
-      .child(avatar(this.ui, t, bot, host.status(bot.id), 72, t.background))
+      .child(avatar(this.ui, t, bot, host.mood(bot.id), 72, t.background))
       .child(div().pt(8).text_size(18).font_semibold().text_color(t.foreground).child(bot.name))
       .child(div().max_w(380).text_center().text_size(13).line_height("20px").text_color(t.muted).child(bot.about || (bot.primary ? "Your main bot. It answers what it can, asks your other bots, and hands coding work to the agent you chose."
         : "Write to it below. It works in a terminal of its own, also while this window is closed.")))

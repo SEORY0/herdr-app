@@ -149,7 +149,7 @@ export class RoutinesPage {
     const { div, h_flex, v_flex } = this.ui, { host } = this, bot = this.bot(routine.bot);
     const busy = host.doing.has(`routine:${routine.id}`), tell = (verb) => (_e, cx) => this.act(cx, `routine:${routine.id}`, ["routine", verb, routine.id]);
     return plate(this.ui, t).id(`bots-proposal-${routine.id}`).p(14).gap(10)
-      .child(h_flex().gap(11).items_center().child(avatar(this.ui, t, bot, host.status(bot.id), 28, card(t)))
+      .child(h_flex().gap(11).items_center().child(avatar(this.ui, t, bot, host.mood(bot.id), 28, card(t)))
         .child(v_flex().flex_1().min_w(0).gap(1).child(div().truncate().text_size(13).font_medium().text_color(t.foreground).child(routine.name))
           .child(div().truncate().text_size(12).text_color(t.muted).child(`${bot.name} · ${routine.when}`))))
       .when(Boolean(routine.warning), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(`Look closely: ${routine.warning}`)))

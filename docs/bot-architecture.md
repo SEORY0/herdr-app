@@ -971,7 +971,7 @@ were drawn for Nightherd, nothing in them is xAI's. All of it is in `defaults/mo
 | The bot | Its eyes |
 | --- | --- |
 | is at work | go along the lines of what it reads. All of it bobs a little, and the dot beside it fades in and out |
-| asks something | one of them is wide open |
+| asks something, in its terminal or in its chat (Phase 15) | one of them is wide open |
 | is done, and nobody looked yet | two happy arcs |
 | starts | one is open already |
 | is idle | calm |

@@ -89,7 +89,7 @@ export class AutomationsPage extends RoutinesPage {
     const { div } = this.ui, { host } = this, { id, last_run: last, state } = routine, bot = this.bot(routine.bot);
     const next = state === "paused" ? "off" : routine.next_at ? until(routine.next_at) : "waits for it", failed = last?.state === "failed";
     return entry(this.ui, t, `bots-card-${id}`, {
-      mark: avatar(this.ui, t, bot, host.status(bot.id), 28, card(t)), title: routine.name, note: `${bot.name} · ${routine.when} · ${next}`, onClick: (_e, cx) => this.choose(id, cx),
+      mark: avatar(this.ui, t, bot, host.mood(bot.id), 28, card(t)), title: routine.name, note: `${bot.name} · ${routine.when} · ${next}`, onClick: (_e, cx) => this.choose(id, cx),
       end: [div().flex_none().max_w(300).truncate().text_size(12).text_color(failed ? t.blocked : t.muted).child([outcome(last), oneLine(last?.answer)].filter(Boolean).join(" · ")), this.flip(t, routine)],
     });
   }
@@ -99,7 +99,7 @@ export class AutomationsPage extends RoutinesPage {
     return v_flex().flex_none().w_full().gap(12)
       .child(h_flex().child(pill(this.ui, t, "bots-routines-all", { icon: I("chevron-left"), label: "All automations", onClick: (_e, cx) => this.choose(null, cx) })))
       .child(plate(this.ui, t).p(16).gap(12)
-        .child(h_flex().gap(12).items_center().child(avatar(this.ui, t, bot, host.status(bot.id), 36, card(t)))
+        .child(h_flex().gap(12).items_center().child(avatar(this.ui, t, bot, host.mood(bot.id), 36, card(t)))
           .child(v_flex().flex_1().min_w(0).gap(1).child(div().truncate().text_size(15).font_semibold().text_color(t.foreground).child(routine.name))
             .child(div().truncate().text_size(12).text_color(t.muted).child(`${bot.name} · ${routine.when}${routine.state === "paused" ? " · off" : routine.next_at ? ` · ${until(routine.next_at)}` : ""}`)))
           .child(this.flip(t, routine)))

@@ -1737,6 +1737,15 @@ test("a job in the cloud is followed without a terminal, and leaves its branch",
   expect(find(w.parts.over.draw(), "bots-over-away")).toBeNull();
 });
 
+test("the picture of a bot that asks something in its chat looks for the person", async () => {
+  const look = { waiting: [{ kind: "choice", id: "q1", bot: "ada", title: "", text: "Which name?" }] };
+  for (const [status, word] of [["idle", "blocked"], ["done", "blocked"], ["working", "working"]]) {
+    expect((await open({ look, terminals: [ofBot("ada", "t1", status)] })).view.mood("ada")).toBe(word);
+  }
+  const { view } = await open({ look });
+  expect(["ada", "bob"].map((id) => view.mood(id))).toEqual(["blocked", "off"]);
+});
+
 test("the sidebar says of each bot what it is at, or else what was said last", async () => {
   const last = { from: "user", text: "Look at the\ntests", at: "2026-01-01T00:00:00Z" };
   const w = await shell({ look: { bots: [{ ...ada, last }, { ...bob, last: { ...last, from: "bob", text: "All green" } }] }, terminals: [ofBot("ada", "t1", "working")] });

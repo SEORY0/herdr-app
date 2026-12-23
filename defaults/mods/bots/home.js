@@ -119,7 +119,7 @@ export class HomePage {
     const choose = (value) => () => app.setShared("bots.who", value);
     const people = [
       ...(host.bots.length ? [{ heading: "Bots, which keep at it" }] : []),
-      ...host.bots.map((one) => ({ key: `bot-${one.id}`, label: one.name, note: one.about || (one.primary ? "Your main bot" : ""), on: bot?.id === one.id, mark: avatar(ui, t, one, host.status(one.id), 22, t.popover), pick: choose({ bot: one.id }) })),
+      ...host.bots.map((one) => ({ key: `bot-${one.id}`, label: one.name, note: one.about || (one.primary ? "Your main bot" : ""), on: bot?.id === one.id, mark: avatar(ui, t, one, host.mood(one.id), 22, t.popover), pick: choose({ bot: one.id }) })),
       ...(this.agents.length ? [{ heading: "Agents, for one job in a tab" }] : []),
       ...this.agents.map((one) => ({ key: `agent-${one.key}`, label: one.name, on: agent?.key === one.key, mark: this.mark(one), pick: choose({ agent: one.key }) })),
       { heading: "" },
@@ -155,7 +155,7 @@ export class HomePage {
 
   face(t, id, size = 28) {
     const bot = this.host.bots.find((one) => one.id === id);
-    return avatar(this.ui, t, bot ?? { id }, bot ? this.host.status(id) : "off", size, card(t));
+    return avatar(this.ui, t, bot ?? { id }, bot ? this.host.mood(id) : "off", size, card(t));
   }
 
   /** The mark of a program that is no bot, or of a terminal nothing is known of. */
