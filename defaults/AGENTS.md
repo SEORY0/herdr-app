@@ -1199,6 +1199,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   (routines, and whether bots work while nobody looks) and `bots.new` open them, and
   `layout.select {"stack": "center", "child": "home"}` shows the last one. Beside a chat are the
   bot's settings, memory and jobs, and the changes and files of its folder.
+  One bot can be the main one, on top: it knows the others, asks them, and hands coding work to
+  Claude Code, Codex or Grok Build in the folders the person chose
+  (`nightherd-botd settings set primary|coding-agent|projects|coding-autonomy`, or beside its chat).
   In another layout the palette's Bots and `mod.open {"name": "bots"}` open the
   same as a dialog, or take a block with props `{bot}`, `{room}` or `{page: "home" | "automations"}`.
   Props `{part: "side" | "head" | "page" | "tabs" | "panel"}` draw one part of it for a layout of your own.

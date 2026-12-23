@@ -1737,7 +1737,7 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
         "version": 1, "daemon": {"state":"online"}, "problems": [{"id":"odd","error":"no such harness"}], "outgoing": [],
         "bots": [
             {"id":"noa","name":"Noa","harness":"claude","model":"opus","about":"Looks after the tests","color":"blue","autonomy":"edits","working_directory":"/fixture/project","directory":"/fixture/bots/noa",
-             "message_count":3,"queue":{"queued":1,"delivering":0},"pending_changes":1,"proposed_routines":1,"last":{"from":"user","text":"Look at the tests","at":"2026-01-01T00:00:00Z"}},
+             "message_count":3,"queue":{"queued":1,"delivering":0},"pending_changes":1,"proposed_routines":1,"last":{"from":"user","text":"Look at the tests","at":"2026-01-01T00:00:00Z"},"primary":true},
             {"id":"mori","name":"Mori","harness":"codex","message_count":0,"queue":{"queued":0,"delivering":0},"directory":"/fixture/bots/mori"}
         ],
         "rooms": [{"id":"design","name":"Design","members":["noa","mori"],"default_host":"noa","max_hops":3,"max_replies_per_turn":5,"message_count":1,"last":{"from":"noa","text":"All green","at":"2026-01-01T00:00:00Z"}}],
@@ -1745,13 +1745,14 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
             {"id":"r-1","bot":"noa","name":"Morning","prompt":"Sum up","when":"weekdays 09:00","time_zone":"UTC","state":"active","retries":1,"cooldown_s":0,"max_per_day":9,"runs_today":1,"next_at":"2099-01-01T09:00:00Z","last_run":{"id":"u-1","state":"failed","error":"gone","count":1,"due_at":"2026-01-01T00:00:00Z"}},
             {"id":"r-2","bot":"mori","name":"Watch CI","prompt":"Look at it","when":"every 1h","time_zone":"UTC","state":"proposed","check":"gh run list","retries":1,"cooldown_s":0,"max_per_day":9,"runs_today":0}
         ],
-        "tasks": [{"id":"s-1","bot":"noa","title":"Read the logs","state":"running"}],
+        "tasks": [{"id":"s-1","bot":"noa","title":"Read the logs","state":"running"},{"id":"s-2","bot":"noa","title":"Fix the login","state":"running","coding":true,"harness":"grok"}],
+        "agents": [{"key":"grok","name":"Grok Build","icon":"mods/workspace-chrome/terminal.svg","tint":true,"run":["grok"],"installed":true}],
         "connections": [{"id":"slack","messenger":"slack","state":"connected","error":null,"turned_away":[],"links":[{"name":"eng","channel":"C1","reader":{"bot":"noa"},"allow":["U1"],"mention_only":true,"notices":false,"per_hour":30}]}],
         "waiting": [
             {"kind":"change","id":"c-1","bot":"noa","title":"memory","text":"Uses just","at":"2026-01-01T00:00:00Z"},{"kind":"routine","id":"r-2","bot":"mori","title":"Watch CI","when":"every 1h","text":"Look at it"},
             {"kind":"outgoing","id":"x1","bot":"noa","title":"eng","text":"Hello","state":"waiting"},{"kind":"task","id":"s-1","bot":"noa","title":"Read the logs"}
         ],
-        "settings": {"keep_awake":"working","keep_awake_supported":true}, "autostart": {"supported":true,"enabled":true}
+        "settings": {"keep_awake":"working","keep_awake_supported":true,"primary":"noa","coding":{"agent":"grok","autonomy":"ask","projects":["/fixture/project"],"agents":["claude","codex","grok"]}}, "autostart": {"supported":true,"enabled":true}
     });
     let said = json!([
         {"id":"in-m1","from":"user","to":"noa","kind":"message","at":"2026-01-01T00:00:00Z","text":"Run **it**\n```tool bash\nls\n```","state":"failed","error":"boom","outgoing":false,"steps":[{"event":"queued","at":"2026-01-01T00:00:00Z"},{"event":"failed","at":"2026-01-01T00:00:01Z","error":"boom"}]},
@@ -1772,12 +1773,14 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
         ("page", &home, "this.place = 'automations'; this.page = this.pages.automations; this.page.routines = this.routines;".into(), &["Bots work in the background", "Start when I log in", "Your bots would like to", "Morning summary", "gh run list"]),
         ("page", &home, "this.place = 'automations'; this.page = this.pages.automations; this.page.routines = this.routines; this.page.one = 'r-1'; this.page.begin({}, null);".into(), &["All automations", "Morning"]),
         ("page", &bot, format!("{picked} this.log = {{ items: {said}, more: true }}; this.open.add('steps-in-m1').add('in-m1-1');"), &["Show older", "Tool: bash", "Failed: boom", "Gave up", "@noa", "Edits freely"]),
-        ("page", &bot, format!("{picked} this.log = {{ items: [], more: false }}; this.menus.open = 'bots-autonomy-composer';"), &["Looks after the tests", "Asks first", "On its own"]),
+        ("page", &bot, format!("{picked} this.log = {{ items: [], more: false }}; this.menus.open = 'bots-autonomy-composer';"), &["Looks after the tests", "Asks first", "On its own", "Grok Build · working"]),
+        ("page", &home, "this.settings = { ...this.settings, primary: null }; this.bots = this.bots.map((bot) => ({ ...bot, primary: false }));".into(), &["Choose your main bot", "A new one"]),
         ("page", &room, format!("this.selected = {{ kind: 'room', id: 'design' }}; this.page = null; this.log = {{ items: {told}, room: this.rooms[0], more: false }};"), &["@noa (host)", "Loop guard: @mori not asked", "Not in this room: @zed"]),
         ("page", &home, "this.form = 'bot'; this.draft.autonomy = 'auto';".into(), &["What it is for (optional)", "A folder of its own", "Choose where it works first"]),
         ("page", &home, "this.form = 'room'; this.draft.members = ['noa'];".into(), &["Members", "@mori", "Who gets your messages that mention nobody"]),
         ("tabs", &bot, String::new(), &["About", "Memory", "Jobs", "Changes", "Files"]),
-        ("panel", &bot, "this.beside(cx); this.store.changed.add('noa');".into(), &["How it works", "Edits freely", "opus", "Morning", "Read the logs", "Its notes are in"]),
+        ("panel", &bot, "this.beside(cx); this.store.changed.add('noa');".into(), &["How it works", "Edits freely", "opus", "Morning", "Read the logs", "Its notes are in", "Coding work", "Done by", "Add a project"]),
+        ("panel", &bot, "this.app.setShared('bots.tab', 'jobs'); this.botd = async () => ({ tasks: this.tasks }); this.beside(cx); this.page.tasks = this.tasks; this.page.coding = this.page.setup = true;".into(), &["Coding work", "Start coding", "Fix the login"]),
         ("", &home, String::new(), &["Home", "Automations", "Rooms", "Channels", "slack", "odd: no such harness"]),
     ];
     for (part, at, setup, expected) in cases {
