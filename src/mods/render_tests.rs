@@ -2013,9 +2013,10 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
         ("page", &home, "this.form = 'bot'; this.draft.autonomy = 'auto'; this.draft.packs = ['pstack'];".into(), &["What it does", "It is @bot-1 where it is mentioned", "A folder of its own", "Choose where it works first", "Skills", "Everyday", "pstack: A job takes longer.", "Main bot"]),
         ("page", &home, "this.form = 'room'; this.draft.members = ['noa'];".into(), &["Members", "Mori", "Host", "Who gets your messages that mention nobody."]),
         ("tabs", &bot, String::new(), &["Noa", "Set up Noa", "Activity", "Library", "Memory", "Changes", "Files", "Hide details"]),
+        ("tabs", &bot, "this.menus.open = 'bots-look-noa'; this.notice = { text: 'unknown option --shape', bad: true };".into(), &["Change how Noa looks", "Surprise me", "unknown option --shape"]),
         ("tabs", &room, String::new(), &["Design", "2 bots and you"]),
         ("panel", &bot, beside("about", ""), &["Looks after the tests", "Coding and jobs", "Read the logs", "Grok Build · working", "Routines", "weekdays 09:00", "Suggestions", "Not running", "~/project"]),
-        ("panel", &bot, beside("setup", "this.store.changed.add('noa');"), &["Who it is", "Color", "Edits freely", "opus", "Coding work, for all bots", "Done by", "Grok Build", "Skills", "pstack", "Add a project", "notes in"]),
+        ("panel", &bot, beside("setup", "this.store.changed.add('noa');"), &["Who it is", "Edits freely", "opus", "Coding work, for all bots", "Done by", "Grok Build", "Skills", "pstack", "Add a project", "notes in"]),
         ("panel", &bot, beside("library", library), &["Its own skills", "Ship it", "Push it.", "Edit", "odd is held back", "From the app", "What a bot does day by day.", "Lauren Tan (poteto)", "MIT", "it begins with poteto-mode", "3 skills", "1 more that these lead to", "No patches", "Look."]),
         ("panel", &bot, beside("memory", memory), &["Waiting for you · 1", "gives it another identity", "Accept", "Persona", "Calm.", "deploy", "odd is held back", "History", "Undo"]),
         ("panel", &bot, beside("jobs", "this.page.tasks = this.tasks; this.page.coding = this.page.setup = true;"), &["Hand over a job", "Coding work", "Start coding", "Asks", "Fix the login"]),
@@ -2026,6 +2027,7 @@ fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
         ("over", &bot, watch("null"), &["Noa is not running", "Start", "Open the chat"]),
         ("", &home, String::new(), &["Overview", "Automations", "Rooms", "Channels", "slack", "odd: no such harness"]),
         ("", &bot, "this.selected = { kind: 'bot', id: 'noa' }; this.page = null; this.log = { items: [], more: false };".into(), &["@noa · claude · opus", "Library", "Memory · 1 waiting", "Routines · 1 suggested", "Subagents · 2", "Set up", "Write to Noa"]),
+        ("", &bot, "this.botd = async () => ({ entries: [] }); this.see('noa', 'setup', cx); this.menus.open = 'bots-look-noa';".into(), &["Who it is", "Change how Noa looks", "Surprise me"]),
     ];
     for (part, at, setup, expected) in cases {
         let values = fixture(true, if part.is_empty() { json!({}) } else { json!({ "part": part }) }, updates("current", "current"));

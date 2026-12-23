@@ -1224,6 +1224,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Skills come with the app in packs (`everyday`, `grok-build`, `pstack`; `nightherd-botd library list`): the person
   switches them on for a bot in the Library beside its chat (`bot update <bot> --packs`), and for coding work with
   `settings set coding-packs`. A message to a bot that begins with `/<skill>` has it use that one.
+  A bot is drawn as a shape in a color whose eyes show what it is at. Clicking the picture beside its chat changes
+  both, as does `bot update <bot> --shape star --color red` (the shapes are in the mod's `shapes/`).
   In another layout the palette's Bots and `mod.open {"name": "bots"}` open the
   same as a dialog, or take a block with props `{bot}`, `{room}` or `{page: "home" | "automations"}`.
   `{part}` draws one part of the default layout and relies on its node ids, so

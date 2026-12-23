@@ -21,6 +21,7 @@ import { exec, hc, home, terminals, agents, panes, spaces, focused, run, theme, 
 import { AUTONOMY, AboutPage, PanelTabs, RoomPage, SetupPage, WORDS } from "./about.js";
 import { AutomationsPage } from "./automations.js";
 import { ChannelsPage, lineColor, lineWord } from "./channels.js";
+import { chooser } from "./characters.js";
 import { Chat } from "./chat.js";
 import { client, places } from "./client.js";
 import { mainBot } from "./coding.js";
@@ -46,7 +47,7 @@ const APP = { home, terminals, agents, panes, spaces, focused, run, settings, wi
 const STACK = "center", HOME = "home", WORK = "work", VIEWS = "work-view", MAIN = "main", CREW = "bot-work";
 const FACES = { top: SideTop, side: SideList, foot: SideFoot, head: Head, tabs: PanelTabs, crew: Crew, work: WorkHead, over: WorkOver };
 const START = { kind: "page", id: "home", t: 0 };
-const BLANK = { harness: "claude", members: [], host: null, folder: null, autonomy: "ask", main: false, packs: ["everyday"] };
+const BLANK = { harness: "claude", members: [], host: null, folder: null, autonomy: "ask", main: false, packs: ["everyday"], shape: null, color: null };
 const PAGES = { home: ["Overview", "mods/bots/home.svg"], automations: ["Automations", "mods/workspace-chrome/clock.svg"] };
 const keyOf = (at) => `${at.kind}:${at.id}`;
 const SLACK = 16; // the padding under the last line, which showing it leaves out
@@ -779,7 +780,7 @@ export default class Bots extends View {
   }
 
   create(cx) {
-    const kind = this.form, id = this.idOf(), { harness, members, host, folder, autonomy, main, packs } = this.draft;
+    const kind = this.form, id = this.idOf(), { harness, members, host, folder, autonomy, main, packs, shape, color } = this.draft;
     if (!kind || !this.ready()) return;
     const [name, about, model] = [this.newName, this.newAbout, this.newModel].map((input) => input.value().trim());
     this.act(cx, "create", async (cx) => {
@@ -787,7 +788,8 @@ export default class Bots extends View {
       const named = name ? [`--name=${name}`] : [];
       if (kind === "bot") {
         await this.botd(["bot", "create", id, "--harness", harness, ...(model ? ["--model", model] : []), ...named, ...(about ? [`--about=${about}`] : []),
-          ...(folder ? ["--cwd", folder] : []), ...(autonomy !== "ask" ? ["--autonomy", autonomy] : []), ...(packs.length && this.library.length ? [`--packs=${packs.join(",")}`] : [])]);
+          ...(folder ? ["--cwd", folder] : []), ...(autonomy !== "ask" ? ["--autonomy", autonomy] : []), ...(packs.length && this.library.length ? [`--packs=${packs.join(",")}`] : []),
+          ...(shape ? ["--shape", shape] : []), ...(color ? ["--color", color] : [])]);
         if (main) {
           await this.botd(["settings", "set", "primary", id]);
           setShared("bots.who", { bot: id });
@@ -1121,7 +1123,7 @@ export default class Bots extends View {
       .child(v_flex().id("bots-form").flex_1().min_h(0).w_full().overflow_y_scroll().items_center().px(20).pt(14).pb(40)
         .child(v_flex().flex_none().w_full().max_w(520).gap(14)
           .when(Boolean(this.part), (el) => el.child(h_flex().gap(6).justify_center().child(other("bot", "A bot")).child(other("room", "A room of bots")).child(other("channel", "A messenger"))))
-          .child(h_flex().justify_center().pt(8).pb(4).child(bot ? avatar(UI, t, { id }, "idle", 62, t.background) : herd(UI, t, this.bots.filter((one) => draft.members.includes(one.id)), 62, t.background)))
+          .child(h_flex().justify_center().pt(8).pb(4).child(bot ? chooser(UI, t, "bots-new-look", { id, shape: draft.shape, color: draft.color }, (change, cx) => { Object.assign(draft, change); cx.notify(); }, t.background) : herd(UI, t, this.bots.filter((one) => draft.members.includes(one.id)), 62, t.background)))
           .child(who).child(bot ? how : members)
           .child(this.noticeView(t))
           .child(h_flex().gap(8).justify_end()
