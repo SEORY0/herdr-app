@@ -1,4 +1,4 @@
-//! The `herdr-botd` program, with and without a daemon, and never with a real hc.
+//! The `nightherd-botd` program, with and without a daemon, and never with a real hc.
 
 use std::io::Write;
 use std::path::Path;
@@ -11,7 +11,7 @@ use herdr_bot_daemon::ipc;
 use serde_json::{Value, json};
 
 fn bin(home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_herdr-botd"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nightherd-botd"));
     command
         .env("HERDR_BOT_HOME", home)
         .env("HERDR_BOT_HC", home.join("no-hc-here"))
@@ -39,7 +39,7 @@ fn text(home: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// `herdr-botd serve`, killed when the test ends.
+/// `nightherd-botd serve`, killed when the test ends.
 struct Daemon(Child);
 
 impl Daemon {
@@ -65,7 +65,7 @@ impl Drop for Daemon {
 #[test]
 fn version_and_help_print() {
     let tmp = tempfile::tempdir().unwrap();
-    assert!(text(tmp.path(), &["version"]).starts_with("herdr-botd "));
+    assert!(text(tmp.path(), &["version"]).starts_with("nightherd-botd "));
     assert!(json(tmp.path(), &["version"])["version"].is_string());
     let help = text(tmp.path(), &["--help"]);
     for word in ["serve", "status", "core ensure", "bot create", "send", "dm", "queue flush", "history", "room send"] {
@@ -103,6 +103,70 @@ fn memory_and_skills_from_the_command_line() {
     for wrong in [&["memory", "write", "ada"][..], &["skill", "write", "ada", "x"], &["change", "undo", "ada"], &["soul"], &["skill", "eat", "ada"]] {
         assert_eq!(run(home, wrong).status.code(), Some(2), "{wrong:?}");
     }
+}
+
+/// What the daemon's tools answer a bot, one after the other: the text, and whether it is an error.
+fn tools(home: &Path, bot: &str, calls: &[(&str, Value)]) -> Vec<(String, bool)> {
+    let mut mcp = bin(home).args(["mcp", bot]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = mcp.stdin.take().unwrap();
+    for (id, (name, arguments)) in calls.iter().enumerate() {
+        let params = json!({"name": name, "arguments": arguments});
+        writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params})).unwrap();
+    }
+    drop(input);
+    let output = String::from_utf8(mcp.wait_with_output().unwrap().stdout).unwrap();
+    let answers = output.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["result"].clone());
+    answers.map(|result| (result["content"][0]["text"].as_str().unwrap().to_owned(), result["isError"] == true)).collect()
+}
+
+#[test]
+fn the_library_from_the_command_line_and_over_mcp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let list = text(home, &["library", "list"]);
+    assert!(list.contains("pstack\t56 skills\tLauren Tan (poteto) (MIT)\t") && list.lines().count() == 3, "{list}");
+    let shown = text(home, &["library", "show", "pstack"]);
+    assert!(shown.contains("license: MIT\n") && shown.contains("\ninterrogate\t"), "{shown}");
+    assert!(text(home, &["library", "show", "pstack", "--file", "LICENSE"]).contains("Lauren Tan"));
+    assert!(text(home, &["library", "show", "grok-build", "goal"]).contains("# Goal"));
+    assert_eq!(json(home, &["library", "show", "nope"])["code"], "not_found");
+    for wrong in [&["library"][..], &["library", "show"], &["library", "show", "pstack", "how", "why"], &["library", "eat"]] {
+        assert_eq!(run(home, wrong).status.code(), Some(2), "{wrong:?}");
+    }
+
+    text(home, &["bot", "create", "ada", "--packs", "pstack, everyday"]);
+    assert_eq!(json(home, &["bot", "show", "ada"])["bot"]["packs"], json!(["pstack", "everyday"]));
+    let skills = text(home, &["skill", "list", "ada"]);
+    assert!(skills.contains("(from everyday)\n") && skills.contains("(from pstack, only when asked for)\n"), "{skills}");
+    let lead = text(home, &["skill", "show", "ada", "poteto-mode"]);
+    assert!(lead.starts_with("# Reading pstack") && lead.contains("# Poteto mode") && lead.contains("Files beside it:\n"), "{lead}");
+    assert!(text(home, &["skill", "show", "ada", "poteto-mode", "--file", "playbooks/babysit.md"]).starts_with("### Babysit"));
+    text(home, &["bot", "update", "ada", "--packs", ""]);
+    assert_eq!(text(home, &["skill", "list", "ada"]), "no skills\n");
+    text(home, &["bot", "update", "ada", "--packs=pstack"]);
+
+    assert!(text(home, &["settings", "set", "coding-packs", "pstack", "grok-build"]).contains("\ncoding-packs: pstack, grok-build\n"));
+    assert_eq!(json(home, &["settings", "set", "coding-packs", "everyday"])["code"], "invalid");
+    assert!(text(home, &["settings", "set", "coding-packs", "none"]).contains("\ncoding-packs: none\n"));
+
+    let instructions = "# Notes\n\nOne line for each change.\n---\nNo names.";
+    let said = tools(home, "ada", &[
+        ("read_skill", json!({"name": "poteto-mode"})),
+        ("read_skill", json!({"name": "poteto-mode", "file": "playbooks/babysit.md"})),
+        ("read_skill", json!({"name": "poteto-mode", "file": "nope.md"})),
+        ("propose_skill", json!({"name": "notes", "description": "Write \"release\"\nnotes: short", "instructions": instructions, "why": "Asked for twice"})),
+        ("propose_skill", json!({"name": "Not So", "description": "x", "instructions": "y"})),
+    ]);
+    assert_eq!(said.iter().map(|(_, failed)| *failed).collect::<Vec<_>>(), [false, false, true, false, true], "{said:?}");
+    assert!(said[0].0.starts_with("# Reading pstack"), "{}", said[0].0);
+    let files = said[0].0.rsplit_once("which you get with `file`: ").unwrap().1;
+    assert!(files.contains("playbooks/babysit.md, ") && files.contains("scripts/worktree-audit.sh"), "{files}");
+    assert!(said[1].0.starts_with("### Babysit") && !said[1].0.contains("Files beside it"), "{}", said[1].0);
+    let change = text(home, &["change", "list", "ada", "--pending"]);
+    assert!(change.contains("\tpending\tskill:notes\tby ada") && change.lines().count() == 1, "{change}");
+    text(home, &["change", "approve", "ada", change.split('\t').next().unwrap()]);
+    assert!(text(home, &["skill", "list", "ada"]).starts_with("notes\tWrite \"release\" notes: short\n"));
+    assert!(text(home, &["skill", "show", "ada", "notes"]).ends_with(&format!("---\n\n{instructions}\n")));
 }
 
 #[test]
@@ -220,6 +284,7 @@ fn drive(home: &Path) {
     assert!(text(home, &["history", "ada"]).contains("user -> ada: hello"));
 
     drive_answers(home);
+    drive_choices(home);
     drive_rooms(home);
     assert_eq!(json(home, &["bot", "delete", "bob"])["deleted"], "bob");
     let bots = json(home, &["bot", "list"]);
@@ -250,6 +315,57 @@ fn drive_answers(home: &Path) {
     // A harness must not fail over it.
     assert!(quiet(run(home, &["hook", "codex", "gone", codex])).contains("not recorded"));
     assert!(quiet(run(home, &["hook", "codex", "ada", "oops"])).contains("not JSON"));
+}
+
+/// As a bot asks, in one way or another, and the person answers. For bob, whose queue nobody looks at.
+fn drive_choices(home: &Path) {
+    let asked = |id: &str| json(home, &["choice", "list", "--bot", "bob"])["choices"].as_array().unwrap().iter().any(|asked| asked["id"] == id);
+    let id = text(home, &["choice", "ask", "bob", "Which name?", "--option", "Noa", "--option=Night Owl"]);
+    let id = id.trim();
+    let list = text(home, &["choice", "list"]);
+    assert_eq!(list, format!("{id}\tbob\tWhich name?\n  A. Noa\n  B. Night Owl\n"));
+    assert!(text(home, &["overview"]).contains("choice\tbob\tWhich name?"));
+    assert_eq!(json(home, &["choice", "answer", id, "C"])["code"], "invalid");
+    assert!(text(home, &["choice", "answer", id, "b"]).contains(" to bob queued"));
+    assert!(text(home, &["choice", "answer", id, "B"]).contains("(sent before)"));
+    assert!(text(home, &["history", "bob"]).contains("user -> bob: Night Owl"));
+
+    let options = json!([{"label": "Red", "description": "loud"}, {"label": "Blue"}]);
+    let given = json!({"question": "Which colors?", "options": options, "several": true});
+    let (shown, failed) = tools(home, "bob", &[("ask_person", given)]).remove(0);
+    assert!(!failed && shown.contains("end your turn"), "{shown}");
+    let list = text(home, &["choice", "list", "--bot=bob"]);
+    assert!(list.contains("(more than one can be picked)\n  A. Red: loud\n  B. Blue\n"), "{list}");
+    let id = list.split('\t').next().unwrap();
+    text(home, &["choice", "answer", id, "a", "b"]);
+    assert!(tools(home, "bob", &[("ask_person", json!({"question": "Which?", "options": ["one"]}))])[0].1);
+
+    // claude's own way to ask. What it prints keeps that out of the terminal; nothing leaves it there.
+    let claude = |bot: &str, options: Value| {
+        let mut hook = bin(home).args(["hook", "claude", bot]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let questions = json!([{"question": "Go on?", "header": "Go", "options": options, "multiSelect": false}]);
+        let input = json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_1", "tool_input": {"questions": questions}});
+        hook.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let output = hook.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap())
+    };
+    for _ in 0..2 {
+        let (said, _) = claude("bob", json!([{"label": "Yes", "description": "now"}, {"label": "No", "description": ""}]));
+        let said = serde_json::from_str::<Value>(&said).unwrap()["hookSpecificOutput"].clone();
+        assert_eq!((&said["hookEventName"], &said["permissionDecision"]), (&json!("PreToolUse"), &json!("deny")));
+        assert!(said["permissionDecisionReason"].as_str().unwrap().contains("reaches you as a message"), "{said}");
+    }
+    assert!(asked("claude-toolu_1"));
+    text(home, &["choice", "skip", "claude-toolu_1", "--bot", "bob"]);
+    assert!(!asked("claude-toolu_1") && text(home, &["choice", "list"]).starts_with("nothing"));
+    for (bot, options) in [("bob", json!([{"label": "Yes"}])), ("gone", json!([{"label": "Yes"}, {"label": "No"}]))] {
+        let (said, complaint) = claude(bot, options);
+        assert!(said.is_empty() && complaint.contains("not recorded"), "{said}{complaint}");
+    }
+    for wrong in [&["choice"][..], &["choice", "ask", "bob"], &["choice", "answer", "x"], &["choice", "answer", "x", "yes"], &["choice", "eat"]] {
+        assert_eq!(run(home, wrong).status.code(), Some(2), "{wrong:?}");
+    }
 }
 
 /// Leaves ada's queue as it was: what the room queued is taken back.
@@ -357,6 +473,127 @@ fn routines_from_the_command_line() {
 }
 
 #[test]
+fn how_far_a_bot_goes_and_the_look_at_everything_from_the_command_line() {
+    let (tmp, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let home = tmp.path();
+    let dir = work.path().to_str().unwrap();
+    text(home, &["bot", "create", "ada", "--autonomy", "edits", "--cwd", dir, "--about", "Reads the logs", "--color", "teal"]);
+    let shown = text(home, &["bot", "show", "ada"]);
+    assert!(shown.contains("autonomy: edits") && shown.contains("about: Reads the logs") && shown.contains("color: teal"), "{shown}");
+    text(home, &["bot", "update", "ada", "--autonomy", "ask", "--about", ""]);
+    let shown = text(home, &["bot", "show", "ada"]);
+    assert!(shown.contains("autonomy: ask") && !shown.contains("about:"), "{shown}");
+    assert_eq!(json(home, &["bot", "update", "ada", "--autonomy", "auto", "--cwd", ""])["code"], "invalid");
+
+    // How it looks is the app's: what this build has never heard of is kept, but only a word.
+    text(home, &["bot", "update", "ada", "--shape", "drop"]);
+    assert!(text(home, &["bot", "show", "ada"]).contains("shape: drop"));
+    assert!(std::fs::read_to_string(home.join("ada/bot.json")).unwrap().contains(r#""shape": "drop""#));
+    assert_eq!(json(home, &["bot", "update", "ada", "--shape", "comet"])["bot"]["shape"], "comet");
+    assert_eq!(json(home, &["bot", "update", "ada", "--shape", "../drop"])["code"], "invalid");
+    let cleared = json(home, &["bot", "update", "ada", "--shape", ""]);
+    assert!(cleared["bot"].get("shape").is_none() && cleared["bot"]["color"] == "teal", "{cleared}");
+    assert_eq!(json(home, &["bot", "create", "bob", "--shape", "star"])["bot"]["shape"], "star");
+    text(home, &["bot", "delete", "bob"]);
+
+    assert_eq!(text(home, &["overview"]), "ada\tada\tnothing said yet\n");
+    text(home, &["send", "ada", "Read the logs"]);
+    text(home, &["routine", "propose", "ada", "Look at CI", "--when", "daily 09:00", "--name", "CI"]);
+    let look = text(home, &["overview"]);
+    assert!(look.starts_with("ada\tada\tuser: Read the logs\n") && look.contains("\nwaits for you\t") && look.contains("\troutine\tada\tCI\tLook at CI"), "{look}");
+    assert_eq!(text(home, &["activity"]), "nothing yet\n");
+    text(home, &["memory", "propose", "ada", "--add", "CI is slow", "--summary", "CI"]);
+    assert_eq!(json(home, &["activity", "--bot", "ada", "--limit", "5"])["activity"], json!([]));
+
+    assert!(text(home, &["settings", "show"]).starts_with("keep-awake: off\nprimary: none\ncoding-agent: none"));
+    assert_eq!(json(home, &["settings", "set", "volume", "11"])["code"], "usage");
+    assert_eq!(json(home, &["settings", "set", "keep-awake", "maybe"])["code"], "invalid");
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        assert!(text(home, &["settings", "set", "keep-awake", "working"]).starts_with("keep-awake: working\n"));
+        assert_eq!(json(home, &["settings", "show"])["settings"]["keep_awake"], "working");
+    }
+    text(home, &["settings", "set", "primary", "ada"]);
+    text(home, &["settings", "set", "coding-agent", "grok"]);
+    text(home, &["settings", "set", "coding-autonomy", "edits"]);
+    let shown = text(home, &["settings", "set", "projects", dir, "/nowhere"]);
+    assert!(shown.ends_with(&format!("primary: ada\ncoding-agent: grok\nprojects: {dir}\n          /nowhere\ncoding-autonomy: edits\ncoding-packs: none\ncoding-cloud: off\n")), "{shown}");
+    assert!(text(home, &["settings", "set", "coding-cloud", "on"]).ends_with("coding-cloud: on\n"));
+    assert_eq!(json(home, &["settings", "set", "coding-cloud", "perhaps"])["code"], "usage");
+    assert!(text(home, &["bot", "list"]).contains("the main bot"));
+    assert_eq!(json(home, &["settings", "set", "projects", home.to_str().unwrap()])["code"], "invalid");
+    assert_eq!(json(home, &["settings", "set", "primary", "nobody"])["code"], "not_found");
+    assert_eq!(json(home, &["settings", "set", "projects"])["code"], "usage");
+    for name in ["primary", "coding-agent", "projects"] {
+        text(home, &["settings", "set", name, "none"]);
+    }
+    let coding = json(home, &["settings", "show"])["settings"].clone();
+    assert_eq!((&coding["primary"], coding["coding"].get("agent"), &coding["coding"]["projects"]), (&Value::Null, None, &json!([])));
+}
+
+#[test]
+fn bots_ask_each_other_and_hand_over_coding_work_from_the_command_line() {
+    let (tmp, app) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let home = tmp.path();
+    for bot in ["ada", "bob"] {
+        text(home, &["bot", "create", bot]);
+    }
+    let asked = json(home, &["dm", "bob", "Ready?", "--from", "ada", "--ask"])["message"].clone();
+    assert_eq!((&asked["kind"], &asked["trail"]["chain"]), (&json!("question"), &json!(1)));
+    assert_eq!(json(home, &["dm", "bob", "psst", "--from", "ada"])["message"]["kind"], "dm");
+    text(home, &["reply", "bob", "Yes", "--answers", asked["message_id"].as_str().unwrap()]);
+    let back = json(home, &["queue", "list", "--bot", "ada"])["messages"].clone();
+    assert_eq!((back.as_array().unwrap().len(), &back[0]["kind"]), (1, &json!("answer")));
+    assert!(back[0]["text"].as_str().unwrap().contains("\"answer\": \"Yes\""), "{back}");
+
+    text(home, &["settings", "set", "coding-agent", "codex"]);
+    let task = json(home, &["task", "start", "Fix it", "--bot", "ada", "--coding", "--cwd", app.path().to_str().unwrap()])["task"].clone();
+    assert_eq!((&task["harness"], &task["coding"]), (&json!("codex"), &json!(true)));
+    let task = json(home, &["task", "start", "Look", "--bot", "ada"])["task"].clone();
+    assert_eq!((&task["harness"], &task["coding"]), (&json!("claude"), &json!(false)));
+}
+
+/// Never with the real launchctl or systemctl, and never in the real home.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn autostart_tells_the_system_and_takes_it_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let tool = home.join("tool");
+    std::fs::write(&tool, "#!/bin/sh\necho \"$*\" >>\"$(dirname \"$0\")/told\"\n[ ! -e \"$(dirname \"$0\")/broken\" ] || { echo 'Bootstrap failed: 5' >&2; exit 5; }\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| {
+        let mut command = bin(home);
+        command.env("HOME", home).env_remove("XDG_CONFIG_HOME").env("HERDR_BOT_SERVICE_TOOL", &tool).env("HC_SESSION", "test");
+        let output = command.arg("--json").args(args).output().unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let status = |answer: &Value| answer["autostart"]["enabled"].clone();
+    assert_eq!(status(&run(&["autostart", "status"])), false);
+    let printed = run(&["autostart", "on", "--print"]);
+    let (path, text) = (printed["files"][0]["path"].as_str().unwrap(), printed["files"].to_string());
+    assert!(text.contains("ensure") && text.contains("HC_SESSION") && text.contains("PATH"), "{text}");
+    assert!(!Path::new(path).exists() && !home.join("told").exists(), "only printed");
+
+    std::fs::write(home.join("broken"), "").unwrap();
+    let failed = run(&["autostart", "on"]);
+    assert!(failed["error"].as_str().unwrap().contains("Bootstrap failed: 5"), "{failed}");
+    assert_eq!(status(&run(&["autostart", "status"])), false);
+    std::fs::remove_file(home.join("broken")).unwrap();
+
+    assert_eq!(status(&run(&["autostart", "on"])), true);
+    // Again, e.g. after an update moved the program.
+    assert_eq!(status(&run(&["autostart", "on"])), true);
+    assert!(Path::new(path).starts_with(home) && Path::new(path).is_file(), "{path}");
+    assert_eq!(run(&["overview"])["autostart"]["enabled"], true);
+    assert_eq!(status(&run(&["autostart", "off"])), false);
+    assert_eq!(status(&run(&["autostart", "off"])), false);
+    let told = std::fs::read_to_string(home.join("told")).unwrap();
+    let on = if cfg!(target_os = "macos") { "bootstrap gui/" } else { "--user enable --now " };
+    assert!(told.contains(on) && told.contains("dev.nightherd.botd-"), "{told}");
+}
+
+#[test]
 fn text_can_come_from_standard_input() {
     let tmp = tempfile::tempdir().unwrap();
     text(tmp.path(), &["bot", "create", "ada"]);
@@ -443,4 +680,48 @@ esac
         thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(std::fs::read_to_string(tmp.path().join("got")).unwrap(), "do it\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_for_the_cloud_is_handed_over_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, bin) = (tmp.path().join("home"), tmp.path().join("bin"));
+    for dir in [&home, &bin] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    text(&home, &["bot", "create", "ada"]);
+    // Recorded as if its branch was on GitHub.
+    let start = || {
+        let id = json(&home, &["task", "start", "Fix the login", "--bot", "ada"])["task"]["id"].as_str().unwrap().to_owned();
+        let log = home.join(".state/tasks/ada.jsonl");
+        let lines = std::fs::read_to_string(&log).unwrap();
+        let mut line: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+        line["seq"] = json!(line["seq"].as_u64().unwrap() + 1);
+        line["task"]["argv"] = json!(["claude", "--cloud"]);
+        line["task"]["cloud"] = json!({"from_branch": "main", "from_commit": "0"});
+        std::fs::write(&log, format!("{lines}{line}\n")).unwrap();
+        id
+    };
+    let hand_over = |id: &str, script: &str| {
+        let claude = bin.join("claude");
+        std::fs::write(&claude, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_nightherd-botd"));
+        command.args(["--home", home.to_str().unwrap(), "task", "hand-over", id]).env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        command.output().unwrap()
+    };
+    let id = start();
+    let out = hand_over(&id, "printf '%s|' \"$@\"");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success() && said.starts_with("--cloud|You do one job") && said.contains("Fix the login"), "{said}");
+    assert_eq!(json(&home, &["task", "show", &id])["task"]["cloud"]["handed"], true);
+    assert!(!hand_over(&id, "echo again").status.success());
+
+    let id = start();
+    let out = hand_over(&id, "exit 1");
+    assert!(!out.status.success());
+    let task = json(&home, &["task", "show", &id])["task"].clone();
+    assert!(task["state"] == "failed" && task["error"].as_str().unwrap().contains("did not start a session"), "{task}");
 }

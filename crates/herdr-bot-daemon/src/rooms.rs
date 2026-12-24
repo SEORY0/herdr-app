@@ -284,7 +284,7 @@ impl Rooms {
         let room: Room = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
         if room.version > ROOM_VERSION {
             let version = room.version;
-            return Err(bad(format!("version {version}; this herdr-botd reads up to {ROOM_VERSION}")));
+            return Err(bad(format!("version {version}; this nightherd-botd reads up to {ROOM_VERSION}")));
         }
         if room.id != id {
             return Err(bad(format!("{id}.json says its id is {:?}", room.id)));

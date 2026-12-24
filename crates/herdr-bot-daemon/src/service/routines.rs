@@ -15,21 +15,21 @@ use std::thread;
 use std::time::Duration;
 
 use super::channels::for_the_person;
+use super::choices::CHOICE;
+use super::questions::QUESTION;
 use super::subagents::{GONE_MS, IDLE_MS, SILENT_MS};
 use super::{Flushing, Params, Reply, Service, ServiceError, to_json};
 use crate::config::{BotConfig, is_known_harness};
-use crate::core::{BOT_LABEL, CoreEvent, DAEMON_LABEL, Seen, Status, TASK_LABEL};
+use crate::core::{BOT_LABEL, CoreEvent, DAEMON_LABEL, Seen, Status, TASK_LABEL, Terminal};
 use crate::guard;
 use crate::process;
 use crate::registry;
-use crate::routines::{Cause, Routine, RoutineState, Run, RunState};
+use crate::routines::{Cause, NOTHING_NEW, Routine, RoutineState, Run, RunState, says_nothing};
 use crate::schedule::{self, Due, On, Trigger, When};
 use crate::store::{Event, Kind, MAX_TEXT_BYTES, NewMessage, NewReply, State, Store};
 use crate::tasks::{self, Task, TaskState};
 use crate::time;
 
-/// What the bot answers when it has nothing to say.
-pub const NOTHING_NEW: &str = "NOTHING_NEW";
 /// Checks run on the person's machine, without an agent.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_CHECK_OUTPUT: usize = 4_000;
@@ -57,8 +57,8 @@ const STILL_GOING: &str = "the last run is still going";
 /// What is known of a terminal from core's events.
 #[derive(Clone, Debug)]
 pub(super) struct Known {
-    status: Option<Status>,
-    labels: BTreeMap<String, String>,
+    pub(super) status: Option<Status>,
+    pub(super) labels: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -326,6 +326,7 @@ impl Service {
                 Some("failed") => (format!("{} failed (@{})", word("name"), word("bot")), word("text")),
                 Some("outgoing") if notice["state"] == "waiting" => (format!("A message to {} waits for you", word("name")), word("text")),
                 Some("outgoing") => (format!("A message to {} was not sent", word("name")), word("text")),
+                Some("asks") => (format!("{} needs you (@{})", word("name"), word("bot")), word("text")),
                 _ => (format!("{} (@{})", word("name"), word("bot")), word("text")),
             };
             // First: the person may settle it while it is shown, and what comes of that is news again.
@@ -348,7 +349,7 @@ impl Service {
         Ok(())
     }
 
-    /// Not told yet, oldest first, each with the id of its routine, run or message to a channel.
+    /// Not told yet, oldest first, each with the id of its routine, run, message to a channel or question.
     fn notices(&self, store: &mut Store) -> Result<Vec<(String, Value)>, ServiceError> {
         let now = self.now();
         let mut notices = Vec::new();
@@ -380,11 +381,17 @@ impl Service {
             });
             notices.push((out.id.clone(), notice));
         }
+        notices.extend(self.asked(store));
+        notices.extend(self.questions(store));
         Ok(notices)
     }
 
     fn told(&self, store: &mut Store, id: &str) -> Result<(), ServiceError> {
-        if store.routines.find(id).is_some() {
+        if let Some(key) = id.strip_prefix(QUESTION) {
+            self.question_told(key);
+        } else if let Some(id) = id.strip_prefix(CHOICE) {
+            store.told_open(id);
+        } else if store.routines.find(id).is_some() {
             store.routines.change(id, self.now(), |r| r.told = true)?;
         } else if store.channels.out(id).is_ok() {
             store.channels.change(id, self.now(), |out| out.told = true)?;
@@ -438,7 +445,7 @@ impl Service {
             };
             let done = begun.and_then(|()| Ok(store.routines.change(&routine.id, now, |r| r.since_ms = since)?));
             if let Err(e) = done {
-                eprintln!("herdr-botd: routine {}: {}", routine.id, e.message);
+                eprintln!("nightherd-botd: routine {}: {}", routine.id, e.message);
             }
         }
         store.routines.all_runs().filter(|run| run.state.open()).map(|run| run.id.clone()).collect()
@@ -521,18 +528,16 @@ impl Service {
                     On::Label(..) => "label",
                 });
                 if let Err(e) = begin(&mut store, &routine, Cause::Event, now, Some(happened), now) {
-                    eprintln!("herdr-botd: routine {}: {}", routine.id, e.message);
+                    eprintln!("nightherd-botd: routine {}: {}", routine.id, e.message);
                 }
             }
         }
     }
 
-    /// Follows core's events while some routine waits for one.
+    /// Follows core's events while there are bots: some routine may wait for one,
+    /// and a bot for the person.
     fn watch(self: &Arc<Self>, stop: &Arc<AtomicBool>) {
-        let wanted = |service: &Service| {
-            let store = service.store();
-            store.routines.all().any(|r| r.state == RoutineState::Active && r.when.to_lowercase().starts_with("on "))
-        };
+        let wanted = |service: &Service| registry::list(&service.home).is_ok_and(|(bots, _)| !bots.is_empty());
         {
             let mut watching = self.watching.lock().unwrap();
             if watching.under_way || self.now() < watching.again_ms || !wanted(self) {
@@ -563,13 +568,14 @@ impl Service {
             routines.all().any(|r| r.state == RoutineState::Proposed && !r.told)
                 || routines.all_runs().any(|run| run.tell)
                 || store.channels.outgoing().any(|o| for_the_person(o) && !o.told)
+                || !self.questions(&store).is_empty()
         };
         if untold && !self.tending.taken(NOTIFYING) {
             let service = Arc::clone(self);
             thread::spawn(move || {
                 let Some(_notifying) = Flushing::begin(&service.tending, NOTIFYING) else { return };
                 if let Err(e) = service.notify() {
-                    eprintln!("herdr-botd: cannot notify: {}", e.message);
+                    eprintln!("nightherd-botd: cannot notify: {}", e.message);
                 }
             });
         }
@@ -581,7 +587,7 @@ impl Service {
             thread::spawn(move || match service.step_run(&id) {
                 // Core comes back, a deleted bot's runs go, and a bot's subagents end.
                 Err(e) if !["core_unavailable", "not_found", "busy"].contains(&e.code) => {
-                    eprintln!("herdr-botd: routine run {id}: {}", e.message);
+                    eprintln!("nightherd-botd: routine run {id}: {}", e.message);
                 }
                 _ => {}
             });
@@ -641,7 +647,7 @@ impl Service {
         let key = run_key(&run);
         let (message_id, task) = if routine.fresh {
             // The bot may have been changed since the routine was made.
-            if let Err(e) = runs_alone(routine, &config) {
+            if let Err(e) = runs_alone(routine, &config).and_then(|()| Ok(self.may_reach(&config)?)) {
                 drop(store);
                 return self.run_failed(routine, &run, &e.message);
             }
@@ -666,6 +672,7 @@ impl Service {
                 text,
                 message_id: None,
                 client_id: Some(key),
+                trail: None,
             };
             (Some(store.enqueue(new, now)?.0.message_id), None)
         };
@@ -744,7 +751,14 @@ impl Service {
             self.change_open(run, |run| run.state = RunState::Running)?;
         }
         // Its harness reports the answer. If it does not, the turn is over once the bot is idle for a while.
-        let Some(terminal) = self.core.find(BOT_LABEL, &run.bot)? else {
+        let config = registry::load(&self.home, &run.bot)?;
+        // A program started since knows nothing of it, and after a reboot core has only the terminal left.
+        let same = |t: &Terminal| message.terminal.as_ref().is_none_or(|had| *had == t.address);
+        let terminal = match self.core.find(BOT_LABEL, &run.bot)?.filter(same) {
+            Some(terminal) if self.lost_program(&config, &terminal)? => None,
+            found => found,
+        };
+        let Some(terminal) = terminal else {
             // Its answer may still be on its way.
             return if self.lasted(&run.id, "gone", GONE_MS) { self.run_failed(routine, run, "the bot's program ended") } else { Ok(()) };
         };
@@ -752,7 +766,6 @@ impl Service {
             self.since.lock().unwrap().remove(&run.id);
             return Ok(());
         }
-        let config = registry::load(&self.home, &run.bot)?;
         let limit = if config.command.is_none() && is_known_harness(&config.harness) { SILENT_MS } else { IDLE_MS };
         if self.lasted(&run.id, "idle", limit) { self.run_done(routine, run, None, false) } else { Ok(()) }
     }
@@ -918,7 +931,7 @@ fn shell(script: &str) -> Command {
     }
 }
 
-/// Labels for the bot to read. Herdr's own say nothing to it.
+/// Labels for the bot to read. Nightherd's own say nothing to it.
 fn shown(labels: &BTreeMap<String, String>) -> Value {
     let labels = labels.iter().filter(|(key, _)| !key.starts_with("herdr."));
     labels.map(|(key, value)| (key.clone(), json!(clip(value, 200)))).collect::<Map<_, _>>().into()
@@ -937,13 +950,9 @@ fn run_key(run: &Run) -> String {
 }
 
 /// Without the marks of Markdown: a notification shows them as they are.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let lines = text.lines().map(|line| line.trim_start_matches('#').replace("**", "").replace('`', ""));
     lines.map(|line| line.trim().to_owned()).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
-}
-
-fn says_nothing(answer: &str) -> bool {
-    answer.trim_matches(|c: char| !c.is_alphanumeric()) == NOTHING_NEW
 }
 
 /// What the bot reads when a routine is due. What the check printed and what
@@ -1007,10 +1016,13 @@ fn job(routine: &Routine, config: &BotConfig, run: &Run, text: String, key: Stri
         harness: config.harness.clone(),
         argv: config.argv()?,
         known_harness: config.command.is_none() && is_known_harness(&config.harness),
+        coding: false,
+        cloud: None,
         working_directory: config.working_directory.clone().unwrap_or(dir),
         outlive_parent: true,
         keep_open: false,
         chain: 0,
+        outside: false,
         state: TaskState::Starting,
         sent: false,
         attempts: 0,

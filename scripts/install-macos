@@ -5,29 +5,29 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --locked
 
-app="$HOME/Applications/Herdr.app"
+app="$HOME/Applications/Nightherd.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$HOME/.local/bin"
-# Replace atomically so installing does not interrupt a running Herdr.
-cp target/release/herdr-app "$app/Contents/MacOS/Herdr.new"
-mv -f "$app/Contents/MacOS/Herdr.new" "$app/Contents/MacOS/Herdr"
-chmod +x "$app/Contents/MacOS/Herdr"
-cp assets/icons/Herdr.icns "$app/Contents/Resources/Herdr.icns"
+# Replace atomically so installing does not interrupt a running Nightherd.
+cp target/release/nightherd "$app/Contents/MacOS/Nightherd.new"
+mv -f "$app/Contents/MacOS/Nightherd.new" "$app/Contents/MacOS/Nightherd"
+chmod +x "$app/Contents/MacOS/Nightherd"
+cp assets/icons/Nightherd.icns "$app/Contents/Resources/Nightherd.icns"
 
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-    <key>CFBundleExecutable</key><string>Herdr</string>
-    <key>CFBundleIdentifier</key><string>dev.herdr.app</string>
-    <key>CFBundleName</key><string>Herdr</string>
-    <key>CFBundleDisplayName</key><string>Herdr</string>
-    <key>CFBundleIconFile</key><string>Herdr</string>
+    <key>CFBundleExecutable</key><string>Nightherd</string>
+    <key>CFBundleIdentifier</key><string>dev.nightherd.app</string>
+    <key>CFBundleName</key><string>Nightherd</string>
+    <key>CFBundleDisplayName</key><string>Nightherd</string>
+    <key>CFBundleIconFile</key><string>Nightherd</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.0.1</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>NSMicrophoneUsageDescription</key><string>Terminal programs running in Herdr can use the microphone, for example for voice input.</string>
-    <key>NSCameraUsageDescription</key><string>Terminal programs running in Herdr can use the camera.</string>
-    <key>NSAppleEventsUsageDescription</key><string>Terminal programs running in Herdr can use AppleScript to control other apps.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Terminal programs running in Nightherd can use the microphone, for example for voice input.</string>
+    <key>NSCameraUsageDescription</key><string>Terminal programs running in Nightherd can use the camera.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Terminal programs running in Nightherd can use AppleScript to control other apps.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSEnvironment</key><dict/></dict></plist>
@@ -35,6 +35,6 @@ PLIST
 # Finder does not inherit a login shell's PATH; hc must still be discoverable.
 /usr/libexec/PlistBuddy -c "Add :LSEnvironment:PATH string $HOME/.local/bin:/opt/homebrew/bin:$PATH" "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
-ln -sfn "$app/Contents/MacOS/Herdr" "$HOME/.local/bin/herdr-app"
+ln -sfn "$app/Contents/MacOS/Nightherd" "$HOME/.local/bin/nightherd"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
-echo "Installed $app. Quit and reopen Herdr to use the new build."
+echo "Installed $app. Quit and reopen Nightherd to use the new build."

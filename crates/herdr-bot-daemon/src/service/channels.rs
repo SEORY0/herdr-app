@@ -28,7 +28,6 @@ use crate::registry;
 use crate::rooms::{NewRoomMessage, Via};
 use crate::routines::RunState;
 use crate::store::{Kind, NewMessage, State, Store, new_message_id, validate_text};
-use crate::tasks;
 use crate::time;
 
 const HOUR_MS: u64 = 3_600_000;
@@ -250,11 +249,7 @@ impl Service {
         let (connection, link) = (connection.id.clone(), link.clone());
         if let Some(bot) = &bot {
             registry::load(&self.home, bot)?;
-            let its = match &link.reader {
-                Reader::Bot(reader) => reader == bot,
-                Reader::Room(room) => store.rooms.get(room).is_ok_and(|room| room.has(bot)),
-            };
-            if !its {
+            if !link.reader.is(&store, bot) {
                 return Err(ServiceError::new("not_allowed", format!("{} is not linked to {bot}", link.name)));
             }
         }
@@ -274,10 +269,7 @@ impl Service {
         let bot = params.text("bot")?;
         registry::load(&self.home, &bot)?;
         let store = self.store();
-        let of_it = store.channels.links().filter(|(_, l)| match &l.reader {
-            Reader::Bot(reader) => *reader == bot,
-            Reader::Room(room) => store.rooms.get(room).is_ok_and(|room| room.has(&bot)),
-        });
+        let of_it = store.channels.links().filter(|(_, l)| l.reader.is(&store, &bot));
         let links: Vec<_> = of_it.map(|(c, l)| json!({ "name": l.name, "messenger": c.messenger, "reader": l.reader })).collect();
         Ok(json!({ "links": links }))
     }
@@ -305,8 +297,8 @@ impl Service {
             Reader::Room(room) => store.rooms.get(room)?.members.clone(),
         };
         for bot in bots {
-            if tasks::approves_itself(&registry::load(&self.home, &bot)?.argv()?) {
-                let error = format!("{bot} runs without asking for approval; it cannot be linked to a channel");
+            if registry::load(&self.home, &bot)?.unasked() {
+                let error = format!("{bot} does things without asking you; it cannot be linked to a channel, where others write to it");
                 return Err(ServiceError::new("not_allowed", error));
             }
         }
@@ -389,6 +381,7 @@ impl Service {
                     text: frame(title, &link.name, &message),
                     message_id: Some(received.id.clone()),
                     client_id: None,
+                    trail: None,
                 };
                 store.enqueue(new, now).map(drop).map_err(ServiceError::from)
             }
@@ -609,7 +602,7 @@ impl Service {
     /// The daemon's look at all channels: connects what is not, and sends what is due.
     pub(super) fn channels_all(self: &Arc<Self>) {
         if let Err(e) = self.channel_tick() {
-            eprintln!("herdr-botd: channels: {}", e.message);
+            eprintln!("nightherd-botd: channels: {}", e.message);
         }
         let wanted: Vec<_> = self.store().channels.connections().filter(|c| c.enabled).map(|c| (c.id.clone(), c.messenger)).collect();
         for (id, messenger) in wanted {
@@ -629,7 +622,7 @@ impl Service {
                 thread::spawn(move || {
                     let Some(_sending) = Flushing::begin(&service.tending, &slot) else { return };
                     if let Err(e) = service.send_out(&id, &*adapter, PACE) {
-                        eprintln!("herdr-botd: channel {id}: {}", e.message);
+                        eprintln!("nightherd-botd: channel {id}: {}", e.message);
                     }
                 });
             }
@@ -694,6 +687,16 @@ impl Service {
 
 pub(super) fn for_the_person(out: &Outgoing) -> bool {
     matches!(out.state, OutState::Waiting | OutState::Failed | OutState::Unsure)
+}
+
+impl Reader {
+    /// Whether what is written there reaches this bot.
+    pub(super) fn is(&self, store: &Store, bot: &str) -> bool {
+        match self {
+            Reader::Bot(reader) => reader == bot,
+            Reader::Room(room) => store.rooms.get(room).is_ok_and(|room| room.has(bot)),
+        }
+    }
 }
 
 /// Why a text should not go out unseen.

@@ -1,4 +1,4 @@
-//! `herdr-botd`: the bot daemon, and the command line that talks to it.
+//! `nightherd-botd`: the bot daemon, and the command line that talks to it.
 
 use std::process;
 

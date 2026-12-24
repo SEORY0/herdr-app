@@ -59,7 +59,7 @@ impl Slack {
         let mut http = reqwest::blocking::Client::builder()
             .timeout(PATIENCE)
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("herdr-botd/", env!("CARGO_PKG_VERSION")));
+            .user_agent(concat!("nightherd-botd/", env!("CARGO_PKG_VERSION")));
         if api != API {
             http = http.no_proxy();
         }
@@ -182,7 +182,7 @@ impl Adapter for Slack {
                     let message = (kind == Some("events_api")).then(|| incoming(&envelope["payload"], &me)).flatten();
                     if let Some(Err(e)) = message.map(|message| sink.take(message)) {
                         // Not acknowledged, so it comes again.
-                        eprintln!("herdr-botd: cannot take a message from Slack now: {e}");
+                        eprintln!("nightherd-botd: cannot take a message from Slack now: {e}");
                         continue;
                     }
                     if let Some(id) = envelope["envelope_id"].as_str() {
@@ -336,7 +336,7 @@ fn split(text: &str) -> Vec<String> {
     parts.retain(|part| !part.trim().is_empty());
     if parts.len() > MAX_PARTS {
         parts.truncate(MAX_PARTS);
-        parts.push("(There is more in Herdr.)".into());
+        parts.push("(There is more in Nightherd.)".into());
     }
     parts
 }
@@ -399,6 +399,6 @@ mod tests {
         let parts = split(&code);
         assert!(parts.len() > 1 && parts.iter().all(|p| p.matches("```").count() % 2 == 0), "{parts:?}");
         let endless = split(&"x".repeat(100_000));
-        assert!(endless.len() == MAX_PARTS + 1 && endless.last().unwrap().contains("more in Herdr"));
+        assert!(endless.len() == MAX_PARTS + 1 && endless.last().unwrap().contains("more in Nightherd"));
     }
 }

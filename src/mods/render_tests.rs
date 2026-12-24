@@ -188,6 +188,14 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     values
 }
 
+/// The node of the fixture's layout with that id.
+fn node<'a>(from: &'a mut Value, id: &str) -> Option<&'a mut Value> {
+    if from["id"] == id {
+        return Some(from);
+    }
+    from.get_mut("children")?.as_array_mut()?.iter_mut().find_map(|child| node(child, id))
+}
+
 fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
@@ -656,6 +664,212 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+/// The default layout has the bots in one view and the terminals in the other.
+/// One button at the same place in both leads across: from a bot's chat to the
+/// terminal where its job goes on, and from there back to that chat.
+#[gpui::test]
+fn one_button_at_the_lower_left_leads_from_a_bot_to_its_work_and_back(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
+
+    let job = json!({"id":"t-1","bot":"ada","title":"Fix the parser","state":"running","harness":"claude"});
+    let look = json!({"ok":true, "bots":[{"id":"ada","name":"Ada","harness":"claude"}], "tasks":[job], "settings":{"coding":{"agent":"claude","agents":["claude"],"autonomy":"ask","projects":[]}}});
+    let select = |stack: &str, child: &str| ("run".to_string(), vec![json!("layout.select"), json!({"stack":stack,"child":child})]);
+    let to_work = vec![
+        select("work-view", "bot-work"), select("bot-work-body", "bot-terminal"), select("center", "work"),
+        ("run".to_string(), vec![json!("agent.focus"), json!({"terminal":"t3"})]),
+        select("center", "work"), // once more, since this layout stands still
+    ];
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (entry, view, work, expected) in [("mods/bots", "home", "main", to_work), ("mods/sheet-side", "work", "bot-work", vec![select("center", "home")])] {
+        let mut values = fixture(true, json!({"part":"foot"}), updates("current", "current"));
+        values.get_mut("terminals").unwrap().as_array_mut().unwrap().push(json!({"address":"t3","title":"job","argv":["claude"],"parent":null,"labels":{"herdr.task":"t-1"},"state":"live","status":"working"}));
+        for (stack, active) in [("center", view), ("work-view", work)] {
+            node(values.get_mut("layout").unwrap(), stack).unwrap()["active"] = json!(active);
+        }
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        // Another bot's chat is open; the way back is to the one that is watched.
+        calls.borrow_mut().shared = BTreeMap::from([
+            ("bots.at".into(), json!({"kind":"bot","id":if view == "home" { "ada" } else { "bob" },"t":1})),
+            ("bots.watch".into(), if view == "home" { Value::Null } else { json!({"bot":"ada","name":"Ada","task":"t-1"}) }),
+        ]);
+        let answer = look.clone();
+        let host = module(values, calls.clone()).async_function("exec", move |_| {
+            Ok(std::future::ready(Ok(to_host(&json!({"code":0,"stdout":answer.to_string(),"stderr":""})))))
+        });
+        herdr_shell::policy::set_default(Policy::new().with_host_module(host).unwrap());
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        let window = cx.add_window(|window, cx| RootedView(runtime.try_load(staged.0.join(entry), window, cx).unwrap()));
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(size(px(268.), px(60.)));
+        visual.run_until_parked();
+        for _ in 0..8 {
+            visual.executor().advance_clock(std::time::Duration::from_millis(500));
+            visual.run_until_parked();
+        }
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let tree = visual.update(|window, cx| {
+            let root = window.root::<RootedView>().unwrap().unwrap();
+            let shown: gpui::Entity<herdr_shell::ScriptView> = root.read(cx).0.read(cx).content().clone().downcast().unwrap();
+            shown.read(cx).snapshot().unwrap().debug_tree()
+        });
+        assert!(tree.contains(if view == "home" { "Fix the parser" } else { "Chat with Ada" }), "{tree}");
+        calls.borrow_mut().effects.clear();
+        let button = point(px(60.), px(30.));
+        visual.simulate_mouse_move(button, None, Modifiers::default());
+        visual.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(button, MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(calls.borrow().effects, expected, "{entry}");
+        assert_eq!(calls.borrow().shared["bots.at"]["id"], "ada", "{entry}");
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+/// The window opens with the bots, so a panel that is picked in the welcome
+/// brings the terminals forward, which it is beside.
+#[gpui::test]
+fn a_panel_picked_in_the_welcome_is_seen(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let root = staged.wrapper("frame/welcome", "this.page = 3; this.togglePanel('changes');");
+    let run = |name: &str, args: Value| ("run".to_string(), vec![json!(name), args]);
+    let show = || run("layout.show", json!({"id":"panel"}));
+    let select = |stack: &str, child: &str| run("layout.select", json!({"stack":stack,"child":child}));
+    for (view, picked, expected) in [
+        ("home", json!([]), vec![show(), select("center", "work"), select("panel-body", "changes")]),
+        ("work", json!(["files"]), vec![show(), select("panel-body", "changes")]),
+        ("home", json!(["changes"]), vec![run("layout.hide", json!({"id":"panel"}))]),
+    ] {
+        let mut values = fixture(true, props(), updates("current", "current"));
+        node(values.get_mut("layout").unwrap(), "center").unwrap()["active"] = json!(view);
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        calls.borrow_mut().shared.insert("workspace.panels".into(), picked.clone());
+        let policy = Policy::new().with_host_module(module(values, calls.clone())).unwrap();
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, window, cx| {
+            DescriptionSession::load(runtime, root.clone(), policy, window, cx).unwrap().describe(window, cx).unwrap();
+            window.remove_window();
+        }).unwrap();
+        cx.run_until_parked();
+        assert_eq!(calls.borrow().effects, expected, "{view}, {picked}");
+    }
+}
+
+/// Enter puts a line break at the cursor before a mod hears of it. The chat
+/// takes it out again, also amid letters that are more than one byte long.
+#[gpui::test]
+fn enter_sends_what_is_written_in_a_chat_and_shift_enter_breaks_the_line(cx: &mut TestAppContext) {
+    use gpui::{VisualTestContext, px, size};
+
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    calls.borrow_mut().shared.insert("bots.at".into(), json!({"kind":"bot","id":"ada","t":1}));
+    let sent = Rc::new(RefCell::new(Vec::<String>::new()));
+    let heard = sent.clone();
+    let host = module(fixture(true, json!({"part":"page"}), updates("current", "current")), calls).async_function("exec", move |a| {
+        let args = strings(a.get(1));
+        if args.get(1).is_some_and(|arg| arg == "send") {
+            heard.borrow_mut().push(args.last().unwrap().clone());
+        }
+        let answer = json!({"ok":true, "bots":[{"id":"ada","name":"Ada","harness":"claude"}], "entries":[]});
+        Ok(std::future::ready(Ok(to_host(&json!({"code":0,"stdout":answer.to_string(),"stderr":""})))))
+    });
+    herdr_shell::policy::set_default(Policy::new().with_host_module(host).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(staged.0.join("mods/bots"), window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(size(px(700.), px(500.)));
+    let settle = |visual: &mut VisualTestContext| {
+        for _ in 0..4 {
+            visual.executor().advance_clock(std::time::Duration::from_millis(500));
+            visual.run_until_parked();
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    settle(&mut visual);
+    visual.simulate_input("안녕하세요");
+    visual.simulate_keystrokes("shift-enter");
+    visual.simulate_input("반가워요");
+    settle(&mut visual);
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+    visual.simulate_keystrokes("left left enter");
+    settle(&mut visual);
+    assert_eq!(*sent.borrow(), ["안녕하세요\n반가워요"]);
+    // The place to write is empty again, and has the keyboard still.
+    visual.simulate_input("네");
+    visual.simulate_keystrokes("enter");
+    settle(&mut visual);
+    assert_eq!(*sent.borrow(), ["안녕하세요\n반가워요", "네"]);
+    visual.update(|window, _| window.remove_window());
+}
+
+/// A line that begins with a slash names a skill. While its name is typed, Enter
+/// takes the first that fits, and the message goes on behind it.
+#[gpui::test]
+fn enter_takes_the_skill_that_is_offered_first(cx: &mut TestAppContext) {
+    use gpui::{VisualTestContext, px, size};
+
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    calls.borrow_mut().shared.insert("bots.at".into(), json!({"kind":"bot","id":"ada","t":1}));
+    let sent = Rc::new(RefCell::new(Vec::<String>::new()));
+    let heard = sent.clone();
+    let host = module(fixture(true, json!({"part":"page"}), updates("current", "current")), calls).async_function("exec", move |a| {
+        let args = strings(a.get(1));
+        if args.get(1).is_some_and(|arg| arg == "send") {
+            heard.borrow_mut().push(args.last().unwrap().clone());
+        }
+        let everyday = json!({"id":"everyday","title":"Everyday","about":"Day by day.","by":"Nightherd","license":"Apache-2.0","coding":false,
+            "skills":[{"name":"decide","description":"Settle a question"},{"name":"triage","description":"Sort what came in"}]});
+        let answer = json!({"ok":true, "bots":[{"id":"ada","name":"Ada","harness":"claude","packs":["everyday"]}], "entries":[], "skills":[], "packs":[everyday],
+            "settings":{"coding":{"agent":"claude","agents":["claude"],"autonomy":"ask","projects":[],"packs":[],"cloud":false}}});
+        Ok(std::future::ready(Ok(to_host(&json!({"code":0,"stdout":answer.to_string(),"stderr":""})))))
+    });
+    herdr_shell::policy::set_default(Policy::new().with_host_module(host).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(staged.0.join("mods/bots"), window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(size(px(700.), px(500.)));
+    let settle = |visual: &mut VisualTestContext| {
+        for _ in 0..4 {
+            visual.executor().advance_clock(std::time::Duration::from_millis(500));
+            visual.run_until_parked();
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    let says = |visual: &mut VisualTestContext, text: &str| {
+        let tree = visual.update(|window, cx| {
+            let root = window.root::<RootedView>().unwrap().unwrap();
+            let shown: gpui::Entity<herdr_shell::ScriptView> = root.read(cx).0.read(cx).content().clone().downcast().unwrap();
+            shown.read(cx).snapshot().unwrap().debug_tree()
+        });
+        tree.contains(text)
+    };
+    settle(&mut visual);
+    visual.simulate_input("/tr");
+    settle(&mut visual);
+    assert!(says(&mut visual, "Sort what came in"));
+    visual.simulate_keystrokes("enter");
+    settle(&mut visual);
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+    assert!(!says(&mut visual, "Sort what came in"));
+    visual.simulate_input("새 메일");
+    visual.simulate_keystrokes("enter");
+    settle(&mut visual);
+    assert_eq!(*sent.borrow(), ["/triage 새 메일"]);
+    // A whole name is a message of its own.
+    visual.simulate_input("/decide");
+    settle(&mut visual);
+    visual.simulate_keystrokes("enter");
+    settle(&mut visual);
+    assert_eq!(*sent.borrow(), ["/triage 새 메일", "/decide"]);
+    visual.update(|window, _| window.remove_window());
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]
@@ -687,10 +901,10 @@ fn tabs_leave_room_for_macos_traffic_lights(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for (platform, titlebar, fullscreen, width, lights, zoom, expected) in [
-        ("macos", "none", false, 44, true, 1.0, 32),
-        ("macos", "none", false, 44, true, 0.5, 108),
+        ("macos", "none", false, 44, true, 1.0, 34),
+        ("macos", "none", false, 44, true, 0.5, 112),
         ("macos", "none", false, 44, true, 2.0, 10),
-        ("macos", "none", false, 60, true, 1.0, 16),
+        ("macos", "none", false, 60, true, 1.0, 18),
         ("macos", "none", false, 76, true, 1.0, 10),
         ("macos", "none", false, 268, true, 1.0, 10),
         ("macos", "none", true, 44, true, 1.0, 10),
@@ -703,7 +917,7 @@ fn tabs_leave_room_for_macos_traffic_lights(cx: &mut TestAppContext) {
         values.insert("window".into(), json!({"platform":platform,"titlebar":titlebar,"fullscreen":fullscreen,"buttons":false}));
         values.get_mut("settings").unwrap()["zoom"] = json!(zoom);
         let layout = values.get_mut("layout").unwrap();
-        layout["children"][0]["size"]["px"] = json!(width);
+        node(layout, "sidebar").unwrap()["size"]["px"] = json!(width);
         if !lights {
             layout.as_object_mut().unwrap().remove("traffic_lights");
         }
@@ -724,7 +938,7 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
             values.insert("checking".into(), json!(true));
             values.insert("window".into(), json!({"platform":platform,"buttons":true,"maximized":true}));
             values.get_mut("settings").unwrap()["zoom"] = json!(1.6);
-            values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(sidebar);
+            node(values.get_mut("layout").unwrap(), "sidebar").unwrap()["size"]["px"] = json!(sidebar);
             let setup = format!("this.rowWidth = {} * 1.6;", width - sidebar);
             let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, Some(&setup)).unwrap();
             for visible in ["tab-tab1", "tab-new", "win-min.svg", "win-restore.svg", "win-close.svg"] {
@@ -740,11 +954,11 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
 fn herdr_tabs_clear_the_native_traffic_lights_on_a_rail(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    for (fullscreen, sidebar, inset) in [(false, 44, 32), (false, 268, 11), (true, 44, 11)] {
+    for (fullscreen, sidebar, inset) in [(false, 44, 34), (false, 268, 11), (true, 44, 11)] {
         let mut values = fixture(true, props(), updates("current", "current"));
         values.insert("checking".into(), json!(true));
         values.insert("window".into(), json!({"platform":"macos","titlebar":"none","fullscreen":fullscreen,"buttons":false}));
-        values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(sidebar);
+        node(values.get_mut("layout").unwrap(), "sidebar").unwrap()["size"]["px"] = json!(sidebar);
         let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, None).unwrap();
         assert!(tree.lines().next().unwrap().contains(&format!(".pl[Number({inset}.0)]")), "{tree}");
         assert!(!tree.contains("mods/tabs/win-"), "{tree}");
@@ -1652,7 +1866,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             Some(&format!("this.page = {page};")),
         )
         .unwrap();
-        let expected = ["Herdr runs your terminals in the background", "Add your other machines", "Choose your panels", "Make it yours"][page - 1];
+        let expected = ["Nightherd runs your terminals in the background", "Add your other machines", "Choose your panels", "Make it yours"][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
     for setup in ["", "this.sent = true;", "this.error = 'Fixture error';"] {
@@ -1725,6 +1939,124 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         }
     }
     eprintln!("18 local-state/overlay cases, each twice: {:?}", start.elapsed());
+}
+
+/// The bots mod with data in every part and page of the default layout: what it builds
+/// them from is checked here against the app's own elements.
+#[gpui::test]
+fn bots_draw_every_part_and_page(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let look = json!({
+        "version": 1, "daemon": {"state":"online"}, "problems": [{"id":"odd","error":"no such harness"}], "outgoing": [],
+        "bots": [
+            {"id":"noa","name":"Noa","harness":"claude","model":"opus","about":"Looks after the tests","color":"blue","autonomy":"edits","working_directory":"/fixture/project","directory":"/fixture/bots/noa",
+             "message_count":3,"queue":{"queued":1,"delivering":0},"packs":["pstack"],"pending_changes":1,"proposed_routines":1,"last":{"from":"user","text":"Look at the tests","at":"2026-01-01T00:00:00Z"},"primary":true},
+            {"id":"mori","name":"Mori","harness":"codex","message_count":0,"queue":{"queued":0,"delivering":0},"directory":"/fixture/bots/mori"}
+        ],
+        "rooms": [{"id":"design","name":"Design","members":["noa","mori"],"default_host":"noa","max_hops":3,"max_replies_per_turn":5,"message_count":1,"last":{"from":"noa","text":"All green","at":"2026-01-01T00:00:00Z"}}],
+        "routines": [
+            {"id":"r-1","bot":"noa","name":"Morning","prompt":"Sum up","when":"weekdays 09:00","time_zone":"UTC","state":"active","retries":1,"cooldown_s":0,"max_per_day":9,"runs_today":1,"next_at":"2099-01-01T09:00:00Z","last_run":{"id":"u-1","state":"failed","error":"gone","count":1,"due_at":"2026-01-01T00:00:00Z"}},
+            {"id":"r-2","bot":"mori","name":"Watch CI","prompt":"Look at it","when":"every 1h","time_zone":"UTC","state":"proposed","check":"gh run list","retries":1,"cooldown_s":0,"max_per_day":9,"runs_today":0}
+        ],
+        "tasks": [{"id":"s-1","bot":"noa","title":"Read the logs","state":"running"},{"id":"s-2","bot":"noa","title":"Fix the login","state":"running","coding":true,"harness":"grok"},
+            {"id":"s-3","bot":"noa","title":"Sort the tests","state":"running","coding":true,"harness":"claude","cloud":{"from_branch":"main","begun":true,"handed":true}}],
+        "agents": [{"key":"grok","name":"Grok Build","icon":"mods/workspace-chrome/terminal.svg","tint":true,"run":["grok"],"installed":true}],
+        "connections": [{"id":"slack","messenger":"slack","state":"connected","error":null,"turned_away":[],"links":[{"name":"eng","channel":"C1","reader":{"bot":"noa"},"allow":["U1"],"mention_only":true,"notices":false,"per_hour":30}]}],
+        "waiting": [
+            {"kind":"change","id":"c-1","bot":"noa","title":"memory","text":"Uses just","at":"2026-01-01T00:00:00Z"},{"kind":"routine","id":"r-2","bot":"mori","title":"Watch CI","when":"every 1h","text":"Look at it"},
+            {"kind":"outgoing","id":"x1","bot":"noa","title":"eng","text":"Hello","state":"waiting"},{"kind":"task","id":"s-1","bot":"noa","title":"Read the logs"}
+        ],
+        "settings": {"keep_awake":"working","keep_awake_supported":true,"primary":"noa","coding":{"agent":"grok","autonomy":"ask","projects":["/fixture/project"],"packs":["pstack"],"cloud":true,"agents":["claude","codex","grok"]}}, "autostart": {"supported":true,"enabled":true},
+        "library": [
+            {"id":"everyday","title":"Everyday","about":"What a bot does day by day.","by":"Nightherd","license":"Apache-2.0","coding":false,"skills":[{"name":"decide","description":"Settle a question"}]},
+            {"id":"pstack","title":"pstack","about":"A rigorous way of doing development work.","by":"Lauren Tan (poteto)","license":"MIT","source":"https://github.com/cursor/plugins/tree/main/pstack","coding":true,
+             "cost":"A job takes longer.","quiet":"principle-","start":{"skill":"poteto-mode","when":"work that is not trivial"},
+             "skills":[{"name":"how","description":"Explain how it works","on_request":true},{"name":"poteto-mode","description":"The way to work","on_request":true},{"name":"principle-fix-root-causes","description":"No patches","on_request":true}]}
+        ]
+    });
+    let said = json!([
+        {"id":"in-m1","from":"user","to":"noa","kind":"message","at":"2026-01-01T00:00:00Z","text":"Run **it**\n```tool bash\nls\n```","state":"failed","error":"boom","outgoing":false,"steps":[{"event":"queued","at":"2026-01-01T00:00:00Z"},{"event":"failed","at":"2026-01-01T00:00:01Z","error":"boom"}]},
+        {"id":"out-m2","from":"noa","to":"user","kind":"reply","at":"2026-01-01T00:00:02Z","text":"Done.","state":"delivered","outgoing":true,"steps":[]}
+    ]);
+    let names = json!([{"label":"Noa"},{"label":"Night watch","description":"What it does"}]);
+    let ask = |id: &str, more: Value| {
+        let mut choice = json!({"id":id,"options":names,"several":false,"outside":false,"picked":null,"over":false});
+        choice.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"id":format!("out-{id}"),"from":"noa","to":"user","kind":"choice","at":"2026-01-01T00:00:00Z","text":"Which **name**?","state":"queued","outgoing":true,"steps":[],"choice":choice})
+    };
+    let asked = json!([ask("q1", json!({"several":true,"outside":true})), ask("q2", json!({"picked":[1]})), ask("q3", json!({"picked":[]})), ask("q4", json!({"over":true})), ask("q5", json!({}))]);
+    let waits = r#"this.waiting = [{ kind: 'choice', id: 'q1', bot: 'noa', title: '', text: 'Which name?', at: '2026-01-01T00:00:00Z' }];"#;
+    let told = json!([{"message_id":"m1","from":"noa","hop":1,"text":"@mori look","created_at":"2026-01-01T00:00:00Z","mentions":{"unknown":["zed"]},"targets":[{"bot":"mori","state":"blocked","reason":"hop_limit"},{"bot":"noa","state":"delivered"}]}]);
+    let done = json!({"activity":[{"kind":"run","id":"u-1","bot":"noa","routine":"r-1","title":"Morning","state":"failed","text":"gone","at":"2026-01-01T00:00:00Z"},{"kind":"change","id":"c-0","bot":"noa","title":"memory","state":"done","at":"2026-01-01T00:00:00Z"}],"more":true});
+    let bot = json!({"kind":"bot","id":"noa","t":1});
+    let room = json!({"kind":"room","id":"design","t":1});
+    let home = json!({"kind":"page","id":"home","t":1});
+    let picked = "this.selected = { kind: 'bot', id: 'noa' }; this.page = null;";
+    let empty = format!("{picked} this.log = {{ items: [], more: false }};");
+    // Beside the chat, with what the page would have asked the daemon for.
+    let beside = |tab: &str, page: &str| format!("this.app.setShared('bots.tab', '{tab}'); this.tab = '{tab}'; this.botd = async () => ({{ tasks: this.tasks }}); this.beside(cx); {page}");
+    let memory = "this.page.data = { soul: { text: 'Calm.', limit_bytes: 9 }, memory: { text: '', limit_bytes: 9, held: true }, skills: [{ name: 'deploy', description: 'Ship it' }], held: ['odd'], problems: [], \
+        pending: [{ id: 'c-1', from: 'noa', subject: 'memory', before: 'a', after: 'b', summary: 'Uses just', findings: [{ line: 1, rule: 'new_identity' }] }], past: [{ id: 'c-0', from: '[user]', subject: 'soul', state: 'applied', updated_at: '2026-01-01T00:00:00Z' }] };";
+    let library = "this.page.own = { skills: [{ name: 'deploy', description: 'Ship it' }], held: ['odd'], problems: [] }; for (const key of ['own/deploy', 'pstack', 'pstack/more', 'pstack/how']) this.page.open.add(key); \
+        this.page.texts.set('own/deploy', 'First.\\n\\n# Steps\\n\\nPush it.').set('pstack/how', 'Look.');";
+    let back = "this.page.coding = this.page.cloud = true; const job = this.tasks[2]; this.page.tasks = [{ ...job, state: 'done', cloud: { ...job.cloud, branch: 'claude/sort' } }]; this.page.open.set('s-3', { ...job, text: 'Sort them', report: 'Sorted.' });";
+    let watch = |task: &str| format!("this.app.setShared('bots.watch', {{ bot: 'noa', task: {task} }});");
+    let cases: Vec<(&str, &Value, String, &[&str])> = vec![
+        ("top", &bot, String::new(), &["Search or run", "New bot, room or messenger"]),
+        ("side", &bot, String::new(), &["Noa", "Subagent · Read the logs", "Your main bot", "Mori", "Design", "Noa: All green"]),
+        ("foot", &bot, String::new(), &["herdr", "Read the logs", "Overview: 4 things need you", "Settings"]),
+        ("head", &bot, String::new(), &["Noa", "Show details"]),
+        ("head", &room, String::new(), &["Design", "Show details"]),
+        ("head", &home, String::new(), &["Overview", "Automations", "Channels"]),
+        ("page", &home, format!("this.pages.home.done = {done};"), &["4 things need you", "Noa wants to change MEMORY.md", "Turn on", "Under way", "1 message waits for Noa", "Next", "Morning failed", "Show older"]),
+        ("page", &home, "this.menus.open = 'bots-who';".into(), &["Bots, which keep at it", "Looks after the tests", "New bot…"]),
+        ("page", &home, "this.settings = { ...this.settings, primary: null }; this.bots = this.bots.map((bot) => ({ ...bot, primary: false }));".into(), &["Choose your main bot", "A new one"]),
+        ("page", &home, "this.place = 'automations'; this.page = this.pages.automations; this.page.routines = this.routines;".into(), &["Bots work in the background", "Start when I log in", "Your bots would like to", "Morning summary", "gh run list"]),
+        ("page", &home, "this.place = 'automations'; this.page = this.pages.automations; this.page.routines = this.routines; this.page.one = 'r-1'; this.page.begin({}, null);".into(), &["All automations", "Morning"]),
+        ("page", &bot, format!("{picked} this.log = {{ items: {said}, more: true }}; this.open.add('steps-in-m1').add('in-m1-1'); this.talk.over = 'out-m2'; this.talk.away = true;"), &["Show older", "Tool: bash", "Failed: boom", "Gave up", "Copy", "To the latest", "Write to Noa"]),
+        ("page", &bot, format!("{picked} {waits} this.log = {{ items: {asked}, more: false }}; this.talk.choices.marked.set('q1', new Set([0]));"), &[
+            "**name**", "Asked after a message from outside", "Pick as many as you like.", "What it does", "A: Noa, picked", "B: Night watch", "Send", "Skip", "Your answer: Queued", "Skipped", "Answered in your own words",
+            "Noa still waits for your answer", "Or answer in your own words",
+        ]),
+        ("page", &home, waits.into(), &["One thing needs you", "Noa asks", "Which name?", "Answer"]),
+        ("side", &bot, waits.into(), &["Which name?"]),
+        ("page", &bot, empty.clone(), &["Looks after the tests", "Nothing said yet.", "Read the logs", "Grok Build · working"]),
+        ("page", &bot, format!("{empty} this.outbox.set('bot:noa', [{{ id: 'n1', text: 'Soon there', at: '2026-01-01T00:00:00Z', told: false }}]);"), &["Soon there", "Sending…"]),
+        ("page", &bot, format!("{empty} this.menus.open = 'bots-plus';"), &["Begin with a skill", "Hand over a job", "New routine", "~/project", "Asks first", "On its own"]),
+        ("page", &bot, format!("{empty} this.composer.set_value('/h'); this.composer.set_selected_range({{ start: 2, end: 2 }}); this.skills = {{ of: 'noa:pstack', at: Date.now(), all: this.library[1].skills }};"), &["/how", "Explain how it works", "Enter", "Its library"]),
+        ("page", &room, format!("this.selected = {{ kind: 'room', id: 'design' }}; this.page = null; this.log = {{ items: {told}, room: this.rooms[0], more: false }}; this.menus.open = 'bots-plus';"), &["@mori look", "Loop guard: @mori not asked", "Not in this room: @zed", "Mention", "Everyone"]),
+        ("page", &home, "this.form = 'bot'; this.draft.autonomy = 'auto'; this.draft.packs = ['pstack'];".into(), &["What it does", "It is @bot-1 where it is mentioned", "A folder of its own", "Choose where it works first", "Skills", "Everyday", "pstack: A job takes longer.", "Main bot"]),
+        ("page", &home, "this.form = 'room'; this.draft.members = ['noa'];".into(), &["Members", "Mori", "Host", "Who gets your messages that mention nobody."]),
+        ("tabs", &bot, String::new(), &["Noa", "Set up Noa", "Activity", "Library", "Memory", "Changes", "Files", "Hide details"]),
+        ("tabs", &bot, "this.menus.open = 'bots-look-noa'; this.notice = { text: 'unknown option --shape', bad: true };".into(), &["Change how Noa looks", "Surprise me", "unknown option --shape"]),
+        ("tabs", &room, String::new(), &["Design", "2 bots and you"]),
+        ("panel", &bot, beside("about", ""), &["Looks after the tests", "Coding and jobs", "Read the logs", "Grok Build · working", "Routines", "weekdays 09:00", "Suggestions", "Not running", "~/project"]),
+        ("panel", &bot, beside("setup", "this.store.changed.add('noa');"), &["Who it is", "Change how Noa looks", "Edits freely", "opus", "Coding work, for all bots", "Done by", "Grok Build", "Skills", "pstack", "Cloud", "Bots may use it", "Add a project", "notes in"]),
+        ("panel", &bot, beside("library", library), &["Its own skills", "Ship it", "Push it.", "Edit", "odd is held back", "From the app", "What a bot does day by day.", "Lauren Tan (poteto)", "MIT", "it begins with poteto-mode", "3 skills", "1 more that these lead to", "No patches", "Look."]),
+        ("panel", &bot, beside("memory", memory), &["Waiting for you · 1", "gives it another identity", "Accept", "Persona", "Calm.", "deploy", "odd is held back", "History", "Undo"]),
+        ("panel", &bot, beside("jobs", "this.page.tasks = this.tasks; this.page.coding = this.page.setup = true;"), &["Hand over a job", "Coding work", "Start coding", "Asks", "Fix the login", "In the cloud · working"]),
+        ("panel", &bot, beside("jobs", back), &["Send it to the cloud", "what you pushed to GitHub", "Sorted.", "in the branch claude/sort."]),
+        ("panel", &room, "this.beside(cx);".into(), &["In this room", "host", "What mentions nobody goes to @noa."]),
+        ("crew", &bot, String::new(), &["Bots", "Read the logs", "Fix the login"]),
+        ("work", &bot, watch("'s-2'"), &["Fix the login", "Grok Build · working", "Stop", "Chat"]),
+        ("work", &bot, watch("'s-3'"), &["Sort the tests", "Claude in the cloud · working", "Stop waiting"]),
+        ("over", &bot, format!("{} this.face.task = {{ id: 's-2', title: 'Fix the login', state: 'done', coding: true, harness: 'grok', report: 'Fixed **both**.', updated_at: '2026-01-01T00:00:00Z' }};", watch("'s-2'")), &["Grok Build is done", "Fixed", "Look at Noa", "Open the chat"]),
+        ("over", &bot, watch("'s-3'"), &["Sort the tests", "It goes on in the cloud.", "Open claude.ai/code"]),
+        ("over", &bot, format!("{} this.face.task = {{ ...this.tasks[2], state: 'done', report: 'Sorted.', cloud: {{ handed: true, branch: 'claude/sort' }}, updated_at: '2026-01-01T00:00:00Z' }};", watch("'s-3'")), &["Claude in the cloud is done", "Sorted.", "in the branch claude/sort."]),
+        ("over", &bot, watch("null"), &["Noa is not running", "Start", "Open the chat"]),
+        ("", &home, String::new(), &["Overview", "Automations", "Rooms", "Channels", "slack", "odd: no such harness"]),
+        ("", &bot, "this.selected = { kind: 'bot', id: 'noa' }; this.page = null; this.log = { items: [], more: false };".into(), &["@noa · claude · opus", "Library", "Memory · 1 waiting", "Routines · 1 suggested", "Subagents · 3", "Set up", "Write to Noa"]),
+        ("", &bot, "this.botd = async () => ({ entries: [] }); this.see('noa', 'setup', cx); this.menus.open = 'bots-look-noa';".into(), &["Who it is", "Change how Noa looks", "Surprise me"]),
+    ];
+    for (part, at, setup, expected) in cases {
+        let values = fixture(true, if part.is_empty() { json!({}) } else { json!({ "part": part }) }, updates("current", "current"));
+        let setup = format!("Object.assign(this.store, {look}); this.take(); this.app.setShared('bots.at', {at}); this.following = 1; {setup}");
+        let tree = describe_with_values(cx, &staged, "mods/bots", values, Some(&setup)).unwrap_or_else(|e| panic!("{part} {at}: {e:#}"));
+        for text in expected {
+            assert!(tree.contains(text), "{part} {at} doesn't say {text:?}: {tree}");
+        }
+    }
 }
 
 #[gpui::test]

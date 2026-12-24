@@ -13,24 +13,27 @@ use herdr_bot_daemon::core::hc::{HcCli, run_args};
 use herdr_bot_daemon::service::{ServiceError, ServiceOptions};
 use herdr_bot_daemon::shell::quoted;
 use herdr_bot_daemon::store::new_message_id;
-use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, daemon, ipc, replies, time};
+use herdr_bot_daemon::{BotHome, Request, Response, Service, VERSION, autostart, daemon, ipc, replies, time};
 
+mod background;
+mod choices;
 mod knowledge;
+mod library;
 mod mcp;
 mod channels;
 mod routines;
 mod tasks;
 
 const HELP: &str = "\
-herdr-botd: persistent bot daemon for the Herdr app fork.
+nightherd-botd: persistent bot daemon for the Nightherd app fork.
 
-Usage: herdr-botd [--home <dir>] [--hc <file>] <command> [--json]
+Usage: nightherd-botd [--home <dir>] [--hc <file>] <command> [--json]
 
 Daemon
   serve                     listen on the local control endpoint and deliver messages
   status                    ask a running daemon for status
-  core ensure               run `herdr-botd serve` in a kept herdr-core terminal,
-                            unless it is up; run it again after a reboot
+  core ensure               run `nightherd-botd serve` in a kept herdr-core terminal,
+                            unless it is up; `autostart on` has it run at login
       [--restart]           replace a running one, e.g. after an update
       [--print]             only print the hc command
   core status               whether herdr-core can be reached
@@ -41,6 +44,10 @@ Bots
       --name <name>         shown name (default: the id)
       --harness <name>      claude (default), codex, or any name with a program after --
       --model <model>       for claude and codex
+      --autonomy <how>      ask (default): it asks as claude or codex does by itself;
+                            edits: it changes files where it works, and asks for the
+                            rest; auto: claude's or codex's own reviewer decides what
+                            you have to see. From its next start on.
       --cwd <dir>           where it works (default: the bot's own directory)
       --label <key=value>   extra terminal label (repeatable)
       --memory-updates <how>
@@ -48,13 +55,19 @@ Bots
                             wait for you; auto: they are made; off: there are none
       --reflect-every <n>   ask it after so many turns what is worth remembering
                             (default 20; 0: never)
+      --about <text>        what it is for, in a line: for lists and the main bot
+      --color <color>       teal, or #rrggbb: what it is shown in
+      --shape <shape>       circle, drop, star...: what it looks like in the app
+      --packs <pack,...>    skills of the app that it has beside its own: see library
   bot update <id> [the same options]
-                            an empty --model or --cwd clears it, --label key= removes one,
+                            an empty --model, --cwd, --about, --color, --shape or
+                            --packs clears it,
+                            --label key= removes one,
                             --no-command goes back to the harness's own program
   bot list
   bot show <id>
   bot status <id>           its terminal: working, blocked, done, idle, error or unknown
-  bot context <id>          what it is told of its persona, memory and skills
+  bot context <id>          what it is told of its part, persona, memory and skills
   bot start <id>            start its terminal if it has none
       [--restart]           end the running one first
   bot delete <id>           remove its directory, queue and history
@@ -64,6 +77,7 @@ Messages
   send <bot> <text>         queue a message; it is typed once the bot is idle or done
   dm <to> <text> --from <bot>
                             the same, from one bot to another
+      --ask                 the answer comes back to that bot as a message
       --client-id <key>     sending the same key again returns the first message
       --now                 try to deliver at once
                             (text - reads standard input)
@@ -111,7 +125,7 @@ Without a daemon, commands work on the files directly, and only `send --now`
 and `queue flush` deliver.
 
 Home: --home, else $HERDR_BOT_HOME, else $HERDR_APP_HOME/bots, else
-~/.config/herdr-app/bots. herdr-core: --hc, else $HERDR_BOT_HC, else found
+~/.config/nightherd/bots. herdr-core: --hc, else $HERDR_BOT_HC, else found
 like the desktop app does.
 ";
 
@@ -148,9 +162,9 @@ pub fn main(args: Vec<String>) -> i32 {
     if json {
         out(&format!("{:#}", json!(Response::err(&code, error))));
     } else if exit == 2 {
-        eprintln!("herdr-botd: {error}\n\nSee herdr-botd --help.");
+        eprintln!("nightherd-botd: {error}\n\nSee nightherd-botd --help.");
     } else {
-        eprintln!("herdr-botd: {error}");
+        eprintln!("nightherd-botd: {error}");
     }
     exit
 }
@@ -179,7 +193,7 @@ impl Context {
     /// The daemon's answer, or without one this process's own. The store's lock
     /// decides: whoever is refused it asks the other again.
     fn ask(&self, request: &Request) -> Result<Value> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         let response = loop {
             match ipc::call(&self.home, request) {
                 Ok(response) => break response,
@@ -321,7 +335,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     if ["help", "--help", "-h"].contains(&command.as_str())
         || args.iter().take_while(|a| *a != "--").any(asks_help)
     {
-        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n{}\n", knowledge::HELP, tasks::HELP, routines::HELP, channels::HELP)));
+        out(&HELP.replace("%MORE%", &format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n", choices::HELP, knowledge::HELP, library::HELP, tasks::HELP, routines::HELP, channels::HELP, background::HELP)));
         return Ok(());
     }
     if ["version", "--version", "-V"].contains(&command.as_str()) {
@@ -330,7 +344,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         if json || args.switch("json") {
             out(&format!("{:#}", json!(Response::ok(json!({ "version": VERSION })))));
         } else {
-            out(&format!("herdr-botd {VERSION}"));
+            out(&format!("nightherd-botd {VERSION}"));
         }
         return Ok(());
     }
@@ -344,7 +358,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         json,
         direct: Cell::new(false),
     };
-    let group = ["bot", "queue", "room", "core", "soul", "memory", "skill", "change", "task", "routine", "channel"].contains(&command.as_str());
+    let group = ["bot", "choice", "queue", "room", "core", "soul", "memory", "skill", "change", "library", "task", "routine", "channel", "settings", "autostart"].contains(&command.as_str());
     let action = if group && !args.is_empty() { args.remove(0) } else { String::new() };
     let context = &mut context;
     match (command.as_str(), action.as_str()) {
@@ -362,6 +376,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("bot", "delete") => bot_delete(context, args),
         ("send", _) => send(context, args),
         ("dm", _) => dm(context, args),
+        ("choice", _) => choices::run(context, &action, args),
         ("queue", "list") => queue_list(context, args),
         ("queue", "flush") => queue_flush(context, args),
         ("history", _) => history(context, args),
@@ -378,9 +393,14 @@ fn run(mut args: Vec<String>) -> Result<()> {
         ("room", "send") => room_send(context, args),
         ("room", "history") => room_history(context, args),
         ("soul" | "memory" | "skill" | "change", _) => knowledge::run(context, &command, &action, args),
+        ("library", _) => library::run(context, &action, args),
         ("task", _) => tasks::run(context, &action, args),
         ("routine", _) => routines::run(context, &action, args),
         ("channel", _) => channels::run(context, &action, args),
+        ("overview", _) => background::overview(context, args),
+        ("activity", _) => background::activity(context, args),
+        ("settings", _) => background::settings(context, &action, args),
+        ("autostart", _) => background::autostart(context, &action, args),
         ("mcp", _) => mcp::run(context, args),
         (_, "") if group => usage(format!("{command} needs a subcommand")),
         _ if group => usage(format!("unknown command \"{command} {action}\"")),
@@ -448,7 +468,7 @@ fn core_ensure(context: &mut Context, args: Vec<String>) -> Result<()> {
             None => "outside herdr-core".into(),
         };
         let what = if ensured.started { "started" } else { "already running" };
-        format!("herdr-botd {what} {place}")
+        format!("nightherd-botd {what} {place}")
     });
     Ok(())
 }
@@ -467,24 +487,29 @@ fn core_status(context: &mut Context, args: Vec<String>) -> Result<()> {
 // Bots
 
 fn bot_write(context: &mut Context, args: Vec<String>, op: &str) -> Result<()> {
-    let values = ["name", "harness", "model", "cwd", "label", "memory-updates", "reflect-every"];
+    let values = ["name", "harness", "model", "autonomy", "cwd", "label", "memory-updates", "reflect-every", "about", "color", "shape", "packs"];
     let args = Args::parse(args, &values, &["no-command"])?;
     context.json |= args.switch("json");
     let [id] = args.exactly(["id"])?;
-    let mut request = Request::new(op).with("id", id);
-    for name in ["name", "harness"] {
+    let mut request = by_caller(Request::new(op).with("id", id));
+    for name in ["name", "harness", "autonomy"] {
         if let Some(value) = args.value(name) {
             request = request.with(name, value);
         }
     }
-    if let Some(model) = args.value("model") {
-        request = request.with("model", Some(model).filter(|m| !m.is_empty()));
+    for name in ["model", "about", "color", "shape"] {
+        if let Some(value) = args.value(name) {
+            request = request.with(name, Some(value).filter(|v| !v.is_empty()));
+        }
     }
     if let Some(cwd) = args.value("cwd") {
         // The daemon runs elsewhere: a relative folder is relative to here.
         let cwd = Some(cwd).filter(|c| !c.is_empty()).map(std::path::absolute);
         let cwd = cwd.transpose().map_err(|e| failed("invalid", e))?;
         request = request.with("working_directory", json!(cwd));
+    }
+    if let Some(packs) = args.value("packs") {
+        request = request.with("packs", json!(packs.split(',').map(str::trim).filter(|pack| !pack.is_empty()).collect::<Vec<_>>()));
     }
     if let Some(updates) = args.value("memory-updates") {
         request = request.with("memory_updates", updates);
@@ -520,13 +545,14 @@ fn bot_list(context: &mut Context, args: Vec<String>) -> Result<()> {
             .map(|b| {
                 let (id, name) = (word(&b["id"]), word(&b["name"]));
                 let queued = &b["queue"]["queued"];
-                format!("{id}\t{name}\t{}\t{queued} queued", word(&b["harness"]))
+                let main = if b["primary"] == true { "\tthe main bot" } else { "" };
+                format!("{id}\t{name}\t{}\t{queued} queued{main}", word(&b["harness"]))
             })
             .collect();
         for problem in items(&body["problems"]) {
             lines.push(format!("{}\tbroken: {}", word(&problem["id"]), word(&problem["error"])));
         }
-        or_else(lines, "no bots; make one with herdr-botd bot create <id>")
+        or_else(lines, "no bots; make one with nightherd-botd bot create <id>")
     })
 }
 
@@ -629,11 +655,15 @@ fn send(context: &mut Context, args: Vec<String>) -> Result<()> {
 }
 
 fn dm(context: &mut Context, args: Vec<String>) -> Result<()> {
-    let (request, args) = message(context, args, "dm", "to", &MESSAGE_VALUES, &["now"])?;
+    let (request, args) = message(context, args, "dm", "to", &MESSAGE_VALUES, &["now", "ask"])?;
     let Some(from) = args.value("from") else {
         return usage("dm needs --from <bot>");
     };
-    queue(context, &request.with("from", from), sent)
+    let mut request = request.with("from", from);
+    if args.switch("ask") {
+        request = request.with("ask", true);
+    }
+    queue(context, &request, sent)
 }
 
 fn reply(context: &mut Context, args: Vec<String>) -> Result<()> {
@@ -646,8 +676,9 @@ fn reply(context: &mut Context, args: Vec<String>) -> Result<()> {
     context.show(&request, |body| word(&body["message_id"]))
 }
 
-/// Run by a harness at the begin and the end of a turn. Whatever goes wrong here must not
-/// trouble it, so this prints nothing and only complains on standard error.
+/// Run by a harness at the begin and the end of a turn, and when it would ask the person something.
+/// Whatever goes wrong here must not trouble it, so this only complains on standard error. It prints
+/// something only when such a question is in the chat instead.
 fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
     let ([harness, bot], input) = match &args[..] {
         [harness, bot] => ([harness, bot], None),
@@ -659,6 +690,7 @@ fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
     let done = input.and_then(|input| replies::parse(harness, &input)).and_then(|report| {
         let request = match report {
             None => return Ok(()),
+            Some(replies::Report::Ask { id, questions }) => choices::ask(bot, questions, id),
             Some(replies::Report::Prompt(id)) => Request::new("bot.prompt").with("bot", bot.as_str()).with("message_id", id),
             Some(replies::Report::Reply(reply)) => {
                 let mut request = Request::new("bot.reply").with("bot", bot.as_str()).with("text", reply.text).with("message_id", reply.id);
@@ -671,12 +703,16 @@ fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
                 request
             }
         };
-        context.ask(&request).map(drop).map_err(|e| match e {
+        let done = context.ask(&request).map_err(|e| match e {
             Failure::Usage(error) | Failure::Failed(_, error) => error,
-        })
+        })?;
+        if done["choices"].is_array() {
+            out(&replies::instead(choices::SHOWN));
+        }
+        Ok(())
     });
     if let Err(error) = done {
-        eprintln!("herdr-botd: the answer of {bot} was not recorded: {error}");
+        eprintln!("nightherd-botd: what {bot} said was not recorded: {error}");
     }
     Ok(())
 }
@@ -684,7 +720,7 @@ fn hook(context: &mut Context, args: Vec<String>) -> Result<()> {
 fn queue(context: &Context, request: &Request, words: fn(&Value) -> String) -> Result<()> {
     context.show(request, words)?;
     if context.direct.get() && !context.json {
-        eprintln!("herdr-botd: no daemon runs to deliver it; start one with herdr-botd core ensure");
+        eprintln!("nightherd-botd: no daemon runs to deliver it; start one with nightherd-botd core ensure");
     }
     Ok(())
 }
@@ -788,7 +824,7 @@ fn room_list(context: &mut Context, args: Vec<String>) -> Result<()> {
         for problem in items(&body["problems"]) {
             lines.push(format!("{}\tbroken: {}", word(&problem["id"]), word(&problem["error"])));
         }
-        or_else(lines, "no rooms; make one with herdr-botd room create <id> --member <bot>")
+        or_else(lines, "no rooms; make one with nightherd-botd room create <id> --member <bot>")
     })
 }
 

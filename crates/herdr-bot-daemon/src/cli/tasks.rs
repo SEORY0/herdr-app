@@ -11,6 +11,10 @@ Subagents
       --title <title>       how the lists call it (default: the start of the text)
       --harness <name>, --model <model>, --cwd <dir>
                             instead of the bot's own
+      --coding              coding work, for the coding agent in the settings
+      --cloud               the same in a cloud session of Claude Code, which goes on
+                            while this machine is off. It has what is on GitHub, and
+                            pushes a branch
       --outlive-parent      go on when the bot's terminal ends
       --keep-open           leave its terminal after the report
       --client-id <key>     starting the same key again returns the first one
@@ -22,6 +26,7 @@ Subagents
   task report <id> <text>   what the subagent found; claude and codex do it by
                             themselves when their turn ends
                             (text - reads standard input)
+  task hand-over <id>       what the terminal of a job for the cloud runs
   mcp <bot>                 the same as tools for the bot's harness, over MCP on
                             standard input and output
 ";
@@ -53,6 +58,10 @@ pub(super) fn run(context: &mut Context, action: &str, args: Vec<String>) -> Res
                 if body["duplicate"] == true { format!("{line}\t(it was over already)") } else { line }
             })
         }
+        "hand-over" => {
+            let ([id], _) = plain(context, args, ["id"], &[], &[])?;
+            hand_over(context, &id)
+        }
         "" => usage("task needs a subcommand"),
         _ => usage(format!("unknown command \"task {action}\"")),
     }
@@ -60,7 +69,7 @@ pub(super) fn run(context: &mut Context, action: &str, args: Vec<String>) -> Res
 
 fn start(context: &mut Context, args: Vec<String>) -> Result<()> {
     let values = ["bot", "title", "harness", "model", "cwd", "client-id"];
-    let args = Args::parse(args, &values, &["outlive-parent", "keep-open"])?;
+    let args = Args::parse(args, &values, &["coding", "cloud", "outlive-parent", "keep-open"])?;
     context.json |= args.switch("json");
     let [text] = args.exactly(["text"])?;
     let mut request = Request::new("task.start").with("text", or_stdin(text)?);
@@ -79,20 +88,43 @@ fn start(context: &mut Context, args: Vec<String>) -> Result<()> {
     if let Some(command) = &args.rest {
         request = request.with("command", json!(command));
     }
-    for (switch, param) in [("outlive-parent", "outlive_parent"), ("keep-open", "keep_open")] {
+    for (switch, param) in [("coding", "coding"), ("cloud", "cloud"), ("outlive-parent", "outlive_parent"), ("keep-open", "keep_open")] {
         if args.switch(switch) {
             request = request.with(param, true);
         }
     }
     context.show(&by_caller(request), |body| task_line(&body["task"]))?;
     if context.direct.get() && !context.json {
-        eprintln!("herdr-botd: no daemon runs to start it; start one with herdr-botd core ensure");
+        eprintln!("nightherd-botd: no daemon runs to start it; start one with nightherd-botd core ensure");
     }
     Ok(())
 }
 
+/// Runs `claude --cloud` in this terminal, where the person can answer what it
+/// asks, and says how it ended.
+fn hand_over(context: &mut Context, id: &str) -> Result<()> {
+    let asked = context.ask(&Request::new("task.hand_over").with("id", id))?;
+    let argv: Vec<_> = items(&asked["argv"]).map(word).collect();
+    let Some((program, args)) = argv.split_first() else {
+        return Err(failed("bad_data", "there is nothing to run"));
+    };
+    let error = match std::process::Command::new(program).args(args).status() {
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(format!(
+            "{program} did not start a session in the cloud ({status}). Run {program} once in the folder of the project: it may have to \
+             be trusted, or you have to sign in"
+        )),
+        Err(e) => Some(format!("cannot run {program}: {e}")),
+    };
+    context.ask(&Request::new("task.handed_over").with("id", id).with("failed", error.clone()))?;
+    error.map_or(Ok(()), |error| Err(failed("cloud", error)))
+}
+
 fn task_line(task: &Value) -> String {
     let mut line = format!("{}\t{}\t{}\t{}", word(&task["id"]), word(&task["bot"]), word(&task["state"]), word(&task["title"]));
+    if task["cloud"].is_object() {
+        line.push_str("\tin the cloud");
+    }
     if task["terminal"].is_string() {
         line.push_str(&format!("\t{}", word(&task["terminal"])));
     }

@@ -261,7 +261,7 @@ pub fn parse(text: &str, cx: &App) -> Result<Vec<KeyBinding>, String> {
                 }
             }
             if keys == ESCAPE_HATCH {
-                problems.push(format!("{ESCAPE_HATCH} is reserved for resetting Herdr"));
+                problems.push(format!("{ESCAPE_HATCH} is reserved for resetting Nightherd"));
                 continue;
             }
             let action: Box<dyn gpui::Action> = if let Binding::Object(value) = action {

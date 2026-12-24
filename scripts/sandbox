@@ -30,7 +30,7 @@ if [[ -e $root/.git ]]; then
   echo "sandbox directory is a git checkout: $root" >&2
   exit 1
 fi
-bin=${HERDR_APP_BIN:-$here/../target/debug/herdr-app}
+bin=${HERDR_APP_BIN:-$here/../target/debug/nightherd}
 export HC_SESSION=herdr-app-$name HERDR_APP_HOME=$root/home
 # The core's state (machines, terminals) lives and dies with the sandbox:
 # a machine added in one run must not follow the next one there.

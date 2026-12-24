@@ -100,6 +100,8 @@ impl Request {
                 | "change.approve"
                 | "change.reject"
                 | "change.undo"
+                | "choice.answer"
+                | "choice.skip"
         );
         if core || self.params.get("deliver") == Some(&Value::Bool(true)) {
             Duration::from_secs(180)
@@ -181,6 +183,7 @@ fn open_when_free(
         let options = ServiceOptions {
             lock_wait: Duration::from_secs(1).min(wait),
             notify: Some(Box::new(crate::notify::show)),
+            awake: Some(keep_awake()),
             ..Default::default()
         };
         match Service::open(home, core.clone(), options) {
@@ -203,7 +206,7 @@ pub fn serve_service(service: Arc<Service>, stop: Arc<AtomicBool>) -> io::Result
     let flusher = {
         let (service, ended) = (service.clone(), ended.clone());
         std::thread::Builder::new()
-            .name("herdr-botd-flush".into())
+            .name("nightherd-botd-flush".into())
             .spawn(move || service.run_flusher(&ended))?
     };
     #[cfg(unix)]
@@ -217,6 +220,11 @@ pub fn serve_service(service: Arc<Service>, stop: Arc<AtomicBool>) -> io::Result
 
 pub fn daemon_running(home: &BotHome) -> bool {
     call(home, &Request::new("ping")).is_ok()
+}
+
+fn keep_awake() -> crate::service::Hold {
+    let awake = crate::awake::Awake::default();
+    Box::new(move |on| awake.hold(on))
 }
 
 fn already_serving(home: &BotHome) -> io::Error {
@@ -301,7 +309,7 @@ fn serve_unix(service: &Arc<Service>, stop: Arc<AtomicBool>) -> io::Result<()> {
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
-    eprintln!("herdr-botd {} serving {}", crate::VERSION, path.display());
+    eprintln!("nightherd-botd {} serving {}", crate::VERSION, path.display());
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -334,7 +342,7 @@ fn serve_windows(service: &Arc<Service>, stop: Arc<AtomicBool>) -> io::Result<()
         Err(pipe_error) if started.load(Ordering::Relaxed) => Err(pipe_error),
         Err(pipe_error) => {
             eprintln!(
-                "herdr-botd: named pipe unavailable ({pipe_error}); falling back to localhost"
+                "nightherd-botd: named pipe unavailable ({pipe_error}); falling back to localhost"
             );
             serve_localhost(service, stop)
         }
@@ -348,7 +356,7 @@ fn serve_localhost(service: &Arc<Service>, stop: Arc<AtomicBool>) -> io::Result<
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     std::fs::write(home.port_path(), format!("{port}\n"))?;
-    eprintln!("herdr-botd {} serving 127.0.0.1:{port}", crate::VERSION);
+    eprintln!("nightherd-botd {} serving 127.0.0.1:{port}", crate::VERSION);
     let result = loop {
         if stop.load(Ordering::Relaxed) {
             break Ok(());
@@ -424,7 +432,7 @@ fn create_named_pipe_instance(
         if first && matches!(err.raw_os_error(), Some(5 | 231)) {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                "herdr-botd is already serving this home",
+                "nightherd-botd is already serving this home",
             ));
         }
         return Err(err);
@@ -464,7 +472,7 @@ fn serve_named_pipe(
     wake_pipe_on_stop(home.pipe_name(), stop.clone());
     let mut handle = create_named_pipe_instance(&name, true)?;
     started.store(true, Ordering::Relaxed);
-    eprintln!("herdr-botd {} serving {}", crate::VERSION, home.pipe_name());
+    eprintln!("nightherd-botd {} serving {}", crate::VERSION, home.pipe_name());
     loop {
         if stop.load(Ordering::Relaxed) {
             unsafe { CloseHandle(handle) };
@@ -619,7 +627,7 @@ impl PipeClient {
         }
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "herdr-botd did not answer in time",
+            "nightherd-botd did not answer in time",
         ))
     }
 }
@@ -737,7 +745,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_silent_pipe_server_times_out() {
-        let name = format!(r"\\.\pipe\herdr-botd-test-silent-{}", std::process::id());
+        let name = format!(r"\\.\pipe\nightherd-botd-test-silent-{}", std::process::id());
         let server = create_named_pipe_instance(&wide(&name), true).unwrap();
         let start = Instant::now();
         let error = call_named_pipe(&name, "{}", Duration::from_millis(200)).unwrap_err();

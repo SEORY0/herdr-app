@@ -10,11 +10,17 @@ use std::path::{Path, PathBuf};
 use crate::files::write_atomic;
 use crate::mentions;
 use crate::paths::{BotPaths, validate_bot_id};
+use crate::replies::{CLAUDE, CODEX, GROK};
+use crate::tasks::approves_itself;
 
 /// The `bot.json` schema this build writes. Phase 0 files carry no version and read as 0.
 pub const CONFIG_VERSION: u32 = 1;
 pub const DEFAULT_HARNESS: &str = "claude";
 pub const DEFAULT_REFLECT_EVERY: u32 = 20;
+const MAX_ABOUT_CHARS: usize = 200;
+/// Programs that can take a coding job. Only the first two can also be bots:
+/// they report their answers by themselves.
+pub const CODING_AGENTS: [&str; 3] = [CLAUDE, CODEX, GROK];
 /// Labels bots cannot set: the daemon puts them on terminals itself, the
 /// bots' and its own.
 pub const RESERVED_LABELS: [&str; 4] = [
@@ -39,6 +45,9 @@ pub struct BotConfig {
     pub command: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// What it may do without asking the person first.
+    #[serde(default)]
+    pub autonomy: Autonomy,
     /// Where the harness starts; the bot's own directory when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<PathBuf>,
@@ -51,6 +60,20 @@ pub struct BotConfig {
     /// After how many turns the bot is asked what is worth remembering; 0 for never.
     #[serde(default = "default_reflect_every")]
     pub reflect_every: u32,
+    /// What it is for, in a line: for lists, and for the main bot, which passes
+    /// work on by it. The bot itself is not told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// The color it is shown in: a word the app knows, or `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// The shape it is drawn in: a word the app knows. One that it doesn't know
+    /// may come from a newer app, and stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// Which of the app's skills it has beside its own: ids of packs in `library`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +93,20 @@ pub enum MemoryUpdates {
     Auto,
     /// The bot proposes nothing and is not asked to.
     Off,
+}
+
+/// How far a bot goes before it asks the person, in its harness's own terms.
+/// None of these makes it approve everything: that takes a `command`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Autonomy {
+    /// As the harness starts by itself.
+    #[default]
+    Ask,
+    /// It changes files where it works, and asks for the rest.
+    Edits,
+    /// The harness's own reviewer decides what the person has to see.
+    Auto,
 }
 
 /// The Phase 0 name for [`BotConfig`].
@@ -92,10 +129,15 @@ impl BotConfig {
             harness: default_harness(),
             command: None,
             model: None,
+            autonomy: Autonomy::default(),
             working_directory: None,
             labels: BTreeMap::new(),
             memory_updates: MemoryUpdates::default(),
             reflect_every: DEFAULT_REFLECT_EVERY,
+            about: None,
+            color: None,
+            shape: None,
+            packs: Vec::new(),
             created_at: None,
             updated_at: None,
             extra: Map::new(),
@@ -111,7 +153,7 @@ impl BotConfig {
         let mut config: Self = serde_json::from_str(&text).map_err(invalid_data)?;
         if config.version > CONFIG_VERSION {
             return Err(invalid_data(format!(
-                "{} has version {}; this herdr-botd reads up to {CONFIG_VERSION}",
+                "{} has version {}; this nightherd-botd reads up to {CONFIG_VERSION}",
                 path.display(),
                 config.version
             )));
@@ -141,6 +183,17 @@ impl BotConfig {
 
     /// Whether the settings make sense together, before they are written.
     pub fn validate(&self) -> io::Result<()> {
+        if self.command.is_none() && !is_known_harness(&self.harness) {
+            return Err(invalid(format!(
+                "unknown harness {:?}: use claude or codex, or give a command",
+                self.harness
+            )));
+        }
+        self.validate_job()
+    }
+
+    /// The same for a job, which more programs can do.
+    pub fn validate_job(&self) -> io::Result<()> {
         own_id(&self.id)?;
         if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err(invalid("a bot needs a name of printable text"));
@@ -149,11 +202,18 @@ impl BotConfig {
         if program.is_some_and(|program| program.is_none_or(|program| program.is_empty())) {
             return Err(invalid("command needs a program"));
         }
-        if self.command.is_none() && harness_argv(&self.harness).is_none() {
-            return Err(invalid(format!(
-                "unknown harness {:?}: use claude or codex, or give a command",
-                self.harness
-            )));
+        self.argv()?;
+        if self.command.is_some() && self.autonomy != Autonomy::Ask {
+            return Err(invalid("a command has no levels of autonomy; it brings its own options"));
+        }
+        if self.about.as_ref().is_some_and(|about| about.chars().any(char::is_control) || about.chars().count() > MAX_ABOUT_CHARS) {
+            return Err(invalid(format!("what a bot is for is one line of at most {MAX_ABOUT_CHARS} characters")));
+        }
+        if self.color.as_ref().is_some_and(|color| !is_color(color)) {
+            return Err(invalid("a color is a word such as teal, or #rrggbb"));
+        }
+        if self.shape.as_ref().is_some_and(|shape| !is_word(shape)) {
+            return Err(invalid("a shape is a word such as star"));
         }
         let dir = self.working_directory.as_ref();
         if let Some(dir) = dir.filter(|dir| !dir.is_absolute()) {
@@ -183,24 +243,53 @@ impl BotConfig {
             return Ok(command.clone());
         }
         let mut argv = harness_argv(&self.harness)
-            .ok_or_else(|| invalid(format!("unknown harness {:?}", self.harness)))?;
+            .ok_or_else(|| invalid(format!("unknown program {:?}: use {}, or give a command", self.harness, CODING_AGENTS.join(", "))))?;
         if let Some(model) = &self.model {
             argv.extend(["--model".into(), model.clone()]);
         }
+        argv.extend(autonomy_args(&self.harness, self.autonomy).iter().map(|arg| arg.to_string()));
         Ok(argv)
+    }
+
+    /// Whether it does things without asking the person first.
+    pub fn unasked(&self) -> bool {
+        self.autonomy != Autonomy::Ask || self.argv().is_ok_and(|argv| approves_itself(&argv))
     }
 }
 
-/// Whether its options are known, for reporting answers and the like.
+fn autonomy_args(harness: &str, autonomy: Autonomy) -> &'static [&'static str] {
+    match (harness, autonomy) {
+        (CLAUDE | GROK, Autonomy::Edits) => &["--permission-mode", "acceptEdits"],
+        (CLAUDE | GROK, Autonomy::Auto) => &["--permission-mode", "auto"],
+        (CODEX, Autonomy::Edits) => &["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
+        (CODEX, Autonomy::Auto) => &["--approve-for-me"],
+        _ => &[],
+    }
+}
+
+fn is_color(color: &str) -> bool {
+    match color.strip_prefix('#') {
+        Some(hex) => hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => is_word(color),
+    }
+}
+
+/// The name of something that only the app has a list of.
+fn is_word(word: &str) -> bool {
+    (1..=16).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Whether it can be told to report its answers by itself, as a bot has to.
 pub fn is_known_harness(harness: &str) -> bool {
-    harness_argv(harness).is_some()
+    [CLAUDE, CODEX].contains(&harness)
 }
 
 /// The same commands as the desktop app's `defaults/programs.json`.
 fn harness_argv(harness: &str) -> Option<Vec<String>> {
     let argv: &[&str] = match harness {
-        "claude" => &["claude"],
-        "codex" => &["codex", "--no-daemon"],
+        CLAUDE => &["claude"],
+        CODEX => &["codex", "--no-daemon"],
+        GROK => &["grok"],
         _ => return None,
     };
     Some(argv.iter().map(|arg| arg.to_string()).collect())
@@ -298,15 +387,48 @@ mod tests {
     }
 
     #[test]
+    fn autonomy_is_said_in_the_harnesses_own_options() {
+        let mut config = BotConfig::new("demo", "Demo").unwrap();
+        let all = |config: &BotConfig| config.argv().unwrap()[1..].join(" ");
+        config.autonomy = Autonomy::Edits;
+        assert_eq!(all(&config), "--permission-mode acceptEdits");
+        config.autonomy = Autonomy::Auto;
+        assert_eq!(all(&config), "--permission-mode auto");
+        assert!(!approves_itself(&config.argv().unwrap()));
+        config.harness = "codex".into();
+        assert_eq!(all(&config), "--no-daemon --approve-for-me");
+        config.autonomy = Autonomy::Edits;
+        assert_eq!(all(&config), "--no-daemon --sandbox workspace-write --ask-for-approval on-request");
+        assert!(!approves_itself(&config.argv().unwrap()));
+        config.validate().unwrap();
+        // It takes jobs, but cannot be a bot.
+        config.harness = "grok".into();
+        assert_eq!(all(&config), "--permission-mode acceptEdits");
+        assert!(config.validate().is_err());
+        config.validate_job().unwrap();
+        // Nobody knows how a program of the person's own is told.
+        config.command = Some(vec!["my-agent".into()]);
+        assert!(config.validate().is_err());
+        config.autonomy = Autonomy::Ask;
+        config.validate().unwrap();
+    }
+
+    #[test]
     fn bad_settings_are_rejected() {
         let good = BotConfig::new("demo", "Demo").unwrap();
-        let bad: [fn(&mut BotConfig); 6] = [
+        let bad: [fn(&mut BotConfig); 12] = [
             |c| c.name = " ".into(),
             |c| c.command = Some(vec![]),
             |c| c.working_directory = Some("relative/dir".into()),
             |c| drop(c.labels.insert("herdr.bot".into(), "other".into())),
             |c| drop(c.labels.insert("a=b".into(), "c".into())),
             |c| drop(c.labels.insert("a".into(), "".into())),
+            |c| c.about = Some("two\nlines".into()),
+            |c| c.color = Some("Teal;".into()),
+            |c| c.color = Some("#12345".into()),
+            |c| c.shape = Some("".into()),
+            |c| c.shape = Some("../star".into()),
+            |c| c.shape = Some("#c24f84".into()),
         ];
         for (i, change) in bad.iter().enumerate() {
             let mut config = good.clone();

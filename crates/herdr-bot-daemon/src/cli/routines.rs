@@ -55,7 +55,7 @@ pub(super) fn run(context: &mut Context, action: &str, args: Vec<String>) -> Res
             let request = Request::new(format!("routine.{action}")).with("bot", bot).with("prompt", or_stdin(prompt)?).with("client_id", key);
             context.show(&by_caller(settings(request, &args)?), one)?;
             if context.direct.get() && !context.json {
-                eprintln!("herdr-botd: no daemon runs to start it; start one with herdr-botd core ensure");
+                eprintln!("nightherd-botd: no daemon runs to start it; start one with nightherd-botd core ensure");
             }
             Ok(())
         }

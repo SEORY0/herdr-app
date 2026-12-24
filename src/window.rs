@@ -36,11 +36,15 @@ const HANDLE: f32 = 6.0;
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
 
-fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, zoom: f32) -> f32 {
-    if !macos || axis != Axis::Row || n.titlebar != Some(crate::layout::Titlebar::Layout) {
+fn traffic_light_divider_inset(root: &Node, n: &Node, axis: Axis, index: usize, macos: bool, zoom: f32) -> f32 {
+    if !macos || axis != Axis::Row || root.titlebar != Some(crate::layout::Titlebar::Layout) {
         return 0.0;
     }
-    let Some([x, _]) = n.traffic_lights else { return 0.0 };
+    let Some([x, _]) = root.traffic_lights else { return 0.0 };
+    // A row that begins elsewhere, or in a tab, never reaches under them.
+    if !root.corner().any(|one| std::ptr::eq(one, n)) {
+        return 0.0;
+    }
     let shown: Vec<_> = n.children().iter().filter(|child| !child.hidden).collect();
     let mut edge = n.padding.map_or(0.0, |padding| padding.axes().1)
         + index as f32 * (n.gap.unwrap_or(0.0) + n.divider.as_ref().map_or(0.0, |line| line.width));
@@ -495,6 +499,7 @@ struct LaunchView {
     tab: Option<String>,
     pane: Option<String>,
     block: Option<String>,
+    covered: bool,
 }
 
 pub struct AppWindow {
@@ -697,7 +702,7 @@ impl AppWindow {
             layout_file_ok: true,
             written_view: String::new(),
             person: settings::Person::default(),
-            notification_prefix: format!("herdr-app/{:x}/", SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos()),
+            notification_prefix: format!("nightherd/{:x}/", SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos()),
             notification_actions: VecDeque::new(),
             reply: None,
             written_where: HashMap::new(),
@@ -791,7 +796,7 @@ impl AppWindow {
         w.publish_layout_options();
         w.show_layout_notes(window, cx);
         if let Some((n, gone)) = missing {
-            let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Herdr instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
+            let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Nightherd instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
         }
 
@@ -959,7 +964,7 @@ impl AppWindow {
                     if failures == 3 && let (Some(message), Some(id)) = (message, notice.as_ref()) {
                         if this.update_in(cx, |this, window, cx| {
                             this.open_overlay(id.clone(), json!({"kind":"toast", "notification":{
-                                "title":message, "body":"Herdr will reconnect automatically. Your last layout is kept.", "level":"warning"
+                                "title":message, "body":"Nightherd will reconnect automatically. Your last layout is kept.", "level":"warning"
                             }}), window, cx);
                         }).is_err() { return; }
                     }
@@ -1466,7 +1471,7 @@ impl AppWindow {
     /// What installing layouts kept of the person's own, as toasts.
     fn show_layout_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for clone in mods::take_sync_notes() {
-            let n = json!({ "title": format!("Your edits are in {clone}"), "body": "Herdr's own layouts and mods can't be changed: clone one to make it yours.", "level": "info", "timeout": 12000 });
+            let n = json!({ "title": format!("Your edits are in {clone}"), "body": "Nightherd's own layouts and mods can't be changed: clone one to make it yours.", "level": "info", "timeout": 12000 });
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": n }), window, cx);
         }
     }
@@ -1698,12 +1703,15 @@ impl AppWindow {
     }
 
     /// The agent an agent block shows: the chosen one while it lives, else the
-    /// focused pane if it's an agent, else the first agent.
+    /// focused pane if it's an agent, else the first agent. A `"chosen"` block
+    /// shows no other in its place: keys meant for one must not reach the next.
     fn shown_agent(&self) -> Option<String> {
+        let chosen = self.agent.clone().filter(|a| self.live.contains_key(a));
+        if self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Agent { agent }) if agent == "chosen")) {
+            return chosen;
+        }
         let focused = self.model.focused_pane().and_then(|p| self.model.address_of(&p));
-        self.agent
-            .clone()
-            .filter(|a| self.live.contains_key(a))
+        chosen
             .or_else(|| focused.filter(|a| self.model.status(a).is_some()))
             .or_else(|| self.agent_order().into_iter().next())
     }
@@ -2134,7 +2142,7 @@ impl AppWindow {
     fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
-            copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
+            copy.error = Some(format!("no mod folder ~/.config/nightherd/mods/{}", copy.inst.name));
             return copy;
         };
         copy.id = mods::prepare_load(&copy.inst);
@@ -2932,7 +2940,7 @@ impl AppWindow {
             Some(slot) if slot.available => Ok(()),
             Some(slot) => Err(slot.error.clone().unwrap_or_else(|| "This machine's layout is unavailable. Try again when it reconnects.".into())),
             None => Err(match machine {
-                Some(m) => format!("Herdr has no machine called {m}. See hc machine ls; machines added with --temp stay out of Herdr."),
+                Some(m) => format!("Nightherd has no machine called {m}. See hc machine ls; machines added with --temp stay out of Nightherd."),
                 None => "This machine's layout is unavailable. Try again when it reconnects.".into(),
             }),
         }
@@ -2948,6 +2956,7 @@ impl AppWindow {
             tab: self.model.active_tab().map(|tab| tab.id.clone()),
             pane: self.focused_pane.clone(),
             block: self.focused_block.clone(),
+            covered: !self.shown_chrome().covering_tab().is_empty(),
         };
         if view != self.launch_view {
             self.launch_view = view;
@@ -3084,6 +3093,9 @@ impl AppWindow {
         // Follow the launch folder until the first live folder report arrives.
         if !cwd.is_empty() {
             self.cwds.insert(address.to_owned(), cwd);
+        }
+        if focus {
+            self.uncover_tab();
         }
         Ok(result)
     }
@@ -3433,8 +3445,39 @@ impl AppWindow {
         if implicit_close && self.overlays.iter().any(|o| o.kind.modal_keys())
         {
             self.run("overlay.close", json!({}), window, cx);
+        } else if implicit_close && self.uncover_tab() {
+            // The same for a page that covers the tab in a stack.
+            self.sync(window, cx);
         } else {
             self.run(name, args, window, cx);
+        }
+    }
+
+    /// Brings the tab's block forward where another child of a stack (a home
+    /// page) covers it. Returns whether one did.
+    fn uncover_tab(&mut self) -> bool {
+        let covering = self.shown_chrome().covering_tab();
+        for (stack, child) in &covering {
+            self.chrome_mut().select(stack, child);
+        }
+        !covering.is_empty()
+    }
+
+    /// Whether the command just chose what the tab's block shows: whoever
+    /// chooses a space, a tab, a pane or an agent wants to see it.
+    fn chose_tab(&self, name: &str, args: &Value) -> bool {
+        if self.reply.as_ref().is_some_and(|reply| reply.get("error").is_some()) {
+            return false;
+        }
+        match name {
+            "space.select" | "space.next" | "space.prev" | "tab.select" | "tab.next" | "tab.prev"
+            | "pane.focus" | "pane.split" | "terminal.show" | "terminal.keep" => true,
+            "tab.new" => Self::focus(args) == Some(true),
+            // One without a pane shows in an agent block, if anywhere.
+            "agent.focus" | "agent.next" | "agent.prev" | "agent.select" => {
+                self.agent.as_deref().is_some_and(|agent| self.model.pane_of(agent).is_some())
+            }
+            _ => false,
         }
     }
 
@@ -3518,7 +3561,7 @@ impl AppWindow {
                 return json!({ "ok": true });
             }
             tracing::warn!("unknown command {name:?}");
-            return json!({ "error": format!("unknown command {name:?}: see `herdr-app commands`; a mod's are <mod>.<command> and need the mod loaded") });
+            return json!({ "error": format!("unknown command {name:?}: see `nightherd commands`; a mod's are <mod>.<command> and need the mod loaded") });
         };
         if let Err(error) = crate::commands::validate_args(command, &args) {
             return json!({ "error": error });
@@ -4080,7 +4123,7 @@ impl AppWindow {
                     Err(e) => return self.fail(format!("layout: {e}")),
                 };
                 if layout_sync::without_clicks(&self.chrome, &n) != self.chrome {
-                    return self.fail("Only supported click/look fields can change on Herdr's own layouts: clone one for other changes");
+                    return self.fail("Only supported click/look fields can change on Nightherd's own layouts: clone one for other changes");
                 }
                 let mut state = layout_sync::State::between(&self.file_chrome, &n);
                 if n.look.theme == self.chrome.look.theme {
@@ -4145,7 +4188,7 @@ impl AppWindow {
             "layout.reset" => {
                 let name = Self::owned(a, "name").unwrap_or_else(|| self.layout_name.clone());
                 let Some((_, text)) = LAYOUTS.iter().find(|(n, _)| *n == name) else {
-                    return self.fail(format!("{name:?} isn't a layout Herdr ships"));
+                    return self.fail(format!("{name:?} isn't a layout Nightherd ships"));
                 };
                 // Theirs is kept under a name nothing else has (never over an older one).
                 if layout_path(&name).exists() {
@@ -4298,14 +4341,14 @@ impl AppWindow {
                         Ok(true) => {}
                         Ok(false) => return self.fail("no update is ready yet"),
                         Err(error) => {
-                            let reason = format!("Couldn't replace Herdr's files: {error}.");
-                            return self.fail(if cfg!(windows) { format!("Close Herdr's terminals (or restart Windows) and try again. {reason}") } else { reason });
+                            let reason = format!("Couldn't replace Nightherd's files: {error}.");
+                            return self.fail(if cfg!(windows) { format!("Close Nightherd's terminals (or restart Windows) and try again. {reason}") } else { reason });
                         }
                     }
                     self.drain_documents(window, cx);
                 }
                 if !crate::update::relaunch() && !updating {
-                    return self.fail("cannot restart Herdr; close and reopen it to switch");
+                    return self.fail("cannot restart Nightherd; close and reopen it to switch");
                 }
                 cx.quit();
             }
@@ -4316,6 +4359,9 @@ impl AppWindow {
                 tracing::warn!("command {other:?} is listed but not handled");
                 return;
             }
+        }
+        if self.chose_tab(name, a) {
+            self.uncover_tab();
         }
         self.sync(window, cx);
     }
@@ -4730,7 +4776,7 @@ impl AppWindow {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
-            Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
+            Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Nightherd")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SystemNotify(notification) => cx.show_system_notification(notification),
             Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
@@ -5404,11 +5450,12 @@ impl AppWindow {
                 None => div().into_any_element(),
             },
             Content::Mod { .. } => self.render_slot(&n.id, cx),
-            Content::Agent { .. } => match self.shown_agent() {
+            Content::Agent { agent } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
                     Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),
                     None => div().into_any_element(),
                 },
+                None if agent == "chosen" => div().into_any_element(),
                 None => div()
                     .size_full()
                     .flex()
@@ -5504,7 +5551,7 @@ impl AppWindow {
                 .text_xs()
                 .text_color(c("blocked"))
                 .overflow_y_scroll()
-                .child(format!("{} did not load:\n\n{}\n\nFix the files; Herdr retries on save.", inst.name, error.as_deref().unwrap_or("?")))
+                .child(format!("{} did not load:\n\n{}\n\nFix the files; Nightherd retries on save.", inst.name, error.as_deref().unwrap_or("?")))
                 .into_any_element(),
             None => div().into_any_element(),
         }
@@ -5547,7 +5594,7 @@ impl AppWindow {
         let mut sep = div().flex_none().relative().flex().items_center().justify_center();
         sep = if row { sep.w(px(width)).h_full() } else { sep.h(px(width)).w_full() };
         if let Some((w, color)) = line {
-            let top = traffic_light_divider_inset(n, axis, index, cfg!(target_os = "macos"), zoom) * zoom;
+            let top = traffic_light_divider_inset(self.shown_chrome(), n, axis, index, cfg!(target_os = "macos"), zoom) * zoom;
             if top > 0.0
                 && let Some(Paint::Color(background)) = n.children().iter().filter(|child| !child.hidden).nth(index).and_then(|child| child.background.as_ref())
             {
@@ -5906,10 +5953,10 @@ impl AppWindow {
         let ready = crate::update::ready();
         let available = crate::update::available_for_notification();
         match (ready, available, core) {
-            (Some(a), _, Some(c)) => Some(format!("Herdr {a} is ready · herdr-core {c} is available")),
-            (Some(a), _, None) => Some(format!("Herdr {a} is ready")),
-            (None, Some(a), Some(c)) => Some(format!("Herdr {a} and herdr-core {c} are available")),
-            (None, Some(a), None) => Some(format!("Herdr {a} is available")),
+            (Some(a), _, Some(c)) => Some(format!("Nightherd {a} is ready · herdr-core {c} is available")),
+            (Some(a), _, None) => Some(format!("Nightherd {a} is ready")),
+            (None, Some(a), Some(c)) => Some(format!("Nightherd {a} and herdr-core {c} are available")),
+            (None, Some(a), None) => Some(format!("Nightherd {a} is available")),
             (None, None, Some(c)) => Some(format!("herdr-core {c} is available")),
             (None, None, None) => None,
         }
@@ -7167,19 +7214,27 @@ mod tests {
         let mut layout: crate::layout::Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         let context = cx.add_empty_window();
         for (macos, titlebar, width, zoom, expected) in [
-            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 46.0),
+            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 52.0),
+            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 52.0),
             (true, crate::layout::Titlebar::Layout, 60.0, 1.5, 0.0),
-            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 46.0),
+            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 52.0),
+            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 52.0),
             (true, crate::layout::Titlebar::Layout, 268.0, 1.0, 0.0),
             (false, crate::layout::Titlebar::Layout, 44.0, 1.0, 0.0),
             (true, crate::layout::Titlebar::System, 44.0, 1.0, 0.0),
         ] {
             layout.titlebar = Some(titlebar);
-            layout.children_mut().unwrap()[0].size = Some(crate::layout::Size::Px { px: width });
-            let top = super::traffic_light_divider_inset(&layout, crate::layout::Axis::Row, 0, macos, zoom);
-            assert_eq!(top, expected);
+            let mut top = 0.0;
+            for (view, sidebar) in [("home", "bots-sidebar"), ("work", "sidebar")] {
+                layout.select("center", view);
+                layout.find_mut(sidebar).unwrap().size = Some(crate::layout::Size::Px { px: width });
+                top = super::traffic_light_divider_inset(&layout, layout.find(view).unwrap(), crate::layout::Axis::Row, 0, macos, zoom);
+                assert_eq!(top, expected, "{view}");
+            }
+            // The view that is not shown, and a row that begins elsewhere.
+            for other in ["home", "sheet"] {
+                assert_eq!(super::traffic_light_divider_inset(&layout, layout.find(other).unwrap(), crate::layout::Axis::Row, 0, macos, zoom), 0.0);
+            }
             let bounds = Rc::new(Cell::new(gpui::Bounds::default()));
             let observed = bounds.clone();
             context.draw(point(px(0.0), px(0.0)), size(px(1.0), px(100.0)), move |_, _| {
@@ -7193,7 +7248,7 @@ mod tests {
             assert_eq!(bounds.get().size.height, px(100.0 - expected));
         }
         layout.traffic_lights = None;
-        assert_eq!(super::traffic_light_divider_inset(&layout, crate::layout::Axis::Row, 0, true, 1.0), 0.0);
+        assert_eq!(super::traffic_light_divider_inset(&layout, layout.find("work").unwrap(), crate::layout::Axis::Row, 0, true, 1.0), 0.0);
     }
 
     #[gpui::test]
@@ -8430,7 +8485,7 @@ export default class extends View {
 }
 "#;
         cx.update(|cx| {
-            cx.set_app_identity("dev.herdr.test", "Herdr");
+            cx.set_app_identity("dev.herdr.test", "Nightherd");
             super::follow_notification_clicks(cx);
         });
         // Clicked in Notification Center while Herdr wasn't running.
@@ -8511,6 +8566,61 @@ export default class extends View {
         assert!(!pane_focused(cx), "hidden, the pane can't hold the keyboard");
         select("main", cx);
         assert!(pane_focused(cx));
+    }
+
+    #[test]
+    fn choosing_a_tab_behind_a_page_shows_it() {
+        in_own_process("tab_chosen_behind_a_page");
+    }
+
+    /// Whoever chooses a space or a tab wants to see it, and a close key means
+    /// the page that shows, not the tab behind it.
+    #[gpui::test]
+    fn tab_chosen_behind_a_page(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_chosen_behind_a_page") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "page", "", json!({
+            "id": "center", "type": "stack", "active": "work", "children": [
+                { "id": "work", "type": "column", "children": [{ "id": "main", "type": "block", "content": { "tab": "active" } }] },
+                { "id": "home", "type": "block", "content": { "mod": "page" } }
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            for (space, tab, pane, terminal) in [("sp1", "tb1", "p1", "t1"), ("sp2", "tb2", "p2", "t2")] {
+                this.model.add_space(space, "", "/tmp", crate::model::Tab::new(tab, "", pane, terminal));
+            }
+            this.sync(window, cx);
+            let shown = |this: &super::AppWindow| this.shown_chrome().active_child().map(|n| n.id.clone()).unwrap();
+            // sp2 is chosen already: choosing it again shows it all the same.
+            for (name, args) in [
+                ("space.select", json!({ "id": "sp2" })), ("space.next", json!({})), ("tab.select", json!({ "index": 1 })),
+                ("tab.next", json!({})), ("pane.focus", json!({ "pane": "p1" })), ("tab.new", json!({ "mod": "page" })),
+            ] {
+                this.run("layout.select", json!({ "stack": "center", "child": "home" }), window, cx);
+                assert_eq!(shown(this), "home");
+                let reply = this.run_as(name, args, true, window, cx);
+                assert!(reply.get("error").is_none(), "{name}: {reply}");
+                assert_eq!(shown(this), "work", "{name} shows what it chose");
+            }
+            this.run("layout.select", json!({ "stack": "center", "child": "home" }), window, cx);
+            for (name, args) in [
+                ("tab.new", json!({ "mod": "page", "focus": false })), ("tab.rename", json!({ "name": "later" })),
+                ("space.move", json!({ "id": "sp2", "index": 1 })), ("space.select", json!({ "id": "gone" })), ("tab.new", json!({ "mod": "gone" })),
+            ] {
+                this.run_as(name, args, false, window, cx);
+                assert_eq!(shown(this), "home", "{name} chooses nothing");
+            }
+            let tabs = |this: &super::AppWindow| this.model.spaces.iter().map(|s| s.tabs.len()).sum::<usize>();
+            let before = tabs(this);
+            for name in ["tab.close", "pane.close"] {
+                this.run("layout.select", json!({ "stack": "center", "child": "home" }), window, cx);
+                this.run_action(name, window, cx);
+                assert_eq!((shown(this).as_str(), tabs(this)), ("work", before), "{name} closes the page");
+            }
+        }));
     }
 
     #[test]
@@ -9447,6 +9557,42 @@ export default class Probe extends View {
     }
 
     #[test]
+    fn a_block_for_the_chosen_agent_never_shows_another() {
+        in_own_process("chosen_agent_block");
+    }
+
+    #[gpui::test]
+    fn chosen_agent_block(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("chosen_agent_block") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "row", "children": [
+                {"id": "main", "type": "block", "content": {"tab": "active"}},
+                {"id": "agent", "type": "block", "content": {"agent": "chosen"}}
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            for address in ["t1", "t2"] {
+                this.live.insert(address.into(), json!({"address": address}));
+                this.model.set_word(address, Some("working".into()), Some("claude".into()), false);
+            }
+            this.sync(window, cx);
+            assert_eq!(this.shown_agent(), None, "nothing is chosen yet, though the focused pane runs an agent");
+            let result = this.run_as("agent.focus", json!({"terminal": "t2"}), false, window, cx);
+            assert!(result.get("error").is_none(), "{result}");
+            this.sync(window, cx);
+            assert_eq!(this.shown_agent().as_deref(), Some("t2"));
+            assert_eq!(this.agent_view("agent", "t2").map(|t| t.address.as_str()), Some("t2"));
+            this.live.remove("t2");
+            this.sync(window, cx);
+            assert_eq!(this.shown_agent(), None, "another agent must not take its place, nor its keys");
+        }));
+    }
+
+    #[test]
     fn terminal_rows_reads_the_current_view_without_reacting_to_output() {
         in_own_process("terminal_rows_host_bridge");
     }
@@ -9609,7 +9755,7 @@ export default class Probe extends View {
             cx.window_title()
         };
         assert_eq!(title(json!("acorn"), cx).as_deref(), Some("acorn"));
-        assert_eq!(title(json!(null), cx).as_deref(), Some("Herdr"));
+        assert_eq!(title(json!(null), cx).as_deref(), Some("Nightherd"));
     }
 
     include!("window/pane_size_tests.rs");

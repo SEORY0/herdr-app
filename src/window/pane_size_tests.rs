@@ -80,6 +80,14 @@ fn agent_only_first_fit(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// The shipped layout while the window shows the terminals, and not the bots.
+fn shipped_with_terminals() -> serde_json::Value {
+    let mut main: serde_json::Value = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
+    assert_eq!(main["children"][0]["id"], "center");
+    main["children"][0]["active"] = "work".into();
+    main
+}
+
 #[test]
 fn initial_pane_size_matches_the_rendered_terminal() {
     in_own_process("initial_pane_size");
@@ -98,7 +106,7 @@ fn initial_pane_size(cx: &mut gpui::TestAppContext) {
             "header": {"height": 23, "content": {"mod": "size-probe"}}
         }}
     });
-    let main: serde_json::Value = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
+    let main = shipped_with_terminals();
     let (view, cx) = open_window(cx, "size-probe", "export default () => null;", plain.clone());
     for (label, layout, steps) in [
         ("lone", plain.clone(), vec![]),
@@ -171,7 +179,7 @@ fn hidden_tabs_follow_the_window() {
 fn hidden_tabs_follow(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
     if !running_alone("hidden_tabs_follow") { return; }
-    let mut main: serde_json::Value = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
+    let mut main = shipped_with_terminals();
     main["options"] = serde_json::json!({"gap":{"kind":"switch","label":"Wide gap","default":false,
         "set":{"on":{"main":{"content":{"pane":{"gap":120}}}}}}});
     main["children"].as_array_mut().unwrap().push(serde_json::json!({

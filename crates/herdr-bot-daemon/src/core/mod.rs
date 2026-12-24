@@ -63,6 +63,18 @@ pub struct TerminalRecord {
     pub labels: BTreeMap<String, String>,
     /// The terminal it was started from.
     pub parent: Option<String>,
+    /// A plain shell waits in it with nothing running, as after a reboot: core
+    /// keeps the terminal, but not the program.
+    pub bare_shell: bool,
+}
+
+/// Whether this starts nothing but a shell.
+pub fn is_bare_shell(argv: &[String]) -> bool {
+    let Some((program, args)) = argv.split_first() else { return false };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).trim_start_matches('-');
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    ["sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "pwsh", "powershell", "cmd"].contains(&name)
+        && args.iter().all(|arg| ["-l", "-i", "-li", "-il", "--login", "-NoLogo"].contains(&arg.as_str()))
 }
 
 /// A live terminal as [`CoreClient::watch`] shows it.

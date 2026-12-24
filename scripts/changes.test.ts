@@ -20,14 +20,15 @@ type Answer<T> = T & { wait?: Promise<void>; fail?: boolean };
 // The panel on a machine with git repos /repo-a and /repo-b; any other folder is not a repo.
 // Each git status in a repo, and each read of a file, takes the next answer queued for it, after its
 // wait; without one, a repo has one untracked file (a.txt, b.txt) and a file reads "text".
-async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50) {
+// `follow` is what another mod shares for the panel to look at in place of the shown pane.
+async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50, follow?: { cwd: string | null }) {
   const at = { cwd: "/repo-a", active: true };
   const directoryEntries = new Set(["a.txt"]);
   const asked: string[] = [], vm = {};
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
-  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "globalThis", "Date",
+  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "props", "shared", "globalThis", "Date",
     source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
     class {},
     { new: () => ({ on() {}, value: () => "", set_value() {} }) },
@@ -57,7 +58,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
       const promise = new Promise<string[]>(resolve => { deliver = resolve; watches.add(resolve); });
       return Object.assign(promise, { cancel() { watches.delete(deliver); deliver([]); } });
     },
-    () => ({ active: at.active }), vm, { now: () => now },
+    () => ({ active: at.active }), () => follow ? { follow: "chosen" } : {}, (key: string) => key === "chosen" ? follow : null, vm, { now: () => now },
   );
   const Changes = define(source), view = new Changes();
   const ticks: ((cx: unknown) => void)[] = [];
@@ -244,4 +245,21 @@ test("Files and Changes space out watch scans, pause while unfocused and catch u
   expect(h.files.marks).toEqual({ "/repo-a/a.txt": "A" });
   await h.poll();
   expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
+});
+
+test("Files and Changes look where another mod says, and not at the shown pane", async () => {
+  const chosen = { cwd: "/repo-b" as string | null };
+  const p = await panel({}, {}, true, 50, chosen);
+  expect(p.asked).toEqual(["/repo-b"]);
+  expect(p.paths()).toEqual(["b.txt"]);
+  expect(p.files.root).toBe("/repo-b");
+  await p.show("/repo-b"); // the person goes to another space
+  expect(p.paths()).toEqual(["b.txt"]);
+  chosen.cwd = "/repo-a";
+  await p.show("/repo-b");
+  expect(p.paths()).toEqual(["a.txt"]);
+  // Nothing chosen yet is no folder at all.
+  chosen.cwd = null;
+  await p.show("/repo-b");
+  expect(p.paths()).toEqual([]);
 });

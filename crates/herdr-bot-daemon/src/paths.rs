@@ -3,8 +3,8 @@
 //! Resolution order:
 //! 1. `$HERDR_BOT_HOME` when set and non-empty
 //! 2. `$HERDR_APP_HOME/bots`
-//! 3. `$XDG_CONFIG_HOME/herdr-app/bots`
-//! 4. `~/.config/herdr-app/bots` (every OS, matching the desktop app)
+//! 3. `$XDG_CONFIG_HOME/nightherd/bots`
+//! 4. `~/.config/nightherd/bots` (every OS, matching the desktop app)
 
 use std::env;
 use std::fs;
@@ -57,9 +57,9 @@ impl BotHome {
         } else if let Some(path) = app_home {
             path.join("bots")
         } else if let Some(path) = xdg_config {
-            path.join("herdr-app").join("bots")
+            path.join("nightherd").join("bots")
         } else if let Some(path) = user_home {
-            path.join(".config").join("herdr-app").join("bots")
+            path.join(".config").join("nightherd").join("bots")
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -74,15 +74,15 @@ impl BotHome {
     }
 
     pub fn socket_path(&self) -> PathBuf {
-        self.root.join("herdr-botd.sock")
+        self.root.join("nightherd-botd.sock")
     }
 
     pub fn port_path(&self) -> PathBuf {
-        self.root.join("herdr-botd.port")
+        self.root.join("nightherd-botd.port")
     }
 
     pub fn pipe_name(&self) -> String {
-        format!(r"\\.\pipe\herdr-botd-{}", self.instance_id())
+        format!(r"\\.\pipe\nightherd-botd-{}", self.instance_id())
     }
 
     /// Tells daemons for different homes apart (pipe name, core label).
@@ -196,10 +196,10 @@ mod tests {
 
         let from_xdg =
             BotHome::from_vars(None, None, Some("/xdg".into()), Some("/user".into())).unwrap();
-        assert_eq!(from_xdg.root(), Path::new("/xdg/herdr-app/bots"));
+        assert_eq!(from_xdg.root(), Path::new("/xdg/nightherd/bots"));
 
         let from_user = BotHome::from_vars(None, None, None, Some("/user".into())).unwrap();
-        assert_eq!(from_user.root(), Path::new("/user/.config/herdr-app/bots"));
+        assert_eq!(from_user.root(), Path::new("/user/.config/nightherd/bots"));
     }
 
     #[test]
@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(bot.soul, Path::new("/bots/alpha_1/SOUL.md"));
         assert_eq!(bot.memory, Path::new("/bots/alpha_1/MEMORY.md"));
         assert_eq!(bot.skills, Path::new("/bots/alpha_1/skills"));
-        assert_eq!(home.socket_path(), Path::new("/bots/herdr-botd.sock"));
+        assert_eq!(home.socket_path(), Path::new("/bots/nightherd-botd.sock"));
     }
 
     #[test]
